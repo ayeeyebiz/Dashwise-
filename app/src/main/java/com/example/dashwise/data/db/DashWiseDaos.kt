@@ -1,0 +1,170 @@
+package com.example.dashwise.data.db
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import com.example.dashwise.model.OfferStatus
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface OfferDao {
+    @Query("SELECT * FROM offers ORDER BY createdAt DESC")
+    fun observeAllOffers(): Flow<List<OfferEntity>>
+
+    @Query("SELECT * FROM offers WHERE isHistoryCleared = 0 ORDER BY createdAt DESC")
+    fun observeVisibleHistoryOffers(): Flow<List<OfferEntity>>
+
+    @Query("SELECT * FROM offers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): OfferEntity?
+
+    @Query("SELECT * FROM offers WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<OfferEntity?>
+
+    @Query("SELECT * FROM offers ORDER BY createdAt DESC")
+    suspend fun getAllOffersSnapshot(): List<OfferEntity>
+
+    @Query("SELECT * FROM offers WHERE fingerprint = :fingerprint AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findRecentByFingerprint(fingerprint: String, sinceEpochMs: Long): OfferEntity?
+
+    @Query(
+        "SELECT * FROM offers WHERE status IN (:activeStatuses) AND isAddOn = 0 ORDER BY createdAt DESC LIMIT 1"
+    )
+    fun observeActiveDeliverySession(activeStatuses: List<OfferStatus>): Flow<OfferEntity?>
+
+    @Query(
+        "SELECT * FROM offers WHERE status IN (:activeStatuses) AND isAddOn = 0 ORDER BY createdAt DESC LIMIT 1"
+    )
+    suspend fun getActiveDeliverySession(activeStatuses: List<OfferStatus>): OfferEntity?
+
+    @Query("SELECT * FROM offers WHERE parentSessionId = :parentId ORDER BY createdAt ASC")
+    fun observeLinkedAddOns(parentId: String): Flow<List<OfferEntity>>
+
+    @Query("SELECT * FROM offers WHERE parentSessionId = :parentId ORDER BY createdAt ASC")
+    suspend fun getLinkedAddOns(parentId: String): List<OfferEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(offer: OfferEntity)
+
+    @Update
+    suspend fun update(offer: OfferEntity)
+
+    @Query("UPDATE offers SET isHistoryCleared = 1 WHERE status NOT IN (:activeStatuses)")
+    suspend fun markHistoryClearedPreservingFinancials(activeStatuses: List<OfferStatus>)
+}
+
+@Dao
+interface DeliveryStopDao {
+    @Query("SELECT * FROM delivery_stops WHERE sessionId = :sessionId ORDER BY stopIndex ASC")
+    fun observeStopsForSession(sessionId: String): Flow<List<DeliveryStopEntity>>
+
+    @Query("SELECT * FROM delivery_stops WHERE sessionId = :sessionId ORDER BY stopIndex ASC")
+    suspend fun getStopsForSession(sessionId: String): List<DeliveryStopEntity>
+
+    @Query("SELECT * FROM delivery_stops ORDER BY sessionId, stopIndex ASC")
+    fun observeAllStops(): Flow<List<DeliveryStopEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(stops: List<DeliveryStopEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(stop: DeliveryStopEntity)
+
+    @Update
+    suspend fun update(stop: DeliveryStopEntity)
+}
+
+@Dao
+interface RuleProfileDao {
+    @Query("SELECT * FROM rule_profiles ORDER BY createdAt ASC")
+    fun observeAllProfiles(): Flow<List<RuleProfileEntity>>
+
+    @Query("SELECT * FROM rule_profiles ORDER BY createdAt ASC")
+    suspend fun getAllProfiles(): List<RuleProfileEntity>
+
+    @Query("SELECT * FROM rule_profiles WHERE isSelected = 1 LIMIT 1")
+    fun observeSelectedProfile(): Flow<RuleProfileEntity?>
+
+    @Query("SELECT * FROM rule_profiles WHERE isSelected = 1 LIMIT 1")
+    suspend fun getSelectedProfile(): RuleProfileEntity?
+
+    @Query("SELECT * FROM rule_profiles WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): RuleProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(profile: RuleProfileEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(profiles: List<RuleProfileEntity>)
+
+    @Query("UPDATE rule_profiles SET isSelected = CASE WHEN id = :profileId THEN 1 ELSE 0 END")
+    suspend fun selectProfile(profileId: String)
+
+    @Delete
+    suspend fun delete(profile: RuleProfileEntity)
+}
+
+@Dao
+interface EarningsAdjustmentDao {
+    @Query("SELECT * FROM earnings_adjustments ORDER BY dateEpochMillis DESC, createdAt DESC")
+    fun observeAllAdjustments(): Flow<List<EarningsAdjustmentEntity>>
+
+    @Query("SELECT * FROM earnings_adjustments ORDER BY dateEpochMillis DESC, createdAt DESC")
+    suspend fun getAllAdjustments(): List<EarningsAdjustmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(adjustment: EarningsAdjustmentEntity)
+
+    @Query("DELETE FROM earnings_adjustments WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface LifecycleEventDao {
+    @Query("SELECT * FROM lifecycle_events WHERE offerId = :offerId ORDER BY timestamp ASC")
+    fun observeEventsForOffer(offerId: String): Flow<List<LifecycleEventEntity>>
+
+    @Query("SELECT * FROM lifecycle_events WHERE offerId = :offerId ORDER BY timestamp ASC")
+    suspend fun getEventsForOffer(offerId: String): List<LifecycleEventEntity>
+
+    @Query("SELECT * FROM lifecycle_events ORDER BY timestamp DESC LIMIT :limit")
+    fun observeRecentEvents(limit: Int = 100): Flow<List<LifecycleEventEntity>>
+
+    @Insert
+    suspend fun insert(event: LifecycleEventEntity)
+}
+
+@Dao
+interface DiagnosticSessionDao {
+    @Query("SELECT * FROM diagnostic_sessions ORDER BY startedAt DESC")
+    fun observeAllSessions(): Flow<List<DiagnosticSessionEntity>>
+
+    @Query("SELECT * FROM diagnostic_sessions ORDER BY startedAt DESC")
+    suspend fun getAllSessions(): List<DiagnosticSessionEntity>
+
+    @Query("SELECT * FROM diagnostic_sessions WHERE endedAt IS NULL ORDER BY startedAt DESC LIMIT 1")
+    fun observeActiveSession(): Flow<DiagnosticSessionEntity?>
+
+    @Query("SELECT * FROM diagnostic_sessions WHERE endedAt IS NULL ORDER BY startedAt DESC LIMIT 1")
+    suspend fun getActiveSession(): DiagnosticSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: DiagnosticSessionEntity)
+}
+
+@Dao
+interface MerchantObservationDao {
+    @Query("SELECT * FROM merchant_observations ORDER BY observedAt DESC")
+    fun observeAllObservations(): Flow<List<MerchantObservationEntity>>
+
+    @Query("SELECT * FROM merchant_observations ORDER BY observedAt DESC")
+    suspend fun getAllObservations(): List<MerchantObservationEntity>
+
+    @Query("SELECT * FROM merchant_observations WHERE merchantLocationId = :locationId ORDER BY observedAt DESC")
+    suspend fun getObservationsForMerchant(locationId: String): List<MerchantObservationEntity>
+
+    @Insert
+    suspend fun insert(observation: MerchantObservationEntity)
+}

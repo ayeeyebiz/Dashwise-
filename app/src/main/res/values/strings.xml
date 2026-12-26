@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">DashWise</string>
+    <string name="tab_offers">Offers</string>
+    <string name="tab_rules">My Rules</string>
+    <string name="tab_live_setup">Live Setup</string>
+    <string name="tab_history">History</string>
+    <string name="tab_reports">Reports</string>
+    <string name="desc_pause_automation">Pause or resume automation</string>
+    <string name="desc_scan_offer">Scan offer screenshot with ML Kit OCR</string>
+    <string name="desc_close_overlay">Close offer overlay</string>
+    <string name="desc_export_csv">Export financial ledger to CSV</string>
+    <string name="desc_copy_diagnostics">Copy diagnostic report</string>
+    <string name="accessibility_service_label">DashWise Offer Assistant</string>
+    <string name="accessibility_service_description">Reads incoming DoorDash, Uber Eats, and Shipt offers on-device to calculate Smart Rating, display the live offer overlay, track delivery progress, and optionally execute user-configured Accept or Decline actions.</string>
+    <string name="notification_listener_label">DashWise Offer Notifications</string>
+</resources>

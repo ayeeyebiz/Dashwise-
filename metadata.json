@@ -1,0 +1,6 @@
+{
+  "name": "DashWise",
+  "description": "Intelligent delivery business assistant for DoorDash, Uber Eats, and Shipt drivers featuring on-device ML Kit OCR offer recognition, deterministic Smart Rating, configurable rule profiles, automation state machine, stacked and add-on delivery lifecycle tracking, earnings reconciliation, performance diagnostics, and DashWise Adaptive Intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

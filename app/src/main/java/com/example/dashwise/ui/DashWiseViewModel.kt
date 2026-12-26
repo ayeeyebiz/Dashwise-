@@ -1,0 +1,1034 @@
+package com.example.dashwise.ui
+
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.dashwise.AppContainer
+import com.example.dashwise.automation.AutomationExecutionResult
+import com.example.dashwise.automation.AutomationState
+import com.example.dashwise.automation.PlatformActionBridge
+import com.example.dashwise.capture.CapturedControlNode
+import com.example.dashwise.capture.CapturedScreenSnapshot
+import com.example.dashwise.data.DashWiseRepository
+import com.example.dashwise.data.db.DeliveryStopEntity
+import com.example.dashwise.data.db.DiagnosticSessionEntity
+import com.example.dashwise.data.db.EarningsAdjustmentEntity
+import com.example.dashwise.data.db.LifecycleEventEntity
+import com.example.dashwise.data.db.MerchantObservationEntity
+import com.example.dashwise.data.db.OfferEntity
+import com.example.dashwise.data.db.RuleProfileEntity
+import com.example.dashwise.diagnostics.DiagnosticCounter
+import com.example.dashwise.diagnostics.LatencyStage
+import com.example.dashwise.earnings.EarningsSummaryReport
+import com.example.dashwise.intelligence.DaiInsightsSnapshot
+import com.example.dashwise.lifecycle.CompletionEvidence
+import com.example.dashwise.lifecycle.CompletionEvidenceKind
+import com.example.dashwise.model.AutomationDecisionAction
+import com.example.dashwise.model.AutomationMode
+import com.example.dashwise.model.DashWiseSettings
+import com.example.dashwise.model.DeliveryPlatform
+import com.example.dashwise.model.HistorySortOption
+import com.example.dashwise.model.OfferStatus
+import com.example.dashwise.model.RatingCategory
+import com.example.dashwise.model.ReportDateRange
+import com.example.dashwise.model.StopStatus
+import com.example.dashwise.ocr.OcrResult
+import com.example.dashwise.parser.ParsedOffer
+import com.example.dashwise.rating.SmartRatingInput
+import com.example.dashwise.rating.SmartRatingResult
+import com.example.dashwise.rules.RuleEvaluationResult
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class LiveOfferOverlayState(
+    val offer: OfferEntity,
+    val parsed: ParsedOffer,
+    val rating: SmartRatingResult,
+    val ruleEvaluation: RuleEvaluationResult,
+    val isCheckingHold: Boolean = false,
+    val holdReason: String? = null,
+    val isPendingAutomation: Boolean = false,
+    val pendingAction: AutomationDecisionAction = AutomationDecisionAction.NONE,
+    val projectedCombinedSummary: String? = null
+)
+
+data class HistoryFilterState(
+    val query: String = "",
+    val platform: DeliveryPlatform? = null,
+    val statusFilter: String = "ALL", // ALL, ACCEPTED, DECLINED, COMPLETED, SHOPPING, DELIVERY, STACKED, ADDON, NEEDS_REVIEW
+    val sortOption: HistorySortOption = HistorySortOption.MOST_RECENT
+)
+
+class DashWiseViewModel(
+    private val container: AppContainer
+) : ViewModel() {
+
+    private val repository = container.repository
+    private val settingsStore = container.settingsDataStore
+    private val ocrEngine = container.ocrEngine
+    private val offerParser = container.offerParser
+    private val platformRegistry = container.platformRegistry
+    private val ratingEngine = container.ratingEngine
+    private val ruleEvaluator = container.ruleEvaluator
+    private val automationMachine = container.automationStateMachine
+    private val lifecycleEngine = container.lifecycleEngine
+    private val stackedManager = container.stackedOrderManager
+    private val addonManager = container.addonOrderManager
+    private val earningsEngine = container.earningsEngine
+    private val performanceMonitor = container.performanceMonitor
+    private val daiEngine = container.adaptiveIntelligence
+    private val soundManager = container.soundAlertManager
+    private val liveCoordinator = container.liveCoordinator
+
+    val liveServiceStatus = liveCoordinator.serviceStatus
+
+    val settings: StateFlow<DashWiseSettings> = settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashWiseSettings())
+
+    val allOffers: StateFlow<List<OfferEntity>> = repository.allOffers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val visibleHistoryOffers: StateFlow<List<OfferEntity>> = repository.visibleHistoryOffers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeDeliverySession: StateFlow<OfferEntity?> = repository.activeDeliverySession
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val allStops: StateFlow<List<DeliveryStopEntity>> = repository.allStops
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeSessionStops: StateFlow<List<DeliveryStopEntity>> =
+        combine(activeDeliverySession, allStops) { session, stops ->
+            if (session == null) emptyList()
+            else stops.filter { it.sessionId == session.id }.sortedBy { it.stopIndex }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allProfiles: StateFlow<List<RuleProfileEntity>> = repository.allProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val selectedProfile: StateFlow<RuleProfileEntity> = repository.selectedProfile
+        .combine(allProfiles) { selected, all ->
+            selected ?: all.firstOrNull() ?: DashWiseRepository.defaultProfiles().first()
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            DashWiseRepository.defaultProfiles().first()
+        )
+
+    val allAdjustments: StateFlow<List<EarningsAdjustmentEntity>> = repository.allAdjustments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentLifecycleEvents: StateFlow<List<LifecycleEventEntity>> = repository.recentLifecycleEvents
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val diagnosticSessions: StateFlow<List<DiagnosticSessionEntity>> = repository.allDiagnosticSessions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeDiagnosticSession: StateFlow<DiagnosticSessionEntity?> = repository.activeDiagnosticSession
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val merchantObservations: StateFlow<List<MerchantObservationEntity>> = repository.allMerchantObservations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val daiInsights: StateFlow<DaiInsightsSnapshot> = combine(
+        merchantObservations,
+        settings
+    ) { observations, currentSettings ->
+        daiEngine.analyze(
+            observations = observations,
+            predictiveEnabled = currentSettings.daiPredictiveInsightsEnabled
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        daiEngine.analyze(emptyList())
+    )
+
+    private val _liveOverlay = MutableStateFlow<LiveOfferOverlayState?>(null)
+    val liveOverlay: StateFlow<LiveOfferOverlayState?> = _liveOverlay.asStateFlow()
+
+    private val _statusBannerMessage = MutableStateFlow<String?>(null)
+    val statusBannerMessage: StateFlow<String?> = _statusBannerMessage.asStateFlow()
+
+    private val _isScanningOcr = MutableStateFlow(false)
+    val isScanningOcr: StateFlow<Boolean> = _isScanningOcr.asStateFlow()
+
+    private val _historyFilter = MutableStateFlow(HistoryFilterState())
+    val historyFilter: StateFlow<HistoryFilterState> = _historyFilter.asStateFlow()
+
+    private val _selectedReportRange = MutableStateFlow(ReportDateRange.TODAY)
+    val selectedReportRange: StateFlow<ReportDateRange> = _selectedReportRange.asStateFlow()
+
+    private val _customDateRange = MutableStateFlow<Pair<Long, Long>?>(null)
+    val customDateRange: StateFlow<Pair<Long, Long>?> = _customDateRange.asStateFlow()
+
+    val todaySummary: StateFlow<EarningsSummaryReport> = combine(
+        allOffers,
+        allAdjustments,
+        selectedProfile
+    ) { offers, adjustments, profile ->
+        val (start, end) = earningsEngine.computeDateBounds(ReportDateRange.TODAY)
+        earningsEngine.calculateReport(
+            allOffers = offers,
+            allAdjustments = adjustments,
+            startMillis = start,
+            endMillis = end,
+            vehicleExpensePerMile = profile.vehicleExpensePerMile
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
+    )
+
+    val selectedPeriodReport: StateFlow<EarningsSummaryReport> = combine(
+        allOffers,
+        allAdjustments,
+        selectedProfile,
+        selectedReportRange,
+        customDateRange
+    ) { offers, adjustments, profile, range, custom ->
+        val (start, end) = earningsEngine.computeDateBounds(
+            range = range,
+            customStartMillis = custom?.first,
+            customEndMillis = custom?.second
+        )
+        earningsEngine.calculateReport(
+            allOffers = offers,
+            allAdjustments = adjustments,
+            startMillis = start,
+            endMillis = end,
+            vehicleExpensePerMile = profile.vehicleExpensePerMile
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
+    )
+
+    val filteredHistoryOffers: StateFlow<List<OfferEntity>> = combine(
+        visibleHistoryOffers,
+        historyFilter
+    ) { offers, filter ->
+        val filtered = offers.filter { offer ->
+            val matchesQuery = filter.query.isBlank() ||
+                offer.merchantName.contains(filter.query, ignoreCase = true) ||
+                offer.anonymousOrderId.contains(filter.query, ignoreCase = true) ||
+                offer.notes.contains(filter.query, ignoreCase = true)
+            val matchesPlatform = filter.platform == null || offer.platform == filter.platform
+            val matchesTag = when (filter.statusFilter) {
+                "ACCEPTED" -> offer.status == OfferStatus.ACCEPTED || offer.status.isActiveDelivery()
+                "DECLINED" -> offer.status == OfferStatus.DECLINED
+                "COMPLETED" -> offer.status.isCompletedOrReconciled()
+                "SHOPPING" -> offer.isShopping
+                "DELIVERY" -> !offer.isShopping
+                "STACKED" -> offer.isStacked
+                "ADDON" -> offer.isAddOn
+                "NEEDS_REVIEW" -> offer.status == OfferStatus.NEEDS_REVIEW || offer.status == OfferStatus.OUTCOME_UNKNOWN
+                else -> true
+            }
+            matchesQuery && matchesPlatform && matchesTag
+        }
+        when (filter.sortOption) {
+            HistorySortOption.MOST_RECENT -> filtered.sortedByDescending { it.createdAt }
+            HistorySortOption.HIGHEST_PAYOUT -> filtered.sortedByDescending { it.effectivePayout }
+            HistorySortOption.HIGHEST_RATING -> filtered.sortedByDescending { it.smartRating }
+            HistorySortOption.HIGHEST_HOURLY -> filtered.sortedByDescending { it.estimatedHourly }
+            HistorySortOption.HIGHEST_PER_MILE -> filtered.sortedByDescending { it.dollarsPerMile }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var activeAutomationJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultProfilesSeeded()
+        }
+    }
+
+    fun clearBanner() {
+        _statusBannerMessage.value = null
+        liveCoordinator.clearStatusEvent()
+    }
+
+    fun refreshLiveServiceStatus() {
+        liveCoordinator.refreshPermissionStatus()
+    }
+
+    fun observeEventsForOffer(offerId: String): Flow<List<LifecycleEventEntity>> =
+        repository.observeEventsForOffer(offerId)
+
+    fun observeStopsForSession(sessionId: String): Flow<List<DeliveryStopEntity>> =
+        repository.observeStopsForSession(sessionId)
+
+    fun ingestOfferFromBitmap(
+        bitmap: Bitmap,
+        platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH,
+        isSimulated: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _isScanningOcr.value = true
+            val bitmapStart = System.currentTimeMillis()
+            try {
+                performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
+                performanceMonitor.recordLatency(LatencyStage.BITMAP, (System.currentTimeMillis() - bitmapStart).coerceAtLeast(1L))
+                when (val result = ocrEngine.recognizeBitmap(bitmap)) {
+                    is OcrResult.Success -> {
+                        performanceMonitor.recordLatency(LatencyStage.OCR, result.latencyMs)
+                        ingestOfferTextInternal(
+                            rawText = result.text,
+                            platformHint = platformHint,
+                            isSimulated = isSimulated,
+                            explicitAddOn = false
+                        )
+                    }
+                    is OcrResult.TimedOut -> {
+                        performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                        performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
+                        _statusBannerMessage.value = "OCR timed out after ${result.timeoutMs}ms and recovered safely."
+                    }
+                    is OcrResult.Failure -> {
+                        performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                        _statusBannerMessage.value = "OCR failed: ${result.reason}"
+                    }
+                }
+            } finally {
+                _isScanningOcr.value = false
+            }
+        }
+    }
+
+    fun ingestOfferFromText(
+        rawText: String,
+        platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH,
+        isSimulated: Boolean = false,
+        explicitAddOn: Boolean = false
+    ) {
+        viewModelScope.launch {
+            performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
+            ingestOfferTextInternal(rawText, platformHint, isSimulated, explicitAddOn)
+        }
+    }
+
+    private suspend fun ingestOfferTextInternal(
+        rawText: String,
+        platformHint: DeliveryPlatform,
+        isSimulated: Boolean,
+        explicitAddOn: Boolean
+    ) {
+        val currentSettings = settingsStore.settingsFlow.first()
+        val profile = repository.getSelectedProfileOrDefault()
+        val activeSession = repository.getActiveDeliverySession()
+
+        val parseStart = System.currentTimeMillis()
+        val parsed = offerParser.parse(
+            rawText = rawText,
+            platformHint = platformHint,
+            explicitAddOnHint = explicitAddOn || (activeSession != null && rawText.contains("+$"))
+        )
+        val parseLatency = (System.currentTimeMillis() - parseStart).coerceAtLeast(1L)
+        performanceMonitor.recordLatency(LatencyStage.PARSING, parseLatency)
+
+        if (parsed.recoveredOcrDecimal) {
+            performanceMonitor.increment(DiagnosticCounter.RECOVERED_OCR)
+        }
+        if (parsed.missingFields.isNotEmpty()) {
+            performanceMonitor.increment(DiagnosticCounter.MISSING_FIELD, parsed.missingFields.size)
+        }
+        if (parsed.payoutHoldReason != null) {
+            performanceMonitor.increment(DiagnosticCounter.PAYOUT_HOLD)
+        }
+        if (parsed.mileageHoldReason != null) {
+            performanceMonitor.increment(DiagnosticCounter.MILEAGE_HOLD)
+        }
+
+        // Prevent duplicate overlay/records for repeated OCR reads of the same offer
+        val duplicate = repository.findRecentDuplicateOffer(parsed.fingerprint, windowMs = 20_000L)
+        if (duplicate != null && _liveOverlay.value?.offer?.fingerprint == parsed.fingerprint) {
+            _statusBannerMessage.value = "Duplicate capture ignored for ${parsed.merchantName}"
+            return
+        }
+
+        // If a brand-new offer replaces an earlier unactioned overlay, cancel stale automation
+        _liveOverlay.value?.let { oldOverlay ->
+            if (oldOverlay.offer.fingerprint != parsed.fingerprint) {
+                automationMachine.cancelPendingDecision(oldOverlay.offer.id)
+                activeAutomationJob?.cancel()
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val offerId = "offer_${UUID.randomUUID().toString().take(10)}"
+        val anonId = "ORD-${offerId.takeLast(4).uppercase()}"
+
+        val observations = repository.getAllMerchantObservations()
+        val (daiDelta, _) = daiEngine.computeAdaptiveDurationDeltaMinutes(parsed.merchantLocationId, observations, now)
+        val canApplyDai = currentSettings.daiAdaptiveRatingEnabled &&
+            observations.size >= com.example.dashwise.intelligence.AdaptiveIntelligenceEngine.MIN_TOTAL_OBSERVATIONS_FOR_ADAPTIVE_MODE
+
+        val isAddOnContext = parsed.isAddOn && activeSession != null && currentSettings.addOnRecognition
+        var projectedCombinedSummary: String? = null
+
+        val rating = if (parsed.isEconomicsValid) {
+            if (isAddOnContext) {
+                val addOnEval = addonManager.evaluateIncrementalAddOn(
+                    activeParent = activeSession!!,
+                    parsedAddOn = parsed,
+                    profile = profile,
+                    applyAdaptiveDelta = canApplyDai,
+                    daiDeltaMinutes = daiDelta
+                )
+                projectedCombinedSummary = "Combined: $${"%.2f".format(addOnEval.projectedCombinedPayout)} • " +
+                    "${"%.1f".format(addOnEval.projectedCombinedMileage)} mi • ${addOnEval.projectedCombinedDropoffs} stops"
+                addOnEval.incrementalRating
+            } else {
+                ratingEngine.evaluate(
+                    input = SmartRatingInput(
+                        offeredPayout = parsed.offeredPayout!!,
+                        listedMileage = parsed.listedMileage!!,
+                        estimatedMinutes = parsed.estimatedMinutes,
+                        pickupCount = parsed.pickupCount,
+                        dropoffCount = parsed.dropoffCount,
+                        isShopping = parsed.isShopping,
+                        shoppingItemCount = parsed.shoppingItemCount,
+                        shoppingUnitCount = parsed.shoppingUnitCount,
+                        isAddOn = parsed.isAddOn,
+                        daiAdjustedMinutesDelta = daiDelta
+                    ),
+                    profile = profile,
+                    applyAdaptiveDelta = canApplyDai
+                )
+            }
+        } else {
+            SmartRatingResult(
+                score = 0,
+                category = RatingCategory.VERY_POOR,
+                dollarsPerMile = 0.0,
+                estimatedHourly = 0.0,
+                effectiveMileage = parsed.listedMileage ?: 0.0,
+                effectiveMinutes = parsed.estimatedMinutes.toDouble(),
+                estimatedExpense = 0.0,
+                estimatedProfit = 0.0,
+                hourlySubScore = 0,
+                dollarsPerMileSubScore = 0,
+                distanceSubScore = 0,
+                payoutSubScore = 0,
+                complexitySubScore = 0,
+                appliedDaiDeltaMinutes = 0.0
+            )
+        }
+
+        val ruleEval = ruleEvaluator.evaluate(
+            parsed = parsed,
+            rating = rating,
+            profile = profile,
+            effectiveMode = currentSettings.effectiveAutomationMode
+        )
+
+        val commitStart = System.currentTimeMillis()
+        val offerEntity = OfferEntity(
+            id = offerId,
+            anonymousOrderId = anonId,
+            fingerprint = parsed.fingerprint,
+            platform = parsed.platform,
+            merchantName = parsed.merchantName,
+            merchantLocationId = parsed.merchantLocationId,
+            offeredPayout = parsed.offeredPayout ?: 0.0,
+            listedMileage = parsed.listedMileage ?: 0.0,
+            estimatedMinutes = parsed.estimatedMinutes,
+            pickupCount = parsed.pickupCount,
+            dropoffCount = parsed.dropoffCount,
+            isShopping = parsed.isShopping,
+            shoppingItemCount = parsed.shoppingItemCount,
+            shoppingUnitCount = parsed.shoppingUnitCount,
+            isStacked = parsed.isStacked,
+            isAddOn = isAddOnContext || parsed.isAddOn,
+            isMixedStack = parsed.isMixedStack,
+            smartRating = rating.score,
+            ratingCategory = rating.category,
+            dollarsPerMile = rating.dollarsPerMile,
+            estimatedHourly = rating.estimatedHourly,
+            estimatedExpense = rating.estimatedExpense,
+            estimatedProfit = rating.estimatedProfit,
+            status = if (parsed.isEconomicsValid) OfferStatus.OFFER_VERIFIED else OfferStatus.NEEDS_REVIEW,
+            workflowType = parsed.workflowType,
+            requirementsCsv = parsed.requirements.joinToString(",") { it.name },
+            potentialAdditionalTip = parsed.potentialAdditionalTip,
+            isSimulated = isSimulated,
+            createdAt = now
+        )
+        repository.upsertOffer(offerEntity)
+        repository.recordLifecycleEvent(offerId, anonId, "NEW", "Offer captured (${parsed.platform.displayName})", now)
+
+        if (parsed.isEconomicsValid) {
+            performanceMonitor.increment(DiagnosticCounter.RECOGNIZED_OFFER)
+            if (isAddOnContext) {
+                performanceMonitor.increment(DiagnosticCounter.ADDON_CAPTURE_SUCCESS)
+            }
+            repository.recordLifecycleEvent(offerId, anonId, "VERIFIED", "Smart Rating ${rating.score} (${rating.category.label})", now + 1)
+        } else {
+            performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
+            repository.recordLifecycleEvent(offerId, anonId, "VERIFICATION_HOLD", ruleEval.reasons.joinToString("; "), now + 1)
+        }
+
+        val holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason
+        val overlayState = LiveOfferOverlayState(
+            offer = offerEntity,
+            parsed = parsed,
+            rating = rating,
+            ruleEvaluation = ruleEval,
+            isCheckingHold = !parsed.isEconomicsValid,
+            holdReason = holdReason,
+            isPendingAutomation = ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
+                ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE,
+            pendingAction = ruleEval.recommendedAction,
+            projectedCombinedSummary = projectedCombinedSummary
+        )
+        _liveOverlay.value = overlayState
+        performanceMonitor.increment(DiagnosticCounter.OVERLAY_SHOWN)
+        repository.recordLifecycleEvent(offerId, anonId, "OVERLAY", "Overlay displayed", now + 2)
+        performanceMonitor.recordLatency(LatencyStage.COMMIT, (System.currentTimeMillis() - commitStart).coerceAtLeast(1L))
+
+        if (parsed.isEconomicsValid) {
+            soundManager.playForOffer(parsed.fingerprint, rating.score, currentSettings)
+        }
+
+        // Trigger automation state machine when enabled (in Test Mode runs safely on simulated sandbox)
+        if (parsed.isEconomicsValid &&
+            (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
+                ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE)
+        ) {
+            scheduleAutomatedDecision(overlayState, rawText, currentSettings)
+        }
+    }
+
+    private fun scheduleAutomatedDecision(
+        overlay: LiveOfferOverlayState,
+        rawText: String,
+        currentSettings: DashWiseSettings
+    ) {
+        activeAutomationJob?.cancel()
+        activeAutomationJob = viewModelScope.launch {
+            performanceMonitor.increment(DiagnosticCounter.AUTOMATION_REQUEST)
+            val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
+            val sandboxBridge = buildSimulatedBridge(overlay, rawText, adapter.packageName)
+
+            val result: AutomationExecutionResult = automationMachine.executeDecision(
+                offerId = overlay.offer.id,
+                expectedFingerprint = overlay.offer.fingerprint,
+                action = overlay.pendingAction,
+                adapter = adapter,
+                bridge = sandboxBridge,
+                requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
+                requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
+                extractFingerprint = { snap ->
+                    if (adapter.isOfferScreen(snap)) offerParser.parse(snap.screenText, adapter.platform).fingerprint
+                    else null
+                }
+            )
+
+            result.timelineEvents.forEach { (type, details) ->
+                repository.recordLifecycleEvent(overlay.offer.id, overlay.offer.anonymousOrderId, type, details)
+            }
+            if (result.dispatchCount > 0) {
+                performanceMonitor.increment(DiagnosticCounter.NATIVE_DISPATCH, result.dispatchCount)
+            }
+
+            when (result.finalState) {
+                AutomationState.VERIFIED_ACCEPTED -> {
+                    performanceMonitor.increment(DiagnosticCounter.VERIFIED_ACCEPT)
+                    applyAcceptance(
+                        overlay = overlay,
+                        decisionRequestedAt = result.decisionRequestedAt,
+                        tapAt = result.nativeTapDispatchedAt,
+                        verifiedAt = result.outcomeVerifiedAt
+                    )
+                }
+                AutomationState.VERIFIED_DECLINED -> {
+                    performanceMonitor.increment(DiagnosticCounter.VERIFIED_DECLINE)
+                    applyDecline(
+                        overlay = overlay,
+                        decisionRequestedAt = result.decisionRequestedAt,
+                        tapAt = result.nativeTapDispatchedAt,
+                        confirmAt = result.confirmationDispatchedAt,
+                        verifiedAt = result.outcomeVerifiedAt
+                    )
+                }
+                AutomationState.CANCELLED_BY_USER -> {
+                    _liveOverlay.value = _liveOverlay.value?.copy(isPendingAutomation = false)
+                    _statusBannerMessage.value = "Automated decision cancelled by driver"
+                }
+                else -> {
+                    performanceMonitor.increment(DiagnosticCounter.PRE_TAP_TIMEOUT)
+                    val updated = overlay.offer.copy(
+                        status = result.resultingOfferStatus,
+                        decisionRequestedAt = result.decisionRequestedAt,
+                        nativeTapDispatchedAt = result.nativeTapDispatchedAt,
+                        confirmationDispatchedAt = result.confirmationDispatchedAt,
+                        outcomeVerifiedAt = result.outcomeVerifiedAt
+                    )
+                    repository.updateOffer(updated)
+                    _liveOverlay.value = null
+                    _statusBannerMessage.value = result.reason
+                }
+            }
+        }
+    }
+
+    private fun buildSimulatedBridge(
+        overlay: LiveOfferOverlayState,
+        rawText: String,
+        packageName: String
+    ): PlatformActionBridge {
+        var step = 0
+        val action = overlay.pendingAction
+        return object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                return when (step) {
+                    0 -> CapturedScreenSnapshot(
+                        packageName = packageName,
+                        screenText = rawText,
+                        controls = listOf(
+                            CapturedControlNode("btn_accept", "Accept", true, true),
+                            CapturedControlNode("btn_decline", "Decline", true, true)
+                        )
+                    )
+                    1 -> if (action == AutomationDecisionAction.AUTO_ACCEPT) {
+                        CapturedScreenSnapshot(
+                            packageName = packageName,
+                            screenText = "Directions • Arrived at store • Pickup by 12:30",
+                            controls = listOf(CapturedControlNode("btn_arrived", "Arrived at store", true, true))
+                        )
+                    } else {
+                        CapturedScreenSnapshot(
+                            packageName = packageName,
+                            screenText = "Are you sure you want to decline this order?",
+                            controls = listOf(CapturedControlNode("confirm_decline", "Decline Order", true, true))
+                        )
+                    }
+                    else -> CapturedScreenSnapshot(
+                        packageName = packageName,
+                        screenText = "Looking for orders nearby...",
+                        controls = emptyList()
+                    )
+                }
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                step += 1
+                return true
+            }
+        }
+    }
+
+    fun cancelPendingAutomation() {
+        val overlay = _liveOverlay.value ?: return
+        automationMachine.cancelPendingDecision(overlay.offer.id)
+        activeAutomationJob?.cancel()
+        _liveOverlay.value = overlay.copy(isPendingAutomation = false)
+    }
+
+    fun acceptOverlayOffer() {
+        val overlay = _liveOverlay.value ?: return
+        automationMachine.cancelPendingDecision(overlay.offer.id)
+        activeAutomationJob?.cancel()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            applyAcceptance(overlay, now, now, now)
+        }
+    }
+
+    fun declineOverlayOffer() {
+        val overlay = _liveOverlay.value ?: return
+        automationMachine.cancelPendingDecision(overlay.offer.id)
+        activeAutomationJob?.cancel()
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            applyDecline(overlay, now, now, null, now)
+        }
+    }
+
+    fun dismissOverlay() {
+        val overlay = _liveOverlay.value ?: return
+        automationMachine.cancelPendingDecision(overlay.offer.id)
+        activeAutomationJob?.cancel()
+        _liveOverlay.value = null
+    }
+
+    private suspend fun applyAcceptance(
+        overlay: LiveOfferOverlayState,
+        decisionRequestedAt: Long,
+        tapAt: Long?,
+        verifiedAt: Long?
+    ) {
+        val now = verifiedAt ?: System.currentTimeMillis()
+        val activeSession = repository.getActiveDeliverySession()
+        val profile = repository.getSelectedProfileOrDefault()
+
+        if (overlay.offer.isAddOn && activeSession != null && activeSession.id != overlay.offer.id) {
+            val existingStops = repository.getStopsForSession(activeSession.id)
+            val result = addonManager.acceptAddOn(
+                activeParent = activeSession,
+                existingStops = existingStops,
+                addOnOffer = overlay.offer.copy(
+                    decisionRequestedAt = decisionRequestedAt,
+                    nativeTapDispatchedAt = tapAt,
+                    outcomeVerifiedAt = now
+                ),
+                profile = profile,
+                now = now
+            )
+            repository.updateOffer(result.updatedParentSession)
+            repository.updateOffer(result.linkedAddOnRecord)
+            repository.upsertStops(result.newChildStops)
+            repository.recordLifecycleEvent(
+                activeSession.id,
+                activeSession.anonymousOrderId,
+                "ADDON_LINKED",
+                "Linked ${overlay.offer.merchantName} (+$${"%.2f".format(overlay.offer.offeredPayout)})",
+                now
+            )
+            _statusBannerMessage.value = "Add-on linked to active delivery session"
+        } else {
+            val acceptedOffer = overlay.offer.copy(
+                status = OfferStatus.ACCEPTED,
+                decisionRequestedAt = decisionRequestedAt,
+                nativeTapDispatchedAt = tapAt,
+                outcomeVerifiedAt = now
+            )
+            repository.updateOffer(acceptedOffer)
+            val stops = stackedManager.createInitialStopsForSession(
+                parent = acceptedOffer,
+                stopMerchants = overlay.parsed.stopMerchants,
+                customerLabels = overlay.parsed.customerLabels,
+                isMixedShoppingAndRestaurant = acceptedOffer.isMixedStack
+            )
+            repository.upsertStops(stops)
+            repository.recordLifecycleEvent(acceptedOffer.id, acceptedOffer.anonymousOrderId, "ACCEPTED", "Offer accepted", now)
+            _statusBannerMessage.value = "Accepted ${acceptedOffer.merchantName} ($${"%.2f".format(acceptedOffer.offeredPayout)})"
+        }
+        _liveOverlay.value = null
+    }
+
+    private suspend fun applyDecline(
+        overlay: LiveOfferOverlayState,
+        decisionRequestedAt: Long,
+        tapAt: Long?,
+        confirmAt: Long?,
+        verifiedAt: Long?
+    ) {
+        val now = verifiedAt ?: System.currentTimeMillis()
+        val declined = if (overlay.offer.isAddOn) {
+            addonManager.declineAddOn(overlay.offer, now).copy(
+                decisionRequestedAt = decisionRequestedAt,
+                nativeTapDispatchedAt = tapAt,
+                confirmationDispatchedAt = confirmAt
+            )
+        } else {
+            overlay.offer.copy(
+                status = OfferStatus.DECLINED,
+                decisionRequestedAt = decisionRequestedAt,
+                nativeTapDispatchedAt = tapAt,
+                confirmationDispatchedAt = confirmAt,
+                outcomeVerifiedAt = now
+            )
+        }
+        repository.updateOffer(declined)
+        repository.recordLifecycleEvent(declined.id, declined.anonymousOrderId, "DECLINED", "Offer declined", now)
+        _liveOverlay.value = null
+        _statusBannerMessage.value = "Declined ${declined.merchantName}"
+    }
+
+    fun advanceActiveDeliveryStatus(targetStatus: OfferStatus) {
+        viewModelScope.launch {
+            val active = repository.getActiveDeliverySession() ?: return@launch
+            val result = lifecycleEngine.transitionTo(active, targetStatus)
+            repository.updateOffer(result.updatedOffer)
+            repository.recordLifecycleEvent(active.id, active.anonymousOrderId, result.eventType, result.details)
+            _statusBannerMessage.value = result.details
+        }
+    }
+
+    fun verifyStopCompleted(
+        stopId: String,
+        evidenceKind: CompletionEvidenceKind,
+        corroborated: Boolean = true,
+        pinVerified: Boolean = false,
+        signatureSubmitted: Boolean = false,
+        idChecked: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val active = repository.getActiveDeliverySession() ?: return@launch
+            val stops = repository.getStopsForSession(active.id)
+            val evidence = CompletionEvidence(
+                kind = evidenceKind,
+                corroboratedByPlatformCompletion = corroborated,
+                identityOrEligibilityChecked = idChecked,
+                pinVerifiedByPlatform = pinVerified,
+                signatureSubmittedByPlatform = signatureSubmitted,
+                evidenceKey = "ev_${stopId}_${System.currentTimeMillis()}"
+            )
+            val update = stackedManager.markStopDelivered(active, stops, stopId, evidence)
+            repository.upsertStops(update.updatedStops)
+            repository.updateOffer(update.updatedParent)
+            repository.recordLifecycleEvent(active.id, active.anonymousOrderId, update.eventType, update.details)
+
+            if (update.progress.parentShouldComplete) {
+                if (active.isStacked || update.updatedStops.size > 1) {
+                    performanceMonitor.increment(DiagnosticCounter.STACKED_COMPLETION_SUCCESS)
+                } else {
+                    performanceMonitor.increment(DiagnosticCounter.SINGLE_COMPLETION_SUCCESS)
+                }
+                val currentSettings = settingsStore.settingsFlow.first()
+                if (currentSettings.daiObservationEnabled) {
+                    daiEngine.buildObservationFromCompletedOffer(update.updatedParent)?.let { obs ->
+                        repository.recordMerchantObservation(obs)
+                    }
+                }
+            }
+            _statusBannerMessage.value = update.details
+        }
+    }
+
+    fun cancelStop(stopId: String) {
+        viewModelScope.launch {
+            val active = repository.getActiveDeliverySession() ?: return@launch
+            val stops = repository.getStopsForSession(active.id)
+            val update = stackedManager.markStopCanceled(active, stops, stopId)
+            repository.upsertStops(update.updatedStops)
+            repository.updateOffer(update.updatedParent)
+            repository.recordLifecycleEvent(active.id, active.anonymousOrderId, update.eventType, update.details)
+            _statusBannerMessage.value = update.details
+        }
+    }
+
+    fun resetStaleActiveDelivery() {
+        viewModelScope.launch {
+            val active = repository.getActiveDeliverySession() ?: return@launch
+            val result = lifecycleEngine.resetStaleActiveDelivery(active)
+            repository.updateOffer(result.updatedOffer)
+            repository.recordLifecycleEvent(active.id, active.anonymousOrderId, result.eventType, result.details)
+            _statusBannerMessage.value = "Active delivery safely reset to Needs Review (financials preserved)"
+        }
+    }
+
+    // Manual corrections in Offer Detail view
+    fun updateOfferDetails(
+        offerId: String,
+        newStatus: OfferStatus,
+        verifiedFinalPayout: Double?,
+        correctedMileage: Double?,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val existing = repository.getOfferById(offerId) ?: return@launch
+            val updated = existing.copy(
+                status = newStatus,
+                verifiedFinalPayout = verifiedFinalPayout,
+                actualMileage = correctedMileage,
+                notes = notes.trim(),
+                completedAt = if (newStatus.isCompletedOrReconciled()) existing.completedAt ?: System.currentTimeMillis() else existing.completedAt
+            )
+            repository.updateOffer(updated)
+            repository.recordLifecycleEvent(existing.id, existing.anonymousOrderId, "MANUAL_UPDATE", "Driver updated status/financials")
+            if (newStatus.isCompletedOrReconciled() && !existing.status.isCompletedOrReconciled()) {
+                val currentSettings = settingsStore.settingsFlow.first()
+                if (currentSettings.daiObservationEnabled) {
+                    daiEngine.buildObservationFromCompletedOffer(updated)?.let { obs ->
+                        repository.recordMerchantObservation(obs)
+                    }
+                }
+            }
+            _statusBannerMessage.value = "Saved changes for ${existing.merchantName}"
+        }
+    }
+
+    fun resolveStopManually(offerId: String, stopId: String, newStatus: StopStatus) {
+        viewModelScope.launch {
+            val parent = repository.getOfferById(offerId) ?: return@launch
+            val stops = repository.getStopsForSession(offerId)
+            val updatedStops = stops.map { if (it.id == stopId) it.copy(status = newStatus, completedAt = if (newStatus == StopStatus.DELIVERED) System.currentTimeMillis() else it.completedAt) else it }
+            repository.upsertStops(updatedStops)
+            val progress = stackedManager.computeProgress(updatedStops)
+            if (progress.parentShouldComplete && !parent.status.isCompletedOrReconciled()) {
+                repository.updateOffer(parent.copy(status = OfferStatus.COMPLETED, completedAt = System.currentTimeMillis()))
+            } else if (progress.parentShouldCancel) {
+                repository.updateOffer(parent.copy(status = OfferStatus.CANCELED))
+            }
+            repository.recordLifecycleEvent(offerId, parent.anonymousOrderId, "STOP_RESOLVED", "Stop set to ${newStatus.label}")
+        }
+    }
+
+    fun addAdditionalTipToOffer(offerId: String, tipAmount: Double) {
+        viewModelScope.launch {
+            val offer = repository.getOfferById(offerId) ?: return@launch
+            val key = "tip_${offerId}_${"%.2f".format(tipAmount)}_${System.currentTimeMillis() / 10000}"
+            val res = earningsEngine.applyAdditionalTip(offer, tipAmount, key)
+            if (res.applied) {
+                repository.updateOffer(res.updatedOffer)
+                performanceMonitor.increment(DiagnosticCounter.TIP_RECONCILIATION)
+                repository.recordLifecycleEvent(offer.id, offer.anonymousOrderId, "TIP_RECONCILED", "+$${"%.2f".format(tipAmount)} additional tip")
+                _statusBannerMessage.value = "Recorded +$${"%.2f".format(tipAmount)} additional tip"
+            } else if (res.duplicatePrevented) {
+                _statusBannerMessage.value = "Duplicate tip credit prevented"
+            }
+        }
+    }
+
+    // Settings & Automation Controls
+    fun togglePauseAutomation() {
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                val nextPaused = !it.isPaused
+                if (nextPaused) liveCoordinator.hideAllOverlays()
+                it.copy(isPaused = nextPaused)
+            }
+        }
+    }
+
+    fun setAutomationMode(mode: AutomationMode) {
+        viewModelScope.launch {
+            settingsStore.updateSettings {
+                if (mode == AutomationMode.PAUSED) {
+                    liveCoordinator.hideAllOverlays()
+                    it.copy(isPaused = true)
+                } else {
+                    it.copy(automationMode = mode, isPaused = false)
+                }
+            }
+        }
+    }
+
+    fun updateSettings(transform: (DashWiseSettings) -> DashWiseSettings) {
+        viewModelScope.launch {
+            settingsStore.updateSettings(transform)
+        }
+    }
+
+    // Rule Profiles
+    fun selectProfile(profileId: String) {
+        viewModelScope.launch { repository.selectProfile(profileId) }
+    }
+
+    fun saveProfile(profile: RuleProfileEntity) {
+        viewModelScope.launch { repository.saveProfile(profile) }
+    }
+
+    fun createNewProfile(name: String) {
+        viewModelScope.launch {
+            val created = repository.createProfile(name, selectedProfile.value)
+            repository.selectProfile(created.id)
+            _statusBannerMessage.value = "Created profile '${created.name}'"
+        }
+    }
+
+    fun duplicateProfile(profile: RuleProfileEntity) {
+        viewModelScope.launch {
+            val copy = repository.duplicateProfile(profile)
+            repository.selectProfile(copy.id)
+            _statusBannerMessage.value = "Duplicated '${profile.name}'"
+        }
+    }
+
+    fun renameProfile(profile: RuleProfileEntity, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            repository.saveProfile(profile.copy(name = newName.trim()))
+            _statusBannerMessage.value = "Renamed profile to '${newName.trim()}'"
+        }
+    }
+
+    fun deleteProfile(profile: RuleProfileEntity) {
+        viewModelScope.launch {
+            val deleted = repository.deleteProfile(profile)
+            _statusBannerMessage.value = if (deleted) "Deleted '${profile.name}'" else "At least one profile must remain"
+        }
+    }
+
+    // History filters & safe clearing
+    fun updateHistoryFilter(transform: (HistoryFilterState) -> HistoryFilterState) {
+        _historyFilter.value = transform(_historyFilter.value)
+    }
+
+    fun clearHistorySafely() {
+        viewModelScope.launch {
+            repository.clearHistorySafely()
+            _statusBannerMessage.value = "Offer history cleared (earnings, profiles & settings preserved)"
+        }
+    }
+
+    // Reports & manual adjustments
+    fun setReportDateRange(range: ReportDateRange) {
+        _selectedReportRange.value = range
+    }
+
+    fun setCustomDateRange(startMillis: Long, endMillis: Long) {
+        _customDateRange.value = startMillis to endMillis
+        _selectedReportRange.value = ReportDateRange.CUSTOM
+    }
+
+    fun addManualEarningsAdjustment(amount: Double, merchant: String?, reason: String) {
+        viewModelScope.launch {
+            val adj = earningsEngine.createManualAdjustment(
+                amount = amount,
+                reason = reason,
+                merchantName = merchant
+            )
+            repository.addEarningsAdjustment(adj)
+            _statusBannerMessage.value = "Added manual earnings adjustment ($${"%.2f".format(amount)})"
+        }
+    }
+
+    fun deleteManualAdjustment(id: String) {
+        viewModelScope.launch {
+            repository.deleteAdjustment(id)
+            _statusBannerMessage.value = "Removed manual adjustment"
+        }
+    }
+
+    fun generateCsvExport(): String {
+        return earningsEngine.exportToCsv(
+            offers = allOffers.value,
+            adjustments = allAdjustments.value,
+            vehicleExpensePerMile = selectedProfile.value.vehicleExpensePerMile
+        )
+    }
+
+    // Diagnostics
+    fun startDiagnosticSession() {
+        viewModelScope.launch {
+            val session = performanceMonitor.startNewSession()
+            _statusBannerMessage.value = "Started diagnostic session ${session.id} (earnings untouched)"
+        }
+    }
+
+    fun endDiagnosticSession() {
+        viewModelScope.launch {
+            val ended = performanceMonitor.endActiveSession()
+            if (ended != null) {
+                _statusBannerMessage.value = "Ended diagnostic session ${ended.id}"
+            }
+        }
+    }
+
+    fun formatDiagnosticReport(session: DiagnosticSessionEntity): String {
+        return performanceMonitor.formatDiagnosticReport(session, recentLifecycleEvents.value)
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return DashWiseViewModel(container) as T
+        }
+    }
+}

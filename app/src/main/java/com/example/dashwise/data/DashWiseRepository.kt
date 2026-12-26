@@ -1,0 +1,286 @@
+package com.example.dashwise.data
+
+import com.example.dashwise.data.db.DashWiseDatabase
+import com.example.dashwise.data.db.DeliveryStopEntity
+import com.example.dashwise.data.db.DiagnosticSessionEntity
+import com.example.dashwise.data.db.EarningsAdjustmentEntity
+import com.example.dashwise.data.db.LifecycleEventEntity
+import com.example.dashwise.data.db.MerchantObservationEntity
+import com.example.dashwise.data.db.OfferEntity
+import com.example.dashwise.data.db.RuleProfileEntity
+import com.example.dashwise.model.OfferStatus
+import kotlinx.coroutines.flow.Flow
+import java.util.UUID
+
+class DashWiseRepository(
+    private val db: DashWiseDatabase
+) {
+    private val offerDao = db.offerDao()
+    private val stopDao = db.deliveryStopDao()
+    private val profileDao = db.ruleProfileDao()
+    private val adjustmentDao = db.earningsAdjustmentDao()
+    private val eventDao = db.lifecycleEventDao()
+    private val diagnosticDao = db.diagnosticSessionDao()
+    private val observationDao = db.merchantObservationDao()
+
+    companion object {
+        val ACTIVE_STATUSES = listOf(
+            OfferStatus.ACCEPTED,
+            OfferStatus.TRAVELING_TO_MERCHANT,
+            OfferStatus.ARRIVED_AT_MERCHANT,
+            OfferStatus.PICKUP_VERIFICATION,
+            OfferStatus.PICKUP_COMPLETED,
+            OfferStatus.TRAVELING_TO_CUSTOMER,
+            OfferStatus.ARRIVED_AT_CUSTOMER,
+            OfferStatus.DROPOFF_VERIFICATION
+        )
+
+        fun defaultProfiles(now: Long = System.currentTimeMillis()): List<RuleProfileEntity> = listOf(
+            RuleProfileEntity(
+                id = "profile_weekday",
+                name = "Weekday",
+                isSelected = true,
+                useCustomRules = false,
+                deliveryMinPayout = 6.50,
+                deliveryTargetDollarsPerMile = 2.00,
+                deliveryTargetHourly = 25.00,
+                deliveryIdealDistance = 5.0,
+                deliveryMaxDistance = 12.0,
+                deliveryMinSmartRating = 70,
+                createdAt = now,
+                updatedAt = now
+            ),
+            RuleProfileEntity(
+                id = "profile_weekend",
+                name = "Weekend",
+                isSelected = false,
+                useCustomRules = true,
+                deliveryMinPayout = 8.00,
+                deliveryTargetDollarsPerMile = 2.25,
+                deliveryTargetHourly = 28.00,
+                deliveryIdealDistance = 5.0,
+                deliveryMaxDistance = 11.0,
+                deliveryMinSmartRating = 75,
+                createdAt = now + 1,
+                updatedAt = now + 1
+            ),
+            RuleProfileEntity(
+                id = "profile_lunch_rush",
+                name = "Lunch rush",
+                isSelected = false,
+                useCustomRules = true,
+                deliveryMinPayout = 7.00,
+                deliveryTargetDollarsPerMile = 2.20,
+                deliveryTargetHourly = 27.00,
+                deliveryIdealDistance = 4.0,
+                deliveryMaxDistance = 8.0,
+                deliveryIdealDuration = 18,
+                deliveryMaxDuration = 35,
+                deliveryMinSmartRating = 72,
+                createdAt = now + 2,
+                updatedAt = now + 2
+            ),
+            RuleProfileEntity(
+                id = "profile_dinner_rush",
+                name = "Dinner rush",
+                isSelected = false,
+                useCustomRules = true,
+                deliveryMinPayout = 9.00,
+                deliveryTargetDollarsPerMile = 2.50,
+                deliveryTargetHourly = 30.00,
+                deliveryIdealDistance = 5.0,
+                deliveryMaxDistance = 10.0,
+                deliveryMinSmartRating = 78,
+                createdAt = now + 3,
+                updatedAt = now + 3
+            ),
+            RuleProfileEntity(
+                id = "profile_late_night",
+                name = "Late night",
+                isSelected = false,
+                useCustomRules = true,
+                deliveryMinPayout = 7.50,
+                deliveryTargetDollarsPerMile = 2.00,
+                deliveryTargetHourly = 24.00,
+                deliveryIdealDistance = 4.5,
+                deliveryMaxDistance = 9.0,
+                deliveryMinSmartRating = 68,
+                createdAt = now + 4,
+                updatedAt = now + 4
+            ),
+            RuleProfileEntity(
+                id = "profile_shopping",
+                name = "Shopping",
+                isSelected = false,
+                useCustomRules = true,
+                shoppingMinPayout = 12.00,
+                shoppingTargetHourly = 30.00,
+                shoppingTargetDollarsPerMile = 2.50,
+                shoppingIdealMileage = 4.0,
+                shoppingMaxMileage = 9.0,
+                shoppingIdealItemCount = 12,
+                shoppingMaxItemCount = 25,
+                shoppingMaxUnitCount = 40,
+                shoppingMaxDuration = 50,
+                deliveryMinSmartRating = 74,
+                createdAt = now + 5,
+                updatedAt = now + 5
+            ),
+            RuleProfileEntity(
+                id = "profile_max_profit",
+                name = "Maximum profit",
+                isSelected = false,
+                useCustomRules = true,
+                deliveryMinPayout = 10.00,
+                deliveryTargetDollarsPerMile = 2.75,
+                deliveryTargetHourly = 32.00,
+                deliveryIdealDistance = 4.0,
+                deliveryMaxDistance = 9.0,
+                deliveryMinSmartRating = 82,
+                returnTravelAdjustmentPercent = 25.0,
+                createdAt = now + 6,
+                updatedAt = now + 6
+            )
+        )
+    }
+
+    val allOffers: Flow<List<OfferEntity>> = offerDao.observeAllOffers()
+    val visibleHistoryOffers: Flow<List<OfferEntity>> = offerDao.observeVisibleHistoryOffers()
+    val activeDeliverySession: Flow<OfferEntity?> = offerDao.observeActiveDeliverySession(ACTIVE_STATUSES)
+    val allStops: Flow<List<DeliveryStopEntity>> = stopDao.observeAllStops()
+    val allProfiles: Flow<List<RuleProfileEntity>> = profileDao.observeAllProfiles()
+    val selectedProfile: Flow<RuleProfileEntity?> = profileDao.observeSelectedProfile()
+    val allAdjustments: Flow<List<EarningsAdjustmentEntity>> = adjustmentDao.observeAllAdjustments()
+    val recentLifecycleEvents: Flow<List<LifecycleEventEntity>> = eventDao.observeRecentEvents(150)
+    val allDiagnosticSessions: Flow<List<DiagnosticSessionEntity>> = diagnosticDao.observeAllSessions()
+    val activeDiagnosticSession: Flow<DiagnosticSessionEntity?> = diagnosticDao.observeActiveSession()
+    val allMerchantObservations: Flow<List<MerchantObservationEntity>> = observationDao.observeAllObservations()
+
+    suspend fun ensureDefaultProfilesSeeded() {
+        if (profileDao.getAllProfiles().isEmpty()) {
+            profileDao.upsertAll(defaultProfiles())
+        }
+    }
+
+    suspend fun getAllOffersSnapshot(): List<OfferEntity> = offerDao.getAllOffersSnapshot()
+    suspend fun getOfferById(id: String): OfferEntity? = offerDao.getById(id)
+    fun observeOfferById(id: String): Flow<OfferEntity?> = offerDao.observeById(id)
+    suspend fun findRecentDuplicateOffer(fingerprint: String, windowMs: Long = 45_000L, now: Long = System.currentTimeMillis()): OfferEntity? =
+        offerDao.findRecentByFingerprint(fingerprint, now - windowMs)
+
+    suspend fun getActiveDeliverySession(): OfferEntity? = offerDao.getActiveDeliverySession(ACTIVE_STATUSES)
+    suspend fun getLinkedAddOns(parentId: String): List<OfferEntity> = offerDao.getLinkedAddOns(parentId)
+    fun observeLinkedAddOns(parentId: String): Flow<List<OfferEntity>> = offerDao.observeLinkedAddOns(parentId)
+
+    suspend fun upsertOffer(offer: OfferEntity) = offerDao.upsert(offer)
+    suspend fun updateOffer(offer: OfferEntity) = offerDao.update(offer)
+
+    /**
+     * Safely clears visible offer history without deleting financial records, earnings,
+     * saved profiles, adjustments, or active delivery sessions.
+     */
+    suspend fun clearHistorySafely() {
+        offerDao.markHistoryClearedPreservingFinancials(ACTIVE_STATUSES)
+    }
+
+    fun observeStopsForSession(sessionId: String): Flow<List<DeliveryStopEntity>> =
+        stopDao.observeStopsForSession(sessionId)
+
+    suspend fun getStopsForSession(sessionId: String): List<DeliveryStopEntity> =
+        stopDao.getStopsForSession(sessionId)
+
+    suspend fun upsertStops(stops: List<DeliveryStopEntity>) = stopDao.upsertAll(stops)
+    suspend fun upsertStop(stop: DeliveryStopEntity) = stopDao.upsert(stop)
+
+    suspend fun getSelectedProfileOrDefault(): RuleProfileEntity {
+        ensureDefaultProfilesSeeded()
+        return profileDao.getSelectedProfile() ?: defaultProfiles().first()
+    }
+
+    suspend fun saveProfile(profile: RuleProfileEntity) {
+        profileDao.upsert(profile.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun selectProfile(profileId: String) {
+        profileDao.selectProfile(profileId)
+    }
+
+    suspend fun createProfile(name: String, base: RuleProfileEntity? = null): RuleProfileEntity {
+        val now = System.currentTimeMillis()
+        val profile = (base ?: defaultProfiles(now).first()).copy(
+            id = "profile_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim().ifEmpty { "Custom Profile" },
+            isSelected = false,
+            createdAt = now,
+            updatedAt = now
+        )
+        profileDao.upsert(profile)
+        return profile
+    }
+
+    suspend fun duplicateProfile(source: RuleProfileEntity): RuleProfileEntity {
+        return createProfile("${source.name} Copy", source)
+    }
+
+    suspend fun deleteProfile(profile: RuleProfileEntity): Boolean {
+        val all = profileDao.getAllProfiles()
+        if (all.size <= 1) return false
+        profileDao.delete(profile)
+        if (profile.isSelected) {
+            val replacement = all.firstOrNull { it.id != profile.id }
+            if (replacement != null) {
+                profileDao.selectProfile(replacement.id)
+            }
+        }
+        return true
+    }
+
+    suspend fun addEarningsAdjustment(adjustment: EarningsAdjustmentEntity) {
+        adjustmentDao.upsert(adjustment)
+    }
+
+    suspend fun getAllAdjustments(): List<EarningsAdjustmentEntity> = adjustmentDao.getAllAdjustments()
+    suspend fun deleteAdjustment(id: String) = adjustmentDao.deleteById(id)
+
+    suspend fun recordLifecycleEvent(
+        offerId: String,
+        anonymousOrderId: String,
+        eventType: String,
+        details: String = "",
+        timestamp: Long = System.currentTimeMillis()
+    ) {
+        eventDao.insert(
+            LifecycleEventEntity(
+                offerId = offerId,
+                anonymousOrderId = anonymousOrderId,
+                eventType = eventType,
+                details = details,
+                timestamp = timestamp
+            )
+        )
+    }
+
+    fun observeEventsForOffer(offerId: String): Flow<List<LifecycleEventEntity>> =
+        eventDao.observeEventsForOffer(offerId)
+
+    suspend fun getEventsForOffer(offerId: String): List<LifecycleEventEntity> =
+        eventDao.getEventsForOffer(offerId)
+
+    suspend fun upsertDiagnosticSession(session: DiagnosticSessionEntity) =
+        diagnosticDao.upsert(session)
+
+    suspend fun getActiveDiagnosticSession(): DiagnosticSessionEntity? =
+        diagnosticDao.getActiveSession()
+
+    suspend fun getAllDiagnosticSessions(): List<DiagnosticSessionEntity> =
+        diagnosticDao.getAllSessions()
+
+    suspend fun recordMerchantObservation(observation: MerchantObservationEntity) =
+        observationDao.insert(observation)
+
+    suspend fun getAllMerchantObservations(): List<MerchantObservationEntity> =
+        observationDao.getAllObservations()
+
+    suspend fun getObservationsForMerchant(locationId: String): List<MerchantObservationEntity> =
+        observationDao.getObservationsForMerchant(locationId)
+}

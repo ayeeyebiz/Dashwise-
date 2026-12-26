@@ -1,0 +1,521 @@
+package com.example.dashwise.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.dashwise.data.db.DeliveryStopEntity
+import com.example.dashwise.data.db.LifecycleEventEntity
+import com.example.dashwise.data.db.OfferEntity
+import com.example.dashwise.model.DeliveryPlatform
+import com.example.dashwise.model.HistorySortOption
+import com.example.dashwise.model.OfferStatus
+import com.example.dashwise.model.StopStatus
+import com.example.dashwise.ui.HistoryFilterState
+import com.example.dashwise.ui.components.CompactOfferRow
+import com.example.dashwise.ui.components.MetricPill
+import com.example.dashwise.ui.components.MidnightCard
+import com.example.dashwise.ui.components.SmartRatingBadge
+import com.example.dashwise.ui.components.StatusPill
+import com.example.ui.theme.DashGreen
+import com.example.ui.theme.DashOrange
+import com.example.ui.theme.DashRed
+import com.example.ui.theme.DashYellow
+import com.example.ui.theme.MidnightBackground
+import com.example.ui.theme.MidnightCard
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightTextPrimary
+import com.example.ui.theme.MidnightTextSecondary
+import com.example.ui.theme.offerStatusColor
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun HistoryScreen(
+    offers: List<OfferEntity>,
+    filter: HistoryFilterState,
+    onUpdateFilter: ((HistoryFilterState) -> HistoryFilterState) -> Unit,
+    onOfferClick: (OfferEntity) -> Unit,
+    onClearHistory: () -> Unit
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    val statusTags = listOf(
+        "ALL" to "All",
+        "ACCEPTED" to "Accepted",
+        "DECLINED" to "Declined",
+        "COMPLETED" to "Completed",
+        "DELIVERY" to "Delivery",
+        "SHOPPING" to "Shopping",
+        "STACKED" to "Stacked",
+        "ADDON" to "Add-on",
+        "NEEDS_REVIEW" to "Needs review"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MidnightBackground)
+    ) {
+        // Search + Sort + Clear bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = filter.query,
+                    onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
+                    placeholder = { Text("Search merchant, ID, notes") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("history_search_input")
+                )
+
+                IconButton(
+                    onClick = { showSortMenu = true },
+                    modifier = Modifier.testTag("history_sort_button")
+                ) {
+                    Icon(Icons.Filled.Sort, contentDescription = "Sort offers", tint = MidnightTextPrimary)
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false },
+                        containerColor = MidnightCard
+                    ) {
+                        HistorySortOption.entries.forEach { opt ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = opt.label,
+                                        color = if (filter.sortOption == opt) DashGreen else MidnightTextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    onUpdateFilter { it.copy(sortOption = opt) }
+                                    showSortMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { showClearConfirm = true },
+                    modifier = Modifier.testTag("history_clear_button")
+                ) {
+                    Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear history safely", tint = DashOrange)
+                }
+            }
+
+            // Platform Filter Row
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = filter.platform == null,
+                        onClick = { onUpdateFilter { it.copy(platform = null) } },
+                        label = { Text("All Platforms") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DashGreen.copy(alpha = 0.2f),
+                            selectedLabelColor = DashGreen
+                        )
+                    )
+                }
+                items(DeliveryPlatform.entries) { p ->
+                    FilterChip(
+                        selected = filter.platform == p,
+                        onClick = { onUpdateFilter { it.copy(platform = p) } },
+                        label = { Text(p.displayName) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DashGreen.copy(alpha = 0.2f),
+                            selectedLabelColor = DashGreen
+                        )
+                    )
+                }
+            }
+
+            // Status / Type Filter Row
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(statusTags) { (key, label) ->
+                    FilterChip(
+                        selected = filter.statusFilter == key,
+                        onClick = { onUpdateFilter { it.copy(statusFilter = key) } },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DashYellow.copy(alpha = 0.2f),
+                            selectedLabelColor = DashYellow
+                        )
+                    )
+                }
+            }
+        }
+
+        if (offers.isEmpty()) {
+            MidnightCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No matching offers", style = MaterialTheme.typography.titleMedium, color = MidnightTextPrimary)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Captured offers and completed deliveries will appear here chronologically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("history_offers_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(offers, key = { it.id }) { offer ->
+                    CompactOfferRow(
+                        offer = offer,
+                        onClick = { onOfferClick(offer) }
+                    )
+                }
+                item { Spacer(modifier = Modifier.height(16.dp)) }
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = MidnightCard,
+            title = { Text("Clear Offer History?", color = MidnightTextPrimary) },
+            text = {
+                Text(
+                    "Clearing history hides past offer cards from this list. Your verified financial earnings, reports, saved rule profiles, active deliveries, and settings will NOT be deleted.",
+                    color = MidnightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearHistory()
+                        showClearConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
+                ) { Text("Clear History") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun OfferDetailDialog(
+    offer: OfferEntity,
+    stops: List<DeliveryStopEntity>,
+    events: List<LifecycleEventEntity>,
+    onDismiss: () -> Unit,
+    onSaveChanges: (OfferStatus, Double?, Double?, String) -> Unit,
+    onAddTip: (Double) -> Unit,
+    onResolveStop: (String, StopStatus) -> Unit
+) {
+    var selectedStatus by remember(offer.id) { mutableStateOf(offer.status) }
+    var finalPayoutInput by remember(offer.id) {
+        mutableStateOf(offer.verifiedFinalPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "")
+    }
+    var mileageInput by remember(offer.id) {
+        mutableStateOf(String.format(Locale.US, "%.1f", offer.effectiveMileage))
+    }
+    var tipInput by remember(offer.id) { mutableStateOf("") }
+    var notesInput by remember(offer.id) { mutableStateOf(offer.notes) }
+    var showStatusMenu by remember { mutableStateOf(false) }
+
+    val timeFmt = remember { SimpleDateFormat("h:mm:ss a", Locale.US) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+                .testTag("offer_detail_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = MidnightCard,
+            border = BorderStroke(1.dp, MidnightOutline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${offer.anonymousOrderId} • ${offer.platform.displayName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MidnightTextSecondary
+                        )
+                        Text(
+                            text = offer.merchantName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MidnightTextPrimary
+                        )
+                    }
+                    SmartRatingBadge(score = offer.smartRating, compact = true)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close details", tint = MidnightTextSecondary)
+                    }
+                }
+
+                // Economics Summary
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricPill("Offered", String.format(Locale.US, "$%.2f", offer.offeredPayout), modifier = Modifier.weight(1f))
+                    MetricPill("Final+Tip", String.format(Locale.US, "$%.2f", offer.effectivePayout), DashGreen, modifier = Modifier.weight(1f))
+                    MetricPill("Est. Profit", String.format(Locale.US, "$%.2f", offer.estimatedProfit), modifier = Modifier.weight(1f))
+                }
+
+                HorizontalDivider(color = MidnightOutline)
+
+                // Editable Corrections
+                Text("EDIT STATUS & FINANCIALS", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Order Status", style = MaterialTheme.typography.bodyMedium, color = MidnightTextSecondary)
+                    OutlinedButton(
+                        onClick = { showStatusMenu = true },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(selectedStatus.label, color = offerStatusColor(selectedStatus))
+                        DropdownMenu(
+                            expanded = showStatusMenu,
+                            onDismissRequest = { showStatusMenu = false },
+                            containerColor = MidnightCard
+                        ) {
+                            listOf(
+                                OfferStatus.ACCEPTED,
+                                OfferStatus.DECLINED,
+                                OfferStatus.COMPLETED,
+                                OfferStatus.EARNINGS_RECONCILED,
+                                OfferStatus.CANCELED,
+                                OfferStatus.NEEDS_REVIEW
+                            ).forEach { st ->
+                                DropdownMenuItem(
+                                    text = { Text(st.label, color = MidnightTextPrimary) },
+                                    onClick = {
+                                        selectedStatus = st
+                                        showStatusMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = finalPayoutInput,
+                        onValueChange = { finalPayoutInput = it },
+                        label = { Text("Verified Final ($)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mileageInput,
+                        onValueChange = { mileageInput = it },
+                        label = { Text("Actual Miles") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Additional Tip Entry
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = tipInput,
+                        onValueChange = { tipInput = it },
+                        label = { Text("Add Extra Tip ($)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            tipInput.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+                                onAddTip(it)
+                                tipInput = ""
+                            }
+                        },
+                        modifier = Modifier.height(52.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                    ) {
+                        Text("Add Tip", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = notesInput,
+                    onValueChange = { notesInput = it },
+                    label = { Text("Driver Notes") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        onSaveChanges(
+                            selectedStatus,
+                            finalPayoutInput.toDoubleOrNull(),
+                            mileageInput.toDoubleOrNull(),
+                            notesInput
+                        )
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_save_offer_edits"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                ) {
+                    Text("Save Corrections", fontWeight = FontWeight.Bold)
+                }
+
+                // Individual Delivery Stops Resolution
+                if (stops.isNotEmpty()) {
+                    HorizontalDivider(color = MidnightOutline)
+                    Text("DELIVERY STOPS (${stops.size})", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
+                    stops.forEach { stop ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${stop.customerLabel} • ${stop.merchantName}", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
+                                Text(stop.status.label, style = MaterialTheme.typography.labelSmall, color = MidnightTextSecondary)
+                            }
+                            if (!stop.status.isTerminal()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onResolveStop(stop.id, StopStatus.DELIVERED) },
+                                        modifier = Modifier.height(48.dp),
+                                        border = BorderStroke(1.dp, DashGreen)
+                                    ) { Text("Delivered", color = DashGreen) }
+                                    OutlinedButton(
+                                        onClick = { onResolveStop(stop.id, StopStatus.CANCELED) },
+                                        modifier = Modifier.height(48.dp),
+                                        border = BorderStroke(1.dp, DashRed)
+                                    ) { Text("Cancel", color = DashRed) }
+                                }
+                            } else {
+                                StatusPill(
+                                    text = stop.status.label,
+                                    color = if (stop.status == StopStatus.DELIVERED) DashGreen else DashRed
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Lifecycle Events Timeline
+                if (events.isNotEmpty()) {
+                    HorizontalDivider(color = MidnightOutline)
+                    Text("LIFECYCLE TIMELINE", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
+                    events.forEach { ev ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${ev.eventType} — ${ev.details}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MidnightTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = timeFmt.format(Date(ev.timestamp)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MidnightTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

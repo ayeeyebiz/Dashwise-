@@ -1,0 +1,788 @@
+package com.example.dashwise.ui.screens
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.dashwise.capture.SimulatedOfferPreset
+import com.example.dashwise.capture.SimulationScenarios
+import com.example.dashwise.data.db.DiagnosticSessionEntity
+import com.example.dashwise.data.db.LifecycleEventEntity
+import com.example.dashwise.model.AutomationMode
+import com.example.dashwise.model.DashWiseSettings
+import com.example.dashwise.services.LiveServiceStatus
+import com.example.dashwise.ui.components.MetricPill
+import com.example.dashwise.ui.components.MidnightCard
+import com.example.dashwise.ui.components.StatusPill
+import com.example.ui.theme.DashCyan
+import com.example.ui.theme.DashGreen
+import com.example.ui.theme.DashOrange
+import com.example.ui.theme.DashRed
+import com.example.ui.theme.DashYellow
+import com.example.ui.theme.MidnightBackground
+import com.example.ui.theme.MidnightCard
+import com.example.ui.theme.MidnightCardElevated
+import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightTextPrimary
+import com.example.ui.theme.MidnightTextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun LiveSetupScreen(
+    settings: DashWiseSettings,
+    liveServiceStatus: LiveServiceStatus,
+    activeDiagnosticSession: DiagnosticSessionEntity?,
+    diagnosticSessions: List<DiagnosticSessionEntity>,
+    recentEvents: List<LifecycleEventEntity>,
+    onRefreshServiceStatus: () -> Unit,
+    onSetAutomationMode: (AutomationMode) -> Unit,
+    onUpdateSettings: ((DashWiseSettings) -> DashWiseSettings) -> Unit,
+    onRunSimulatedPreset: (SimulatedOfferPreset) -> Unit,
+    onScanOfferScreenshot: () -> Unit,
+    onStartDiagnosticSession: () -> Unit,
+    onEndDiagnosticSession: () -> Unit,
+    onCopyDiagnosticReport: (DiagnosticSessionEntity) -> Unit
+) {
+    var showPerformanceMonitor by remember { mutableStateOf(false) }
+
+    if (showPerformanceMonitor) {
+        BackHandler { showPerformanceMonitor = false }
+        PerformanceMonitorSubScreen(
+            activeSession = activeDiagnosticSession,
+            sessions = diagnosticSessions,
+            recentEvents = recentEvents,
+            onBack = { showPerformanceMonitor = false },
+            onStartSession = onStartDiagnosticSession,
+            onEndSession = onEndDiagnosticSession,
+            onCopyReport = onCopyDiagnosticReport
+        )
+        return
+    }
+
+    val context = LocalContext.current
+    var notifPermissionGranted by remember {
+        mutableStateOf(isPostNotificationsGranted(context))
+    }
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifPermissionGranted = granted
+        onRefreshServiceStatus()
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MidnightBackground)
+            .testTag("live_setup_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Setup & Permission Status Cards (honest live runtime status — never fakes Connected/Running)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LIVE ANDROID PERMISSIONS & SERVICES",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MidnightTextSecondary
+                )
+                OutlinedButton(
+                    onClick = {
+                        notifPermissionGranted = isPostNotificationsGranted(context)
+                        onRefreshServiceStatus()
+                    },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Refresh", color = DashCyan)
+                }
+            }
+        }
+
+        item {
+            SetupStatusCard(
+                title = "1. Accessibility Service",
+                subtitle = "Reads live DoorDash, Uber Eats, and Shipt offers and dispatches verified Accept/Decline actions.",
+                statusText = if (liveServiceStatus.accessibilityConnected) "Connected" else "Off",
+                isEnabled = liveServiceStatus.accessibilityConnected,
+                actionLabel = "Open Accessibility Settings",
+                icon = Icons.Filled.Security,
+                onAction = { openSettingsSafe(context, Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+            )
+        }
+
+        item {
+            SetupStatusCard(
+                title = "2. Notification Access",
+                subtitle = "Wakes live offer capture immediately and reconciles post-delivery additional tip alerts.",
+                statusText = if (liveServiceStatus.notificationListenerConnected) "Connected" else "Off",
+                isEnabled = liveServiceStatus.notificationListenerConnected,
+                actionLabel = "Open Notification Access",
+                icon = Icons.Filled.Notifications,
+                onAction = { openSettingsSafe(context, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
+            )
+        }
+
+        item {
+            SetupStatusCard(
+                title = "3. Floating Overlay Access",
+                subtitle = "Displays the color-coded Smart Rating card on top of DoorDash without blocking navigation.",
+                statusText = if (liveServiceStatus.overlayPermissionGranted) "Enabled" else "Off",
+                isEnabled = liveServiceStatus.overlayPermissionGranted,
+                actionLabel = "Open Overlay Settings",
+                icon = Icons.Filled.Warning,
+                onAction = { openOverlaySettings(context) }
+            )
+        }
+
+        item {
+            SetupStatusCard(
+                title = "4. Battery Optimization",
+                subtitle = "Unrestricted battery mode keeps live offer recognition fast and uninterrupted on Pixel 9a.",
+                statusText = if (liveServiceStatus.batteryUnrestricted) "Unrestricted" else "Optimized",
+                isEnabled = liveServiceStatus.batteryUnrestricted,
+                actionLabel = "Open Battery Settings",
+                icon = Icons.Filled.BatteryChargingFull,
+                onAction = { openBatterySettings(context) }
+            )
+        }
+
+        item {
+            SetupStatusCard(
+                title = "5. Automatic Screen Capture (OCR Fallback)",
+                subtitle = "On Android 11+ (Pixel 9a), Accessibility takeScreenshot runs ML Kit OCR automatically when accessibility text is incomplete.",
+                statusText = if (liveServiceStatus.screenCaptureCapable) "Ready (API 30+)" else "Requires Accessibility",
+                isEnabled = liveServiceStatus.screenCaptureCapable,
+                actionLabel = "Manual OCR Scan",
+                icon = Icons.Filled.DocumentScanner,
+                onAction = onScanOfferScreenshot
+            )
+        }
+
+        item {
+            val running = liveServiceStatus.isCapturePipelineRunning && !settings.isPaused
+            SetupStatusCard(
+                title = "6. Capture Service Status",
+                subtitle = if (running) {
+                    val activePlat = liveServiceStatus.activePlatform?.displayName
+                    if (activePlat != null) "Monitoring $activePlat in foreground." else "Connected and waiting for delivery platform window."
+                } else if (settings.isPaused) {
+                    "Automation and live capture are paused."
+                } else {
+                    "Enable Accessibility Service above to start live automatic offer recognition."
+                },
+                statusText = when {
+                    running -> "Running"
+                    settings.isPaused -> "Paused"
+                    else -> "Stopped"
+                },
+                isEnabled = running,
+                actionLabel = "Performance Monitor",
+                icon = Icons.Filled.Speed,
+                onAction = { showPerformanceMonitor = true }
+            )
+        }
+
+        if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item {
+                SetupStatusCard(
+                    title = "Local Alert Notifications",
+                    subtitle = "Optional permission so DashWise can show local status notifications.",
+                    statusText = "Off",
+                    isEnabled = false,
+                    actionLabel = "Grant Notification Permission",
+                    icon = Icons.Filled.Notifications,
+                    onAction = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                )
+            }
+        }
+
+        // 2. Automation Modes
+        item {
+            Text(
+                text = "AUTOMATION MODE",
+                style = MaterialTheme.typography.labelMedium,
+                color = MidnightTextSecondary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        item {
+            MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val modes = listOf(
+                        AutomationMode.MONITORING_ONLY,
+                        AutomationMode.AUTO_ACCEPT,
+                        AutomationMode.AUTO_DECLINE,
+                        AutomationMode.FULL_AUTOMATION
+                    )
+                    modes.chunked(2).forEach { rowModes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowModes.forEach { mode ->
+                                val selected = !settings.isPaused && settings.automationMode == mode
+                                OutlinedButton(
+                                    onClick = { onSetAutomationMode(mode) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("mode_${mode.name.lowercase()}"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.5.dp, if (selected) DashGreen else MidnightOutline),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selected) DashGreen.copy(alpha = 0.16f) else MidnightCardElevated,
+                                        contentColor = if (selected) DashGreen else MidnightTextSecondary
+                                    )
+                                ) {
+                                    Text(
+                                        text = when (mode) {
+                                            AutomationMode.MONITORING_ONLY -> "Monitoring Only"
+                                            AutomationMode.AUTO_ACCEPT -> "Auto Accept"
+                                            AutomationMode.AUTO_DECLINE -> "Auto Decline"
+                                            AutomationMode.FULL_AUTOMATION -> "Full Auto"
+                                            AutomationMode.PAUSED -> "Paused"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SetupToggleRow(
+                        title = "Pause All Automation",
+                        subtitle = "Immediately halts automated decisions while keeping monitoring available",
+                        checked = settings.isPaused,
+                        onCheckedChange = { paused -> onUpdateSettings { it.copy(isPaused = paused) } }
+                    )
+                }
+            }
+        }
+
+        // 3. Automation, Tracking & Audio Controls
+        item {
+            MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("CONTROLS & AUDIO ALERTS", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+
+                    SetupToggleRow(
+                        title = "Automatic decline confirmation",
+                        subtitle = "Verify and confirm decline dialog + dual foreground exit checks",
+                        checked = settings.autoDeclineConfirmation,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(autoDeclineConfirmation = v) } }
+                    )
+                    SetupToggleRow(
+                        title = "Automatic acceptance verification",
+                        subtitle = "Record Accepted only after positive pickup transition evidence",
+                        checked = settings.autoAcceptanceVerification,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(autoAcceptanceVerification = v) } }
+                    )
+                    SetupToggleRow(
+                        title = "Delivery completion tracking",
+                        subtitle = "Track single, stacked, photo, handoff, PIN & signature workflows",
+                        checked = settings.deliveryCompletionTracking,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(deliveryCompletionTracking = v) } }
+                    )
+                    SetupToggleRow(
+                        title = "Add-on recognition",
+                        subtitle = "Rate incremental route offers and link to active session",
+                        checked = settings.addOnRecognition,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(addOnRecognition = v) } }
+                    )
+                    SetupToggleRow(
+                        title = "Offer sounds (high rating)",
+                        subtitle = "Play short positive chime for 80+ offers (no duplicate repeats)",
+                        checked = settings.offerSoundsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(offerSoundsEnabled = v) } }
+                    )
+                    SetupToggleRow(
+                        title = "Warning sounds (poor rating)",
+                        subtitle = "Play alert tone for offers rated below 60",
+                        checked = settings.warningSoundsEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(warningSoundsEnabled = v) } }
+                    )
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Alert sound volume", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
+                            Text("${(settings.soundVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+                        }
+                        Slider(
+                            value = settings.soundVolume,
+                            onValueChange = { v -> onUpdateSettings { it.copy(soundVolume = v) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = DashGreen, activeTrackColor = DashGreen)
+                        )
+                    }
+                    SetupToggleRow(
+                        title = "Diagnostic recording",
+                        subtitle = "Collect anonymous performance latencies & event timelines",
+                        checked = settings.diagnosticRecordingEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(diagnosticRecordingEnabled = v) } }
+                    )
+                }
+            }
+        }
+
+        // 4. Performance Monitor Access Card
+        item {
+            MidnightCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_performance_monitor_card"),
+                borderColor = DashCyan.copy(alpha = 0.5f),
+                onClick = { showPerformanceMonitor = true }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Speed, contentDescription = null, tint = DashCyan, modifier = Modifier.size(28.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("Performance Monitor", style = MaterialTheme.typography.titleMedium, color = MidnightTextPrimary)
+                            Text(
+                                text = if (activeDiagnosticSession != null) {
+                                    "Session active • ${activeDiagnosticSession.recognizedOffers} recognized offers"
+                                } else {
+                                    "Inspect latencies, memory, CPU, battery & timelines"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MidnightTextSecondary
+                            )
+                        }
+                    }
+                    StatusPill(
+                        text = if (activeDiagnosticSession != null) "LIVE" else "OPEN",
+                        color = DashCyan
+                    )
+                }
+            }
+        }
+
+        // 5. Test Mode — Clearly Labeled Simulated Offers
+        item {
+            MidnightCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = DashYellow.copy(alpha = 0.45f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Science, contentDescription = null, tint = DashYellow, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("TEST MODE (SIMULATED OFFERS)", style = MaterialTheme.typography.labelMedium, color = DashYellow)
+                    }
+                    Text(
+                        text = "Simulated offers exercise DashWise's real parser, Smart Rating, overlay, automation state machine, and lifecycle tracking safely offline. They cannot perform real actions on delivery apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+
+                    SimulationScenarios.presets.forEach { preset ->
+                        OutlinedButton(
+                            onClick = { onRunSimulatedPreset(preset) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sim_preset_${preset.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MidnightOutline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MidnightCardElevated,
+                                contentColor = MidnightTextPrimary
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(preset.title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
+                                    Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+                                }
+                                Icon(Icons.Filled.Bolt, contentDescription = null, tint = DashYellow, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun PerformanceMonitorSubScreen(
+    activeSession: DiagnosticSessionEntity?,
+    sessions: List<DiagnosticSessionEntity>,
+    recentEvents: List<LifecycleEventEntity>,
+    onBack: () -> Unit,
+    onStartSession: () -> Unit,
+    onEndSession: () -> Unit,
+    onCopyReport: (DiagnosticSessionEntity) -> Unit
+) {
+    var selectedSessionId by remember(activeSession, sessions) {
+        mutableStateOf(activeSession?.id ?: sessions.firstOrNull()?.id)
+    }
+    val inspected = sessions.firstOrNull { it.id == selectedSessionId } ?: activeSession ?: sessions.firstOrNull()
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MidnightBackground)
+            .testTag("performance_monitor_screen"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("perf_back_button")) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Live Setup", tint = MidnightTextPrimary)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text("Performance Monitor", style = MaterialTheme.typography.titleLarge, color = MidnightTextPrimary)
+                    Text("Anonymous diagnostics • Zero PII stored", style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+                }
+            }
+        }
+
+        // Session Controls
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onStartSession,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("btn_start_diag_session"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Start Session", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onEndSession,
+                    enabled = activeSession != null,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("btn_end_diag_session"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (activeSession != null) DashRed else MidnightOutline)
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = null, tint = if (activeSession != null) DashRed else MidnightTextSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("End Session", color = if (activeSession != null) DashRed else MidnightTextSecondary)
+                }
+            }
+        }
+
+        if (inspected != null) {
+            item {
+                Button(
+                    onClick = { onCopyReport(inspected) },
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_copy_diag_report"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashCyan, contentColor = MidnightBackground)
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Copy Diagnostic Report", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            item {
+                MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("SESSION TELEMETRY (${inspected.id})", style = MaterialTheme.typography.labelMedium, color = DashCyan)
+                        Text("${inspected.deviceModel} • v${inspected.appVersion}", style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("Memory", String.format(Locale.US, "%.1f MB", inspected.memoryUsageMb), modifier = Modifier.weight(1f))
+                            MetricPill("CPU Est.", String.format(Locale.US, "%.1f%%", inspected.cpuUsagePercent), modifier = Modifier.weight(1f))
+                            MetricPill("Battery", "${inspected.batteryPercent}%", modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("Signals", "${inspected.uniqueSignals}", modifier = Modifier.weight(1f))
+                            MetricPill("Recognized", "${inspected.recognizedOffers}", DashGreen, modifier = Modifier.weight(1f))
+                            MetricPill("Overlays", "${inspected.offersWithOverlays}", modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("Auto Accept", "${inspected.verifiedAccepts}", DashGreen, modifier = Modifier.weight(1f))
+                            MetricPill("Auto Decline", "${inspected.verifiedDeclines}", DashOrange, modifier = Modifier.weight(1f))
+                            MetricPill("Errors", "${inspected.serviceErrors}", if (inspected.serviceErrors > 0) DashRed else MidnightTextPrimary, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("OCR Avg/Max", "${inspected.avgOcrLatencyMs}/${inspected.maxOcrLatencyMs}ms", modifier = Modifier.weight(1f))
+                            MetricPill("Parse Avg/Max", "${inspected.avgParsingLatencyMs}/${inspected.maxParsingLatencyMs}ms", modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("Commit Avg/Max", "${inspected.avgCommitLatencyMs}/${inspected.maxCommitLatencyMs}ms", modifier = Modifier.weight(1f))
+                            MetricPill("Recovered OCR", "${inspected.recoveredOcrReadings}", DashYellow, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricPill("Single Done", "${inspected.singleCompletionSuccess}", modifier = Modifier.weight(1f))
+                            MetricPill("Stacked Done", "${inspected.stackedCompletionSuccess}", modifier = Modifier.weight(1f))
+                            MetricPill("Add-ons", "${inspected.addonCaptureSuccess}", modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Start a Monitoring Session above to record live recognition, OCR, parsing, and automation latencies without affecting business earnings or history.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MidnightTextSecondary,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
+
+        // Anonymous Offer Event Timelines
+        if (recentEvents.isNotEmpty()) {
+            item {
+                Text("ANONYMOUS OFFER EVENT TIMELINES", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
+            }
+            val grouped = recentEvents.groupBy { it.anonymousOrderId }.entries.take(10).toList()
+            items(grouped, key = { it.key }) { (anonId, evs) ->
+                MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(anonId, style = MaterialTheme.typography.labelMedium, color = DashGreen, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = evs.sortedBy { it.timestamp }.joinToString(" → ") { it.eventType },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MidnightTextPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Previous Sessions
+        if (sessions.size > 1) {
+            item {
+                Text("PREVIOUS SESSIONS", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
+            }
+            items(sessions, key = { it.id }) { s ->
+                val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.US)
+                MidnightCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = if (s.id == inspected?.id) DashCyan else MidnightOutline,
+                    onClick = { selectedSessionId = s.id }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(s.id, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
+                            Text(fmt.format(Date(s.startedAt)), style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+                        }
+                        StatusPill(
+                            text = if (s.endedAt == null) "ACTIVE" else "${s.recognizedOffers} offers",
+                            color = if (s.endedAt == null) DashGreen else DashCyan
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupStatusCard(
+    title: String,
+    subtitle: String,
+    statusText: String,
+    isEnabled: Boolean,
+    actionLabel: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onAction: () -> Unit
+) {
+    MidnightCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderColor = if (isEnabled) DashGreen.copy(alpha = 0.35f) else MidnightOutline
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = if (isEnabled) Icons.Filled.CheckCircle else icon,
+                        contentDescription = null,
+                        tint = if (isEnabled) DashGreen else MidnightTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary, fontWeight = FontWeight.SemiBold)
+                }
+                StatusPill(text = statusText, color = if (isEnabled) DashGreen else DashOrange)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onAction,
+                modifier = Modifier.height(48.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MidnightOutline)
+            ) {
+                Text(actionLabel, color = MidnightTextPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = MidnightBackground, checkedTrackColor = DashGreen)
+        )
+    }
+}
+
+private fun isPostNotificationsGranted(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+}
+
+private fun openOverlaySettings(context: Context) {
+    runCatching {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        openSettingsSafe(context, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+    }
+}
+
+private fun openBatterySettings(context: Context) {
+    runCatching {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure {
+        openSettingsSafe(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    }
+}
+
+private fun openSettingsSafe(context: Context, action: String) {
+    runCatching {
+        val intent = Intent(action).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (action == Settings.ACTION_APP_NOTIFICATION_SETTINGS) {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        runCatching {
+            val fallback = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(fallback)
+        }
+    }
+}
