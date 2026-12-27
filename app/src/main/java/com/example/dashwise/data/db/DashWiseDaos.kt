@@ -53,6 +53,24 @@ interface OfferDao {
 
     @Query("UPDATE offers SET isHistoryCleared = 1 WHERE status NOT IN (:activeStatuses)")
     suspend fun markHistoryClearedPreservingFinancials(activeStatuses: List<OfferStatus>)
+
+    @Query("SELECT id FROM offers WHERE COALESCE(completedAt, createdAt) BETWEEN :startMillis AND :endMillis")
+    suspend fun getOfferIdsInTimeRange(startMillis: Long, endMillis: Long): List<String>
+
+    @Query("SELECT id FROM offers WHERE parentSessionId IN (:parentIds)")
+    suspend fun getLinkedAddOnIds(parentIds: List<String>): List<String>
+
+    @Query("SELECT id FROM offers WHERE isSimulated = 1")
+    suspend fun getSimulatedOfferIds(): List<String>
+
+    @Query("DELETE FROM offers WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM offers WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM offers")
+    suspend fun deleteAllOffers()
 }
 
 @Dao
@@ -74,6 +92,15 @@ interface DeliveryStopDao {
 
     @Update
     suspend fun update(stop: DeliveryStopEntity)
+
+    @Query("DELETE FROM delivery_stops WHERE sessionId = :sessionId")
+    suspend fun deleteForSession(sessionId: String)
+
+    @Query("DELETE FROM delivery_stops WHERE sessionId IN (:sessionIds)")
+    suspend fun deleteForSessions(sessionIds: List<String>)
+
+    @Query("DELETE FROM delivery_stops")
+    suspend fun deleteAllStops()
 }
 
 @Dao
@@ -119,6 +146,12 @@ interface EarningsAdjustmentDao {
 
     @Query("DELETE FROM earnings_adjustments WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM earnings_adjustments WHERE dateEpochMillis BETWEEN :startMillis AND :endMillis")
+    suspend fun deleteInDateRange(startMillis: Long, endMillis: Long)
+
+    @Query("DELETE FROM earnings_adjustments")
+    suspend fun deleteAllAdjustments()
 }
 
 @Dao
@@ -134,6 +167,15 @@ interface LifecycleEventDao {
 
     @Insert
     suspend fun insert(event: LifecycleEventEntity)
+
+    @Query("DELETE FROM lifecycle_events WHERE offerId = :offerId")
+    suspend fun deleteForOffer(offerId: String)
+
+    @Query("DELETE FROM lifecycle_events WHERE offerId IN (:offerIds)")
+    suspend fun deleteForOffers(offerIds: List<String>)
+
+    @Query("DELETE FROM lifecycle_events")
+    suspend fun deleteAllEvents()
 }
 
 @Dao
@@ -167,4 +209,16 @@ interface MerchantObservationDao {
 
     @Insert
     suspend fun insert(observation: MerchantObservationEntity)
+
+    @Query("DELETE FROM merchant_observations WHERE offerId = :offerId")
+    suspend fun deleteForOffer(offerId: String)
+
+    @Query("DELETE FROM merchant_observations WHERE offerId IN (:offerIds)")
+    suspend fun deleteForOffers(offerIds: List<String>)
+
+    @Query("DELETE FROM merchant_observations WHERE observedAt BETWEEN :startMillis AND :endMillis")
+    suspend fun deleteInTimeRange(startMillis: Long, endMillis: Long)
+
+    @Query("DELETE FROM merchant_observations")
+    suspend fun deleteAllObservations()
 }

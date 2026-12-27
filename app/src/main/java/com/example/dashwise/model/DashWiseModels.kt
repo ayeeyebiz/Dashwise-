@@ -132,7 +132,6 @@ data class DashWiseSettings(
     val warningSoundsEnabled: Boolean = true,
     val soundVolume: Float = 0.8f,
     val diagnosticRecordingEnabled: Boolean = true,
-    val testSimulationMode: Boolean = true,
     val daiObservationEnabled: Boolean = true,
     val daiAdaptiveRatingEnabled: Boolean = false,
     val daiPredictiveInsightsEnabled: Boolean = true,

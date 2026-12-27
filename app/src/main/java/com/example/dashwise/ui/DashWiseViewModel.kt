@@ -5,11 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.dashwise.AppContainer
-import com.example.dashwise.automation.AutomationExecutionResult
-import com.example.dashwise.automation.AutomationState
-import com.example.dashwise.automation.PlatformActionBridge
-import com.example.dashwise.capture.CapturedControlNode
-import com.example.dashwise.capture.CapturedScreenSnapshot
 import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.db.DeliveryStopEntity
 import com.example.dashwise.data.db.DiagnosticSessionEntity
@@ -38,7 +33,6 @@ import com.example.dashwise.parser.ParsedOffer
 import com.example.dashwise.rating.SmartRatingInput
 import com.example.dashwise.rating.SmartRatingResult
 import com.example.dashwise.rules.RuleEvaluationResult
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -183,7 +177,8 @@ class DashWiseViewModel(
             allAdjustments = adjustments,
             startMillis = start,
             endMillis = end,
-            vehicleExpensePerMile = profile.vehicleExpensePerMile
+            vehicleExpensePerMile = profile.vehicleExpensePerMile,
+            includeSimulated = false
         )
     }.stateIn(
         viewModelScope,
@@ -208,7 +203,8 @@ class DashWiseViewModel(
             allAdjustments = adjustments,
             startMillis = start,
             endMillis = end,
-            vehicleExpensePerMile = profile.vehicleExpensePerMile
+            vehicleExpensePerMile = profile.vehicleExpensePerMile,
+            includeSimulated = false
         )
     }.stateIn(
         viewModelScope,
@@ -248,11 +244,10 @@ class DashWiseViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private var activeAutomationJob: Job? = null
-
     init {
         viewModelScope.launch {
             repository.ensureDefaultProfilesSeeded()
+            repository.purgeSimulatedOrders()
         }
     }
 
@@ -273,8 +268,7 @@ class DashWiseViewModel(
 
     fun ingestOfferFromBitmap(
         bitmap: Bitmap,
-        platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH,
-        isSimulated: Boolean = false
+        platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH
     ) {
         viewModelScope.launch {
             _isScanningOcr.value = true
@@ -288,7 +282,6 @@ class DashWiseViewModel(
                         ingestOfferTextInternal(
                             rawText = result.text,
                             platformHint = platformHint,
-                            isSimulated = isSimulated,
                             explicitAddOn = false
                         )
                     }
@@ -311,19 +304,17 @@ class DashWiseViewModel(
     fun ingestOfferFromText(
         rawText: String,
         platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH,
-        isSimulated: Boolean = false,
         explicitAddOn: Boolean = false
     ) {
         viewModelScope.launch {
             performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
-            ingestOfferTextInternal(rawText, platformHint, isSimulated, explicitAddOn)
+            ingestOfferTextInternal(rawText, platformHint, explicitAddOn)
         }
     }
 
     private suspend fun ingestOfferTextInternal(
         rawText: String,
         platformHint: DeliveryPlatform,
-        isSimulated: Boolean,
         explicitAddOn: Boolean
     ) {
         val currentSettings = settingsStore.settingsFlow.first()
@@ -363,7 +354,6 @@ class DashWiseViewModel(
         _liveOverlay.value?.let { oldOverlay ->
             if (oldOverlay.offer.fingerprint != parsed.fingerprint) {
                 automationMachine.cancelPendingDecision(oldOverlay.offer.id)
-                activeAutomationJob?.cancel()
             }
         }
 
@@ -464,7 +454,7 @@ class DashWiseViewModel(
             workflowType = parsed.workflowType,
             requirementsCsv = parsed.requirements.joinToString(",") { it.name },
             potentialAdditionalTip = parsed.potentialAdditionalTip,
-            isSimulated = isSimulated,
+            isSimulated = false,
             createdAt = now
         )
         repository.upsertOffer(offerEntity)
@@ -489,8 +479,7 @@ class DashWiseViewModel(
             ruleEvaluation = ruleEval,
             isCheckingHold = !parsed.isEconomicsValid,
             holdReason = holdReason,
-            isPendingAutomation = ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
-                ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE,
+            isPendingAutomation = false,
             pendingAction = ruleEval.recommendedAction,
             projectedCombinedSummary = projectedCombinedSummary
         )
@@ -502,146 +491,17 @@ class DashWiseViewModel(
         if (parsed.isEconomicsValid) {
             soundManager.playForOffer(parsed.fingerprint, rating.score, currentSettings)
         }
-
-        // Trigger automation state machine when enabled (in Test Mode runs safely on simulated sandbox)
-        if (parsed.isEconomicsValid &&
-            (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
-                ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE)
-        ) {
-            scheduleAutomatedDecision(overlayState, rawText, currentSettings)
-        }
-    }
-
-    private fun scheduleAutomatedDecision(
-        overlay: LiveOfferOverlayState,
-        rawText: String,
-        currentSettings: DashWiseSettings
-    ) {
-        activeAutomationJob?.cancel()
-        activeAutomationJob = viewModelScope.launch {
-            performanceMonitor.increment(DiagnosticCounter.AUTOMATION_REQUEST)
-            val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
-            val sandboxBridge = buildSimulatedBridge(overlay, rawText, adapter.packageName)
-
-            val result: AutomationExecutionResult = automationMachine.executeDecision(
-                offerId = overlay.offer.id,
-                expectedFingerprint = overlay.offer.fingerprint,
-                action = overlay.pendingAction,
-                adapter = adapter,
-                bridge = sandboxBridge,
-                requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
-                requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
-                extractFingerprint = { snap ->
-                    if (adapter.isOfferScreen(snap)) offerParser.parse(snap.screenText, adapter.platform).fingerprint
-                    else null
-                }
-            )
-
-            result.timelineEvents.forEach { (type, details) ->
-                repository.recordLifecycleEvent(overlay.offer.id, overlay.offer.anonymousOrderId, type, details)
-            }
-            if (result.dispatchCount > 0) {
-                performanceMonitor.increment(DiagnosticCounter.NATIVE_DISPATCH, result.dispatchCount)
-            }
-
-            when (result.finalState) {
-                AutomationState.VERIFIED_ACCEPTED -> {
-                    performanceMonitor.increment(DiagnosticCounter.VERIFIED_ACCEPT)
-                    applyAcceptance(
-                        overlay = overlay,
-                        decisionRequestedAt = result.decisionRequestedAt,
-                        tapAt = result.nativeTapDispatchedAt,
-                        verifiedAt = result.outcomeVerifiedAt
-                    )
-                }
-                AutomationState.VERIFIED_DECLINED -> {
-                    performanceMonitor.increment(DiagnosticCounter.VERIFIED_DECLINE)
-                    applyDecline(
-                        overlay = overlay,
-                        decisionRequestedAt = result.decisionRequestedAt,
-                        tapAt = result.nativeTapDispatchedAt,
-                        confirmAt = result.confirmationDispatchedAt,
-                        verifiedAt = result.outcomeVerifiedAt
-                    )
-                }
-                AutomationState.CANCELLED_BY_USER -> {
-                    _liveOverlay.value = _liveOverlay.value?.copy(isPendingAutomation = false)
-                    _statusBannerMessage.value = "Automated decision cancelled by driver"
-                }
-                else -> {
-                    performanceMonitor.increment(DiagnosticCounter.PRE_TAP_TIMEOUT)
-                    val updated = overlay.offer.copy(
-                        status = result.resultingOfferStatus,
-                        decisionRequestedAt = result.decisionRequestedAt,
-                        nativeTapDispatchedAt = result.nativeTapDispatchedAt,
-                        confirmationDispatchedAt = result.confirmationDispatchedAt,
-                        outcomeVerifiedAt = result.outcomeVerifiedAt
-                    )
-                    repository.updateOffer(updated)
-                    _liveOverlay.value = null
-                    _statusBannerMessage.value = result.reason
-                }
-            }
-        }
-    }
-
-    private fun buildSimulatedBridge(
-        overlay: LiveOfferOverlayState,
-        rawText: String,
-        packageName: String
-    ): PlatformActionBridge {
-        var step = 0
-        val action = overlay.pendingAction
-        return object : PlatformActionBridge {
-            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
-                return when (step) {
-                    0 -> CapturedScreenSnapshot(
-                        packageName = packageName,
-                        screenText = rawText,
-                        controls = listOf(
-                            CapturedControlNode("btn_accept", "Accept", true, true),
-                            CapturedControlNode("btn_decline", "Decline", true, true)
-                        )
-                    )
-                    1 -> if (action == AutomationDecisionAction.AUTO_ACCEPT) {
-                        CapturedScreenSnapshot(
-                            packageName = packageName,
-                            screenText = "Directions • Arrived at store • Pickup by 12:30",
-                            controls = listOf(CapturedControlNode("btn_arrived", "Arrived at store", true, true))
-                        )
-                    } else {
-                        CapturedScreenSnapshot(
-                            packageName = packageName,
-                            screenText = "Are you sure you want to decline this order?",
-                            controls = listOf(CapturedControlNode("confirm_decline", "Decline Order", true, true))
-                        )
-                    }
-                    else -> CapturedScreenSnapshot(
-                        packageName = packageName,
-                        screenText = "Looking for orders nearby...",
-                        controls = emptyList()
-                    )
-                }
-            }
-
-            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
-                step += 1
-                return true
-            }
-        }
     }
 
     fun cancelPendingAutomation() {
         val overlay = _liveOverlay.value ?: return
         automationMachine.cancelPendingDecision(overlay.offer.id)
-        activeAutomationJob?.cancel()
         _liveOverlay.value = overlay.copy(isPendingAutomation = false)
     }
 
     fun acceptOverlayOffer() {
         val overlay = _liveOverlay.value ?: return
         automationMachine.cancelPendingDecision(overlay.offer.id)
-        activeAutomationJob?.cancel()
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             applyAcceptance(overlay, now, now, now)
@@ -651,7 +511,6 @@ class DashWiseViewModel(
     fun declineOverlayOffer() {
         val overlay = _liveOverlay.value ?: return
         automationMachine.cancelPendingDecision(overlay.offer.id)
-        activeAutomationJob?.cancel()
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             applyDecline(overlay, now, now, null, now)
@@ -661,7 +520,6 @@ class DashWiseViewModel(
     fun dismissOverlay() {
         val overlay = _liveOverlay.value ?: return
         automationMachine.cancelPendingDecision(overlay.offer.id)
-        activeAutomationJob?.cancel()
         _liveOverlay.value = null
     }
 
@@ -963,7 +821,46 @@ class DashWiseViewModel(
     fun clearHistorySafely() {
         viewModelScope.launch {
             repository.clearHistorySafely()
-            _statusBannerMessage.value = "Offer history cleared (earnings, profiles & settings preserved)"
+            _statusBannerMessage.value = "History list hidden (earnings, profiles & settings preserved)"
+        }
+    }
+
+    fun eraseTodayTotals() {
+        viewModelScope.launch {
+            val (start, end) = earningsEngine.computeDateBounds(ReportDateRange.TODAY)
+            _liveOverlay.value?.let { overlay ->
+                val ts = overlay.offer.completedAt ?: overlay.offer.createdAt
+                if (ts in start..end) {
+                    automationMachine.cancelPendingDecision(overlay.offer.id)
+                    _liveOverlay.value = null
+                }
+            }
+            liveCoordinator.hideAllOverlays()
+            repository.eraseDayTotals(start, end)
+            _statusBannerMessage.value = "Today's orders and day totals erased"
+        }
+    }
+
+    fun eraseLiveOrderHistory(includeAdjustments: Boolean = true) {
+        viewModelScope.launch {
+            _liveOverlay.value?.let { overlay ->
+                automationMachine.cancelPendingDecision(overlay.offer.id)
+                _liveOverlay.value = null
+            }
+            liveCoordinator.hideAllOverlays()
+            repository.eraseLiveOrderHistory(includeAdjustments = includeAdjustments)
+            _statusBannerMessage.value = "All live order history erased (rule profiles & settings preserved)"
+        }
+    }
+
+    fun deleteOrder(offerId: String) {
+        viewModelScope.launch {
+            if (_liveOverlay.value?.offer?.id == offerId) {
+                automationMachine.cancelPendingDecision(offerId)
+                _liveOverlay.value = null
+            }
+            repository.deleteOrderById(offerId)
+            _statusBannerMessage.value = "Order erased"
         }
     }
 

@@ -883,4 +883,62 @@ class DashWiseRegressionTest {
         assertTrue("Expected positive duration bias delta for slow merchant, got $delta", delta > 0.0)
         assertTrue(confidence > 0.3)
     }
+
+    // Verify erasing today's totals resets today without touching earlier days or profiles
+    @Test
+    fun test31_eraseDayTotalsPreservesEarlierDaysAndProfiles() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val (todayStart, todayEnd) = earningsEngine.computeDateBounds(com.example.dashwise.model.ReportDateRange.TODAY, now)
+        val yesterdayTime = todayStart - 3_600_000L
+
+        val todayOffer = buildOfferEntity("today1", "Chipotle", 15.00, 4.0, status = OfferStatus.COMPLETED, createdAt = now).copy(completedAt = now)
+        val yesterdayOffer = buildOfferEntity("yest1", "Panera", 18.00, 5.0, status = OfferStatus.COMPLETED, createdAt = yesterdayTime).copy(completedAt = yesterdayTime)
+        repository.upsertOffer(todayOffer)
+        repository.upsertOffer(yesterdayOffer)
+
+        val todayAdj = earningsEngine.createManualAdjustment(6.00, "Promo", "Chipotle", dateEpochMillis = now)
+        val yestAdj = earningsEngine.createManualAdjustment(4.00, "Promo", "Panera", dateEpochMillis = yesterdayTime)
+        repository.addEarningsAdjustment(todayAdj)
+        repository.addEarningsAdjustment(yestAdj)
+
+        val erasedCount = repository.eraseDayTotals(todayStart, todayEnd)
+        assertEquals(1, erasedCount)
+
+        val remainingOffers = repository.getAllOffersSnapshot()
+        val remainingAdjustments = repository.getAllAdjustments()
+        val todayReport = earningsEngine.calculateReport(remainingOffers, remainingAdjustments, todayStart, todayEnd, includeSimulated = false)
+        assertEquals(0.0, todayReport.grossEarnings, 0.001)
+        assertEquals(0, todayReport.completedDeliveries)
+
+        assertEquals(1, remainingOffers.size)
+        assertEquals("yest1", remainingOffers.first().id)
+        assertEquals(1, remainingAdjustments.size)
+        assertEquals(yestAdj.id, remainingAdjustments.first().id)
+        assertTrue(repository.allProfiles.first().isNotEmpty())
+    }
+
+    // Verify erasing all live order history clears orders/stops/events while preserving profiles
+    @Test
+    fun test32_eraseLiveOrderHistoryAndPurgeSimulatedOrders() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val realOffer = buildOfferEntity("live1", "Sweetgreen", 14.00, 3.5, status = OfferStatus.COMPLETED, createdAt = now).copy(completedAt = now, isSimulated = false)
+        val legacySim = buildOfferEntity("sim1", "Legacy Sim", 10.00, 2.0, status = OfferStatus.COMPLETED, createdAt = now).copy(completedAt = now, isSimulated = true)
+        repository.upsertOffer(realOffer)
+        repository.upsertOffer(legacySim)
+        repository.recordLifecycleEvent(realOffer.id, realOffer.anonymousOrderId, "COMPLETED", "Done", now)
+
+        // Purging legacy simulated orders keeps real orders
+        val purged = repository.purgeSimulatedOrders()
+        assertEquals(1, purged)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        assertEquals("live1", repository.getAllOffersSnapshot().first().id)
+
+        // Erasing all live order history wipes orders & events but keeps saved profiles
+        repository.eraseLiveOrderHistory(includeAdjustments = true)
+        assertTrue(repository.getAllOffersSnapshot().isEmpty())
+        assertTrue(repository.getEventsForOffer("live1").isEmpty())
+        assertTrue(repository.allProfiles.first().isNotEmpty())
+    }
 }

@@ -183,6 +183,64 @@ class DashWiseRepository(
         offerDao.markHistoryClearedPreservingFinancials(ACTIVE_STATUSES)
     }
 
+    /**
+     * Permanently erases all live order history, stops, lifecycle events, and merchant observations
+     * (and optionally manual earnings adjustments) while preserving saved rule profiles and settings.
+     */
+    suspend fun eraseLiveOrderHistory(includeAdjustments: Boolean = false) {
+        stopDao.deleteAllStops()
+        eventDao.deleteAllEvents()
+        observationDao.deleteAllObservations()
+        offerDao.deleteAllOffers()
+        if (includeAdjustments) {
+            adjustmentDao.deleteAllAdjustments()
+        }
+    }
+
+    /**
+     * Permanently erases all orders, child stops, events, observations, and manual adjustments
+     * falling within the specified day/time bounds while leaving other days, profiles, and settings intact.
+     */
+    suspend fun eraseDayTotals(startMillis: Long, endMillis: Long): Int {
+        val primaryIds = offerDao.getOfferIdsInTimeRange(startMillis, endMillis)
+        val linkedIds = if (primaryIds.isNotEmpty()) offerDao.getLinkedAddOnIds(primaryIds) else emptyList()
+        val allIds = (primaryIds + linkedIds).distinct()
+        if (allIds.isNotEmpty()) {
+            stopDao.deleteForSessions(allIds)
+            eventDao.deleteForOffers(allIds)
+            observationDao.deleteForOffers(allIds)
+            offerDao.deleteByIds(allIds)
+        }
+        observationDao.deleteInTimeRange(startMillis, endMillis)
+        adjustmentDao.deleteInDateRange(startMillis, endMillis)
+        return allIds.size
+    }
+
+    /**
+     * Permanently deletes a single order (and any linked add-ons, stops, events, and observations).
+     */
+    suspend fun deleteOrderById(offerId: String) {
+        val linkedIds = offerDao.getLinkedAddOnIds(listOf(offerId))
+        val allIds = (listOf(offerId) + linkedIds).distinct()
+        stopDao.deleteForSessions(allIds)
+        eventDao.deleteForOffers(allIds)
+        observationDao.deleteForOffers(allIds)
+        offerDao.deleteByIds(allIds)
+    }
+
+    /**
+     * Removes any previously stored simulated orders from local storage.
+     */
+    suspend fun purgeSimulatedOrders(): Int {
+        val simIds = offerDao.getSimulatedOfferIds()
+        if (simIds.isEmpty()) return 0
+        stopDao.deleteForSessions(simIds)
+        eventDao.deleteForOffers(simIds)
+        observationDao.deleteForOffers(simIds)
+        offerDao.deleteByIds(simIds)
+        return simIds.size
+    }
+
     fun observeStopsForSession(sessionId: String): Flow<List<DeliveryStopEntity>> =
         stopDao.observeStopsForSession(sessionId)
 

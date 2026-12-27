@@ -19,8 +19,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Pause
@@ -28,26 +28,34 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.dashwise.capture.SimulationScenarios
+import com.example.R
 import com.example.dashwise.data.db.DeliveryStopEntity
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.data.db.RuleProfileEntity
@@ -89,7 +97,7 @@ fun OffersDashboardScreen(
     isScanningOcr: Boolean,
     onTogglePause: () -> Unit,
     onScanOfferScreenshot: () -> Unit,
-    onSimulateQuickOffer: () -> Unit,
+    onEraseTodayTotals: () -> Unit,
     onAdvanceDeliveryStatus: (OfferStatus) -> Unit,
     onVerifyStopCompleted: (String, CompletionEvidenceKind, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onCancelStop: (String) -> Unit,
@@ -97,6 +105,7 @@ fun OffersDashboardScreen(
     onOfferClick: (OfferEntity) -> Unit
 ) {
     val latestOffer = recentOffers.firstOrNull()
+    var showEraseTodayDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -108,7 +117,10 @@ fun OffersDashboardScreen(
     ) {
         // 1. Today's Financial Hero Card
         item {
-            TodayEarningsHeroCard(summary = todaySummary)
+            TodayEarningsHeroCard(
+                summary = todaySummary,
+                onRequestEraseToday = { showEraseTodayDialog = true }
+            )
         }
 
         // 2. Automation Status & Profile Strip with Quick Pause
@@ -122,64 +134,39 @@ fun OffersDashboardScreen(
             )
         }
 
-        // 3. Quick Capture Actions (Real ML Kit Photo Picker OCR + Test Simulation trigger)
+        // 3. Quick On-Device OCR Capture Action
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Button(
+                onClick = onScanOfferScreenshot,
+                enabled = !isScanningOcr,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("scan_ocr_offer_button"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DashGreen,
+                    contentColor = MidnightBackground
+                )
             ) {
-                Button(
-                    onClick = onScanOfferScreenshot,
-                    enabled = !isScanningOcr,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("scan_ocr_offer_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DashGreen,
-                        contentColor = MidnightBackground
+                if (isScanningOcr) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = MidnightBackground,
+                        strokeWidth = 2.dp
                     )
-                ) {
-                    if (isScanningOcr) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MidnightBackground,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.DocumentScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isScanningOcr) "Scanning OCR..." else "Scan Offer OCR",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onSimulateQuickOffer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("simulate_offer_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MidnightOutline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MidnightTextPrimary)
-                ) {
+                } else {
                     Icon(
-                        imageVector = Icons.Filled.Bolt,
+                        imageVector = Icons.Filled.DocumentScanner,
                         contentDescription = null,
-                        tint = DashYellow,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Test Offer (Sim)", fontWeight = FontWeight.SemiBold)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isScanningOcr) "Scanning OCR..." else "Scan Offer Screenshot (OCR)",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
@@ -236,7 +223,7 @@ fun OffersDashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Tap Scan Offer OCR to analyze a DoorDash, Uber Eats, or Shipt screenshot on-device, or run a Test Offer.",
+                            text = "Live DoorDash, Uber Eats, and Shipt offers appear automatically when capture is enabled, or tap Scan Offer Screenshot above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MidnightTextSecondary
                         )
@@ -265,10 +252,40 @@ fun OffersDashboardScreen(
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
     }
+
+    if (showEraseTodayDialog) {
+        AlertDialog(
+            onDismissRequest = { showEraseTodayDialog = false },
+            containerColor = MidnightCard,
+            title = { Text("Erase Today's Totals?", color = MidnightTextPrimary) },
+            text = {
+                Text(
+                    "This permanently erases all orders and earnings adjustments recorded today, resetting today's totals to $0.00. Earlier days, saved rule profiles, and settings will stay intact.",
+                    color = MidnightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEraseTodayTotals()
+                        showEraseTodayDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_erase_today_dashboard"),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
+                ) { Text("Erase Today", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEraseTodayDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
 @Composable
-private fun TodayEarningsHeroCard(summary: EarningsSummaryReport) {
+private fun TodayEarningsHeroCard(
+    summary: EarningsSummaryReport,
+    onRequestEraseToday: () -> Unit
+) {
     val hours = summary.activeWorkingMinutes / 60
     val mins = summary.activeWorkingMinutes % 60
     val activeTimeText = if (hours > 0) "${hours}h ${mins}m" else "${mins}m"
@@ -305,10 +322,26 @@ private fun TodayEarningsHeroCard(summary: EarningsSummaryReport) {
                         style = MaterialTheme.typography.labelMedium,
                         color = MidnightTextSecondary
                     )
-                    StatusPill(
-                        text = String.format(Locale.US, "Net ~$%.2f", summary.estimatedNetEarnings),
-                        color = DashGreen
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StatusPill(
+                            text = String.format(Locale.US, "Net ~$%.2f", summary.estimatedNetEarnings),
+                            color = DashGreen
+                        )
+                        IconButton(
+                            onClick = onRequestEraseToday,
+                            modifier = Modifier.testTag("btn_reset_today_totals")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = stringResource(R.string.desc_reset_day_totals),
+                                tint = MidnightTextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(

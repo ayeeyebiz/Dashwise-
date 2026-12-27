@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sort
@@ -48,10 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.dashwise.data.db.DeliveryStopEntity
 import com.example.dashwise.data.db.LifecycleEventEntity
 import com.example.dashwise.data.db.OfferEntity
@@ -85,10 +88,12 @@ fun HistoryScreen(
     filter: HistoryFilterState,
     onUpdateFilter: ((HistoryFilterState) -> HistoryFilterState) -> Unit,
     onOfferClick: (OfferEntity) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onEraseTodayTotals: () -> Unit,
+    onEraseLiveOrderHistory: () -> Unit
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
-    var showClearConfirm by remember { mutableStateOf(false) }
+    var showEraseDialog by remember { mutableStateOf(false) }
 
     val statusTags = listOf(
         "ALL" to "All",
@@ -159,10 +164,14 @@ fun HistoryScreen(
                 }
 
                 IconButton(
-                    onClick = { showClearConfirm = true },
+                    onClick = { showEraseDialog = true },
                     modifier = Modifier.testTag("history_clear_button")
                 ) {
-                    Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear history safely", tint = DashOrange)
+                    Icon(
+                        Icons.Filled.DeleteSweep,
+                        contentDescription = stringResource(R.string.desc_erase_history_menu),
+                        tint = DashOrange
+                    )
                 }
             }
 
@@ -243,28 +252,65 @@ fun HistoryScreen(
         }
     }
 
-    if (showClearConfirm) {
+    if (showEraseDialog) {
         AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
+            onDismissRequest = { showEraseDialog = false },
             containerColor = MidnightCard,
-            title = { Text("Clear Offer History?", color = MidnightTextPrimary) },
+            title = { Text("Erase Order History or Day Totals", color = MidnightTextPrimary) },
             text = {
-                Text(
-                    "Clearing history hides past offer cards from this list. Your verified financial earnings, reports, saved rule profiles, active deliveries, and settings will NOT be deleted.",
-                    color = MidnightTextSecondary
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Choose what to erase. Your saved rule profiles and automation settings are always preserved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+                    Button(
+                        onClick = {
+                            onEraseTodayTotals()
+                            showEraseDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_dialog_erase_today"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
+                    ) {
+                        Text("Erase Today's Totals & Orders", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            onEraseLiveOrderHistory()
+                            showEraseDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_dialog_erase_all_history"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
+                    ) {
+                        Text("Erase All Live Order History", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onClearHistory()
+                            showEraseDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_dialog_hide_history_only"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MidnightOutline)
+                    ) {
+                        Text("Hide History List Only (Keep Totals)", color = MidnightTextPrimary)
+                    }
+                }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onClearHistory()
-                        showClearConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
-                ) { Text("Clear History") }
-            },
+            confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+                TextButton(onClick = { showEraseDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -278,9 +324,11 @@ fun OfferDetailDialog(
     onDismiss: () -> Unit,
     onSaveChanges: (OfferStatus, Double?, Double?, String) -> Unit,
     onAddTip: (Double) -> Unit,
-    onResolveStop: (String, StopStatus) -> Unit
+    onResolveStop: (String, StopStatus) -> Unit,
+    onDeleteOrder: () -> Unit
 ) {
     var selectedStatus by remember(offer.id) { mutableStateOf(offer.status) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var finalPayoutInput by remember(offer.id) {
         mutableStateOf(offer.verifiedFinalPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "")
     }
@@ -454,6 +502,25 @@ fun OfferDetailDialog(
                     Text("Save Corrections", fontWeight = FontWeight.Bold)
                 }
 
+                OutlinedButton(
+                    onClick = { showDeleteConfirm = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_delete_single_order"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteForever,
+                        contentDescription = stringResource(R.string.desc_delete_order),
+                        tint = DashRed,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Erase This Order", color = DashRed, fontWeight = FontWeight.SemiBold)
+                }
+
                 // Individual Delivery Stops Resolution
                 if (stops.isNotEmpty()) {
                     HorizontalDivider(color = MidnightOutline)
@@ -517,5 +584,32 @@ fun OfferDetailDialog(
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = MidnightCard,
+            title = { Text("Erase This Order?", color = MidnightTextPrimary) },
+            text = {
+                Text(
+                    "Permanently delete ${offer.merchantName} (${offer.anonymousOrderId}) from live history and earnings totals?",
+                    color = MidnightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteOrder()
+                    },
+                    modifier = Modifier.testTag("confirm_delete_single_order"),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
+                ) { Text("Erase", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }

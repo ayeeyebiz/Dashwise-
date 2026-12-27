@@ -58,7 +58,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.dashwise.DashWiseApplication
-import com.example.dashwise.capture.SimulationScenarios
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.ui.DashWiseViewModel
@@ -152,8 +150,7 @@ class MainActivity : ComponentActivity() {
             if (!text.isNullOrBlank()) {
                 viewModel.ingestOfferFromText(
                     rawText = text,
-                    platformHint = DeliveryPlatform.DOORDASH,
-                    isSimulated = false
+                    platformHint = DeliveryPlatform.DOORDASH
                 )
             }
         }
@@ -165,7 +162,7 @@ class MainActivity : ComponentActivity() {
                 BitmapFactory.decodeStream(stream)
             }
         }.getOrNull()?.let { bitmap ->
-            viewModel.ingestOfferFromBitmap(bitmap, DeliveryPlatform.DOORDASH, isSimulated = false)
+            viewModel.ingestOfferFromBitmap(bitmap, DeliveryPlatform.DOORDASH)
         }
     }
 }
@@ -198,7 +195,6 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
 
     var currentTab by remember { mutableStateOf(DashWiseTab.OFFERS) }
     var inspectedOfferId by remember { mutableStateOf<String?>(null) }
-    var simPresetCounter by remember { mutableIntStateOf(0) }
 
     // Zero-permission Android Photo Picker for real on-device ML Kit OCR
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -210,7 +206,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                     BitmapFactory.decodeStream(stream)
                 }
             }.getOrNull()?.let { bmp ->
-                viewModel.ingestOfferFromBitmap(bmp, DeliveryPlatform.DOORDASH, isSimulated = false)
+                viewModel.ingestOfferFromBitmap(bmp, DeliveryPlatform.DOORDASH)
             }
         }
     }
@@ -349,20 +345,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             isScanningOcr = isScanningOcr,
                             onTogglePause = viewModel::togglePauseAutomation,
                             onScanOfferScreenshot = launchOfferOcrScan,
-                            onSimulateQuickOffer = {
-                                val presets = SimulationScenarios.presets
-                                val preset = if (activeSession != null) {
-                                    presets.firstOrNull { it.isAddOn } ?: presets.first()
-                                } else {
-                                    presets[simPresetCounter % presets.size].also { simPresetCounter++ }
-                                }
-                                viewModel.ingestOfferFromText(
-                                    rawText = preset.rawOfferText,
-                                    platformHint = preset.platform,
-                                    isSimulated = true,
-                                    explicitAddOn = preset.isAddOn
-                                )
-                            },
+                            onEraseTodayTotals = viewModel::eraseTodayTotals,
                             onAdvanceDeliveryStatus = viewModel::advanceActiveDeliveryStatus,
                             onVerifyStopCompleted = viewModel::verifyStopCompleted,
                             onCancelStop = viewModel::cancelStop,
@@ -390,14 +373,6 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onRefreshServiceStatus = viewModel::refreshLiveServiceStatus,
                             onSetAutomationMode = viewModel::setAutomationMode,
                             onUpdateSettings = viewModel::updateSettings,
-                            onRunSimulatedPreset = { preset ->
-                                viewModel.ingestOfferFromText(
-                                    rawText = preset.rawOfferText,
-                                    platformHint = preset.platform,
-                                    isSimulated = true,
-                                    explicitAddOn = preset.isAddOn
-                                )
-                            },
                             onScanOfferScreenshot = launchOfferOcrScan,
                             onStartDiagnosticSession = viewModel::startDiagnosticSession,
                             onEndDiagnosticSession = viewModel::endDiagnosticSession,
@@ -412,7 +387,9 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             filter = historyFilter,
                             onUpdateFilter = viewModel::updateHistoryFilter,
                             onOfferClick = { inspectedOfferId = it.id },
-                            onClearHistory = viewModel::clearHistorySafely
+                            onClearHistory = viewModel::clearHistorySafely,
+                            onEraseTodayTotals = viewModel::eraseTodayTotals,
+                            onEraseLiveOrderHistory = viewModel::eraseLiveOrderHistory
                         )
 
                         DashWiseTab.REPORTS -> ReportsScreen(
@@ -434,6 +411,8 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                                 val csv = viewModel.generateCsvExport()
                                 shareCsvExport(context, csv)
                             },
+                            onEraseTodayTotals = viewModel::eraseTodayTotals,
+                            onEraseLiveOrderHistory = viewModel::eraseLiveOrderHistory,
                             onUpdateSettings = viewModel::updateSettings
                         )
                     }
@@ -479,7 +458,11 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                     viewModel.updateOfferDetails(inspectedOffer.id, status, finalPay, miles, notes)
                 },
                 onAddTip = { tip -> viewModel.addAdditionalTipToOffer(inspectedOffer.id, tip) },
-                onResolveStop = { stopId, st -> viewModel.resolveStopManually(inspectedOffer.id, stopId, st) }
+                onResolveStop = { stopId, st -> viewModel.resolveStopManually(inspectedOffer.id, stopId, st) },
+                onDeleteOrder = {
+                    viewModel.deleteOrder(inspectedOffer.id)
+                    inspectedOfferId = null
+                }
             )
         }
     }

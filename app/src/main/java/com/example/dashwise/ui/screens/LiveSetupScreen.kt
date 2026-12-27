@@ -29,13 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
@@ -63,8 +61,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.example.dashwise.capture.SimulatedOfferPreset
-import com.example.dashwise.capture.SimulationScenarios
 import com.example.dashwise.data.db.DiagnosticSessionEntity
 import com.example.dashwise.data.db.LifecycleEventEntity
 import com.example.dashwise.model.AutomationMode
@@ -98,7 +94,6 @@ fun LiveSetupScreen(
     onRefreshServiceStatus: () -> Unit,
     onSetAutomationMode: (AutomationMode) -> Unit,
     onUpdateSettings: ((DashWiseSettings) -> DashWiseSettings) -> Unit,
-    onRunSimulatedPreset: (SimulatedOfferPreset) -> Unit,
     onScanOfferScreenshot: () -> Unit,
     onStartDiagnosticSession: () -> Unit,
     onEndDiagnosticSession: () -> Unit,
@@ -429,56 +424,6 @@ fun LiveSetupScreen(
                         text = if (activeDiagnosticSession != null) "LIVE" else "OPEN",
                         color = DashCyan
                     )
-                }
-            }
-        }
-
-        // 5. Test Mode — Clearly Labeled Simulated Offers
-        item {
-            MidnightCard(
-                modifier = Modifier.fillMaxWidth(),
-                borderColor = DashYellow.copy(alpha = 0.45f)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Science, contentDescription = null, tint = DashYellow, modifier = Modifier.size(22.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("TEST MODE (SIMULATED OFFERS)", style = MaterialTheme.typography.labelMedium, color = DashYellow)
-                    }
-                    Text(
-                        text = "Simulated offers exercise DashWise's real parser, Smart Rating, overlay, automation state machine, and lifecycle tracking safely offline. They cannot perform real actions on delivery apps.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MidnightTextSecondary
-                    )
-
-                    SimulationScenarios.presets.forEach { preset ->
-                        OutlinedButton(
-                            onClick = { onRunSimulatedPreset(preset) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sim_preset_${preset.id}"),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MidnightOutline),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MidnightCardElevated,
-                                contentColor = MidnightTextPrimary
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(preset.title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
-                                    Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
-                                }
-                                Icon(Icons.Filled.Bolt, contentDescription = null, tint = DashYellow, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
                 }
             }
         }

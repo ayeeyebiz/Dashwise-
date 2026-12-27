@@ -212,10 +212,6 @@ fun CompactOfferRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (offer.isSimulated) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        StatusPill(text = "SIM", color = DashYellow)
-                    }
                     if (offer.isAddOn) {
                         Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "ADD-ON", color = DashGreen)
@@ -324,7 +320,6 @@ fun LiveOfferOverlayCard(
                         append(offer.platform.displayName.uppercase(Locale.US))
                         if (offer.isAddOn) append(" • ADD-ON")
                         else if (offer.isStacked) append(" • STACKED (${offer.dropoffCount})")
-                        if (offer.isSimulated) append(" • SIMULATED")
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = accent,

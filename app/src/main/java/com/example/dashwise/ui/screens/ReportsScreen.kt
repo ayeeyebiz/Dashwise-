@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
@@ -85,11 +86,15 @@ fun ReportsScreen(
     onAddManualAdjustment: (Double, String?, String) -> Unit,
     onDeleteAdjustment: (String) -> Unit,
     onExportCsv: () -> Unit,
+    onEraseTodayTotals: () -> Unit,
+    onEraseLiveOrderHistory: () -> Unit,
     onUpdateSettings: ((DashWiseSettings) -> DashWiseSettings) -> Unit
 ) {
     var activeSubTab by remember { mutableIntStateOf(0) } // 0 = Financial Ledger, 1 = DAI Intelligence
     var showAdjustmentDialog by remember { mutableStateOf(false) }
     var showCustomRangeDialog by remember { mutableStateOf(false) }
+    var showEraseTodayDialog by remember { mutableStateOf(false) }
+    var showEraseAllDialog by remember { mutableStateOf(false) }
 
     var adjAmount by remember { mutableStateOf("") }
     var adjMerchant by remember { mutableStateOf("") }
@@ -257,6 +262,32 @@ fun ReportsScreen(
                         Icon(Icons.Filled.FileDownload, contentDescription = null, tint = DashCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Export CSV", color = DashCyan, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Erase Today's Totals & Erase All Live Order History Controls
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { showEraseTodayDialog = true },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_reports_erase_today"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
+                    ) {
+                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = DashOrange, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Erase Day Totals", color = DashOrange, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { showEraseAllDialog = true },
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_reports_erase_all"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = DashRed, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Erase All Orders", color = DashRed, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -597,6 +628,60 @@ fun ReportsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomRangeDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showEraseTodayDialog) {
+        AlertDialog(
+            onDismissRequest = { showEraseTodayDialog = false },
+            containerColor = MidnightCard,
+            title = { Text("Erase Today's Totals?", color = MidnightTextPrimary) },
+            text = {
+                Text(
+                    "Permanently delete today's live orders and manual earnings adjustments to reset today's totals to $0.00? Earlier days, rule profiles, and settings remain intact.",
+                    color = MidnightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEraseTodayTotals()
+                        showEraseTodayDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_reports_erase_today"),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
+                ) { Text("Erase Today", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEraseTodayDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showEraseAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showEraseAllDialog = false },
+            containerColor = MidnightCard,
+            title = { Text("Erase All Live Order History?", color = MidnightTextPrimary) },
+            text = {
+                Text(
+                    "Permanently delete all captured orders, delivery stops, earnings totals, and manual adjustments? Your saved rule profiles and app settings will NOT be deleted.",
+                    color = MidnightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEraseLiveOrderHistory()
+                        showEraseAllDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_reports_erase_all"),
+                    colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
+                ) { Text("Erase All", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEraseAllDialog = false }) { Text("Cancel") }
             }
         )
     }

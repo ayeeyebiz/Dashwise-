@@ -13,4 +13,7 @@
     <string name="accessibility_service_label">DashWise Offer Assistant</string>
     <string name="accessibility_service_description">Reads incoming DoorDash, Uber Eats, and Shipt offers on-device to calculate Smart Rating, display the live offer overlay, track delivery progress, and optionally execute user-configured Accept or Decline actions.</string>
     <string name="notification_listener_label">DashWise Offer Notifications</string>
+    <string name="desc_reset_day_totals">Erase today\'s totals</string>
+    <string name="desc_erase_history_menu">Erase order history or day totals</string>
+    <string name="desc_delete_order">Erase order</string>
 </resources>

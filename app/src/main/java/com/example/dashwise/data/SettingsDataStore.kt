@@ -30,7 +30,6 @@ class SettingsDataStore(private val context: Context) {
         val WARNING_SOUNDS = booleanPreferencesKey("warning_sounds")
         val SOUND_VOLUME = floatPreferencesKey("sound_volume")
         val DIAGNOSTIC_RECORDING = booleanPreferencesKey("diagnostic_recording")
-        val TEST_SIMULATION_MODE = booleanPreferencesKey("test_simulation_mode")
         val DAI_OBSERVATION = booleanPreferencesKey("dai_observation")
         val DAI_ADAPTIVE_RATING = booleanPreferencesKey("dai_adaptive_rating")
         val DAI_PREDICTIVE = booleanPreferencesKey("dai_predictive")
@@ -53,7 +52,6 @@ class SettingsDataStore(private val context: Context) {
             warningSoundsEnabled = prefs[Keys.WARNING_SOUNDS] ?: true,
             soundVolume = prefs[Keys.SOUND_VOLUME] ?: 0.8f,
             diagnosticRecordingEnabled = prefs[Keys.DIAGNOSTIC_RECORDING] ?: true,
-            testSimulationMode = prefs[Keys.TEST_SIMULATION_MODE] ?: true,
             daiObservationEnabled = prefs[Keys.DAI_OBSERVATION] ?: true,
             daiAdaptiveRatingEnabled = prefs[Keys.DAI_ADAPTIVE_RATING] ?: false,
             daiPredictiveInsightsEnabled = prefs[Keys.DAI_PREDICTIVE] ?: true,
@@ -78,7 +76,6 @@ class SettingsDataStore(private val context: Context) {
                 warningSoundsEnabled = prefs[Keys.WARNING_SOUNDS] ?: true,
                 soundVolume = prefs[Keys.SOUND_VOLUME] ?: 0.8f,
                 diagnosticRecordingEnabled = prefs[Keys.DIAGNOSTIC_RECORDING] ?: true,
-                testSimulationMode = prefs[Keys.TEST_SIMULATION_MODE] ?: true,
                 daiObservationEnabled = prefs[Keys.DAI_OBSERVATION] ?: true,
                 daiAdaptiveRatingEnabled = prefs[Keys.DAI_ADAPTIVE_RATING] ?: false,
                 daiPredictiveInsightsEnabled = prefs[Keys.DAI_PREDICTIVE] ?: true,
@@ -96,7 +93,6 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.WARNING_SOUNDS] = updated.warningSoundsEnabled
             prefs[Keys.SOUND_VOLUME] = updated.soundVolume
             prefs[Keys.DIAGNOSTIC_RECORDING] = updated.diagnosticRecordingEnabled
-            prefs[Keys.TEST_SIMULATION_MODE] = updated.testSimulationMode
             prefs[Keys.DAI_OBSERVATION] = updated.daiObservationEnabled
             prefs[Keys.DAI_ADAPTIVE_RATING] = updated.daiAdaptiveRatingEnabled
             prefs[Keys.DAI_PREDICTIVE] = updated.daiPredictiveInsightsEnabled
