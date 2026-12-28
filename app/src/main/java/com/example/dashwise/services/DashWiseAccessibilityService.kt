@@ -27,8 +27,8 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             "com.ubercab.driver",
             "com.shipt.shopper"
         )
-        private const val MAX_TREE_DEPTH = 18
-        private const val MAX_NODES = 160
+        private const val MAX_TREE_DEPTH = 24
+        private const val MAX_NODES = 350
     }
 
     private val coordinator: LiveAutomationCoordinator?
@@ -50,6 +50,14 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 coordinator?.onPlatformLeftForeground()
             }
             return
+        }
+
+        // Forward Shipt/platform toast confirmations and slide-to-deliver scroll gestures
+        val eventText = event.text?.joinToString(" ")?.trim().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && eventText.isNotEmpty()) {
+            coordinator?.onPlatformInteractionEvent(pkg, eventText, isSlideGesture = false)
+        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            coordinator?.onPlatformInteractionEvent(pkg, eventText, isSlideGesture = true)
         }
 
         val snapshot = captureCurrentSnapshotSync()
@@ -142,8 +150,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val label = text.ifEmpty { desc }
 
-            if (label.isNotEmpty() && lines.lastOrNull() != label) {
-                lines.add(label)
+            if (text.isNotEmpty() && lines.lastOrNull() != text) {
+                lines.add(text)
+            }
+            if (desc.isNotEmpty() && !desc.equals(text, ignoreCase = true) && lines.lastOrNull() != desc) {
+                lines.add(desc)
             }
 
             if (node.isClickable && node.isEnabled && (label.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty())) {

@@ -173,7 +173,8 @@ fun StatusPill(
             color = color,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -215,9 +216,12 @@ fun CompactOfferRow(
                     if (offer.isAddOn) {
                         Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "ADD-ON", color = DashGreen)
-                    } else if (offer.isStacked) {
+                    } else if (offer.isStacked && offer.dropoffCount > 1) {
                         Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "${offer.dropoffCount}x STACK", color = DashOrange)
+                    } else if (offer.isStacked && offer.pickupCount > 1) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        StatusPill(text = "${offer.pickupCount}P STACK", color = DashOrange)
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))

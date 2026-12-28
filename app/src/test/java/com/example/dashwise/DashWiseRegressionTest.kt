@@ -14,9 +14,14 @@ import com.example.dashwise.automation.PlatformActionBridge
 import com.example.dashwise.capture.CapturedControlNode
 import com.example.dashwise.capture.CapturedScreenSnapshot
 import com.example.dashwise.capture.DoorDashAdapter
+import com.example.dashwise.capture.OfferSoundAlertManager
+import com.example.dashwise.capture.PlatformAdapterRegistry
+import com.example.dashwise.capture.ShiptAdapter
 import com.example.dashwise.data.DashWiseRepository
+import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.DashWiseDatabase
 import com.example.dashwise.data.db.OfferEntity
+import com.example.dashwise.diagnostics.PerformanceMonitor
 import com.example.dashwise.earnings.EarningsReconciliationEngine
 import com.example.dashwise.intelligence.AdaptiveIntelligenceEngine
 import com.example.dashwise.lifecycle.CompletionEvidence
@@ -34,6 +39,9 @@ import com.example.dashwise.ocr.TextRecognitionBackend
 import com.example.dashwise.parser.OfferParser
 import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.rating.SmartRatingInput
+import com.example.dashwise.rules.RuleEvaluator
+import com.example.dashwise.services.FloatingOfferOverlayManager
+import com.example.dashwise.services.LiveAutomationCoordinator
 import com.example.dashwise.stacked.StackedOrderManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -940,5 +948,192 @@ class DashWiseRegressionTest {
         assertTrue(repository.getAllOffersSnapshot().isEmpty())
         assertTrue(repository.getEventsForOffer("live1").isEmpty())
         assertTrue(repository.allProfiles.first().isNotEmpty())
+    }
+
+    // 33. Shipt & shopping item count detection, merchant filtering, and Smart Rating item-count adjustment
+    @Test
+    fun test33_shiptShoppingItemDetectionAndScoreAdjustment() {
+        // Multi-format item & unit extraction across Shipt and DoorDash layouts
+        val shiptUniqueTotal = parser.parse(
+            """
+            Google Map
+            Target - Chester
+            Review your order?
+            $13.10 pay plus $0 est tip
+            14 unique • 22 total
+            4.2 mi
+            35 min
+            Claim
+            """.trimIndent(),
+            platformHint = DeliveryPlatform.SHIPT
+        )
+        assertEquals("Target - Chester", shiptUniqueTotal.merchantName)
+        assertEquals(13.10, shiptUniqueTotal.offeredPayout!!, 0.01)
+        assertEquals(14, shiptUniqueTotal.shoppingItemCount)
+        assertEquals(22, shiptUniqueTotal.shoppingUnitCount)
+        assertTrue(shiptUniqueTotal.isShopping)
+        assertEquals(1, shiptUniqueTotal.dropoffCount)
+        assertFalse("Single-customer offer must not be mislabeled as stacked", shiptUniqueTotal.isStacked)
+
+        val multilineItems = parser.parse(
+            """
+            Target
+            $9.50
+            2.1 mi
+            Items
+            18
+            Claim
+            """.trimIndent(),
+            platformHint = DeliveryPlatform.SHIPT
+        )
+        assertEquals(18, multilineItems.shoppingItemCount)
+        assertTrue(multilineItems.isShopping)
+
+        val countThenNewlineItems = parser.parse(
+            """
+            Meijer
+            $11.20
+            3.0 mi
+            16
+            items
+            Claim
+            """.trimIndent(),
+            platformHint = DeliveryPlatform.SHIPT
+        )
+        assertEquals(16, countThenNewlineItems.shoppingItemCount)
+
+        // Smart Rating must meaningfully reduce the score when item count is high vs low for identical pay/miles
+        val lightShop = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = 12.00,
+                listedMileage = 2.5,
+                estimatedMinutes = 20,
+                isShopping = true,
+                shoppingItemCount = 3,
+                shoppingUnitCount = 4
+            )
+        )
+        val heavyShop = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = 12.00,
+                listedMileage = 2.5,
+                estimatedMinutes = 20,
+                isShopping = true,
+                shoppingItemCount = 32,
+                shoppingUnitCount = 45
+            )
+        )
+        assertTrue(
+            "Heavy shopping order (${heavyShop.score}) must score significantly lower than light shopping order (${lightShop.score})",
+            heavyShop.score <= lightShop.score - 15
+        )
+        assertTrue(
+            "Heavy shopping order effective minutes (${heavyShop.effectiveMinutes}) should exceed 20m floor",
+            heavyShop.effectiveMinutes > 35.0
+        )
+    }
+
+    // 34. Shipt "Mark as delivered" finishing screen classification & slide-to-complete lifecycle reconciliation
+    @Test
+    fun test34_shiptMarkAsDeliveredScreenAndSlideCompletion() = runTest {
+        val shiptAdapter = ShiptAdapter()
+        val now = System.currentTimeMillis()
+
+        // Exact text layout from real Shipt Shopper finishing screen
+        val markAsDeliveredScreen = CapturedScreenSnapshot(
+            packageName = "com.shipt.shopper",
+            screenText = """
+                Target - Chester
+                Today, 4 pm–5 pm
+                Amy M.
+                $8.65 pay plus $0 est tip
+                Prepaid
+                Delivery address
+                11913 Middlecoff Dr
+                Chester, VA 23836
+                Time estimates
+                Add note
+                Save a note about this member
+                Shopping details
+                For items not found
+                Contact member
+                Shopped items
+                Mark as delivered
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode(
+                    controlId = "shipt_mark_delivered",
+                    label = "Mark as delivered",
+                    isClickable = true,
+                    isEnabled = true
+                )
+            ),
+            capturedAt = now
+        )
+
+        assertFalse("Active Shipt finishing screen must NOT be treated as an incoming offer", shiptAdapter.isOfferScreen(markAsDeliveredScreen))
+        assertTrue("Shipt Mark as delivered screen must be detected", shiptAdapter.isMarkAsDeliveredScreen(markAsDeliveredScreen))
+
+        val parsedFinish = shiptAdapter.parseOffer(markAsDeliveredScreen, parser)
+        assertEquals("Target - Chester", parsedFinish.merchantName)
+        assertEquals(8.65, parsedFinish.offeredPayout!!, 0.01)
+
+        // End-to-end LiveAutomationCoordinator flow: arm on Mark as delivered -> slide gesture -> return to My orders hub
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Driver views Mark as delivered screen -> session created/armed in DROPOFF_VERIFICATION
+        coordinator.processLiveScreenSnapshot(markAsDeliveredScreen)
+        val armedSession = repository.getActiveDeliverySession()
+        assertNotNull("Active Shipt session should be tracked when Mark as delivered appears", armedSession)
+        assertEquals("Target - Chester", armedSession!!.merchantName)
+        assertEquals(OfferStatus.DROPOFF_VERIFICATION, armedSession.status)
+
+        // 2. Driver slides "Mark as delivered" across (scroll/slide event + intermediate redraw)
+        coordinator.onPlatformInteractionEvent(
+            packageName = "com.shipt.shopper",
+            eventText = "Mark as delivered",
+            isSlideGesture = true,
+            eventTimeMs = now + 500L
+        )
+        coordinator.processLiveScreenSnapshot(markAsDeliveredScreen.copy(capturedAt = now + 700L))
+
+        // 3. Shipt transitions to My orders hub after slide completes
+        val postDeliveryHub = CapturedScreenSnapshot(
+            packageName = "com.shipt.shopper",
+            screenText = """
+                My orders
+                No claimed orders
+                Available orders
+                Open Metro
+            """.trimIndent(),
+            capturedAt = now + 1_100L
+        )
+        assertTrue(shiptAdapter.isPostDeliveryHubScreen(postDeliveryHub))
+        coordinator.processLiveScreenSnapshot(postDeliveryHub)
+
+        // Verify order is now COMPLETED / EARNINGS_RECONCILED with $8.65 reconciled payout and no active delivery remaining
+        assertNull("Active delivery should clear after Shipt slide completion", repository.getActiveDeliverySession())
+        val finalOrder = repository.getOfferById(armedSession.id)
+        assertNotNull(finalOrder)
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, finalOrder!!.status)
+        assertEquals(8.65, finalOrder.effectivePayout, 0.01)
     }
 }

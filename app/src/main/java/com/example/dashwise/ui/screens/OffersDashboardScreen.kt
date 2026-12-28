@@ -772,12 +772,16 @@ private fun LatestOfferLargeCard(
                 )
                 MetricPill(
                     label = "Customers",
-                    value = "${offer.dropoffCount} drop-off${if (offer.dropoffCount > 1) "s" else ""}",
+                    value = "${offer.dropoffCount}",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
                     label = if (offer.isShopping) "Items" else "Rating",
-                    value = if (offer.isShopping) "${offer.shoppingItemCount} items" else offer.ratingCategory.label,
+                    value = if (offer.isShopping) {
+                        if (offer.shoppingItemCount > 0) "${offer.shoppingItemCount} items" else "Unlisted"
+                    } else {
+                        offer.ratingCategory.label
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -120,10 +120,32 @@ class LiveAutomationCoordinator(
 
     private var activeAutomationJob: Job? = null
 
+    @Volatile
+    private var shiptArmedSessionId: String? = null
+
+    @Volatile
+    private var shiptArmedMerchant: String? = null
+
+    @Volatile
+    private var shiptArmedPayout: Double? = null
+
+    @Volatile
+    private var shiptArmedAtMs: Long = 0L
+
+    @Volatile
+    private var shiptLastSeenAtMs: Long = 0L
+
+    @Volatile
+    private var shiptSliderMovedAtMs: Long = 0L
+
+    @Volatile
+    private var shiptDropoffPhotoSeenAtMs: Long = 0L
+
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
+        private const val SHIPT_ARMED_WINDOW_MS = 180_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
-        private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout)\D*\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
+        private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned)\D*\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
 
     fun refreshPermissionStatus() {
@@ -216,43 +238,84 @@ class LiveAutomationCoordinator(
     }
 
     /**
+     * Receives platform toast confirmations (e.g., Shipt "Order marked as delivered") and
+     * slide/scroll interactions while a delivery completion slider is armed.
+     */
+    fun onPlatformInteractionEvent(
+        packageName: String,
+        eventText: String,
+        isSlideGesture: Boolean,
+        eventTimeMs: Long = System.currentTimeMillis()
+    ) {
+        val adapter = platformRegistry.resolveByPackage(packageName) ?: return
+        val now = eventTimeMs
+        if (adapter is com.example.dashwise.capture.ShiptAdapter) {
+            if (isSlideGesture && shiptArmedSessionId != null && (now - shiptLastSeenAtMs) <= SHIPT_ARMED_WINDOW_MS) {
+                shiptSliderMovedAtMs = now
+            }
+            val lower = eventText.lowercase(Locale.US)
+            if (lower.isNotEmpty() && adapter.isCompletionScreen(lower)) {
+                scope.launch {
+                    if (!screenProcessMutex.tryLock()) return@launch
+                    try {
+                        val settings = settingsStore.settingsFlow.first()
+                        if (settings.deliveryCompletionTracking) {
+                            completeArmedOrActiveShiptDelivery(
+                                verifiedPayout = shiptArmedPayout,
+                                capturedAt = now,
+                                evidenceLabel = "Shipt delivery confirmation observed"
+                            )
+                        }
+                    } finally {
+                        screenProcessMutex.unlock()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Triggered event-driven by DashWiseAccessibilityService when DoorDash / Uber Eats / Shipt updates UI.
      */
     fun onLiveScreenSnapshot(snapshot: CapturedScreenSnapshot) {
         scope.launch {
-            if (!screenProcessMutex.tryLock()) return@launch
-            try {
-                val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
-                if (adapter == null || !snapshot.isReadableForeground || snapshot.isBlankOrError) {
-                    return@launch
-                }
+            processLiveScreenSnapshot(snapshot)
+        }
+    }
 
-                _serviceStatus.value = _serviceStatus.value.copy(activePlatform = adapter.platform)
-
-                val currentSettings = settingsStore.settingsFlow.first()
-                if (currentSettings.isPaused) {
-                    hideAllOverlays()
-                    return@launch
-                }
-
-                // A. Check if this is an incoming offer screen
-                if (adapter.isOfferScreen(snapshot)) {
-                    processIncomingLiveOffer(snapshot, adapter.platform, currentSettings)
-                    return@launch
-                }
-
-                // B. If an overlay was visible for a previous offer, hide it now that offer screen exited
-                if (_liveOverlay.value != null && !adapter.isDeclineConfirmationDialog(snapshot)) {
-                    hideAllOverlays()
-                }
-
-                // C. Observe live delivery lifecycle progression when enabled
-                if (currentSettings.deliveryCompletionTracking) {
-                    observeLiveDeliveryLifecycle(snapshot)
-                }
-            } finally {
-                screenProcessMutex.unlock()
+    internal suspend fun processLiveScreenSnapshot(snapshot: CapturedScreenSnapshot) {
+        if (!screenProcessMutex.tryLock()) return
+        try {
+            val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
+            if (adapter == null || !snapshot.isReadableForeground || snapshot.isBlankOrError) {
+                return
             }
+
+            _serviceStatus.value = _serviceStatus.value.copy(activePlatform = adapter.platform)
+
+            val currentSettings = settingsStore.settingsFlow.first()
+            if (currentSettings.isPaused) {
+                hideAllOverlays()
+                return
+            }
+
+            // A. Check if this is an incoming offer screen
+            if (adapter.isOfferScreen(snapshot)) {
+                processIncomingLiveOffer(snapshot, adapter.platform, currentSettings)
+                return
+            }
+
+            // B. If an overlay was visible for a previous offer, hide it now that offer screen exited
+            if (_liveOverlay.value != null && !adapter.isDeclineConfirmationDialog(snapshot)) {
+                hideAllOverlays()
+            }
+
+            // C. Observe live delivery lifecycle progression when enabled
+            if (currentSettings.deliveryCompletionTracking) {
+                observeLiveDeliveryLifecycle(snapshot, adapter)
+            }
+        } finally {
+            screenProcessMutex.unlock()
         }
     }
 
@@ -266,9 +329,10 @@ class LiveAutomationCoordinator(
         var parsed = adapter.parseOffer(snapshot, offerParser)
         performanceMonitor.recordLatency(LatencyStage.PARSING, (System.currentTimeMillis() - parseStart).coerceAtLeast(1L))
 
-        // OCR Fallback: ONLY run on-device ML Kit OCR when accessibility text is missing payout/mileage
-        // AND strictly inside the authorized platform foreground with adaptive cooldown!
-        if (!parsed.isEconomicsValid) {
+        // OCR Fallback: Run on-device ML Kit OCR when accessibility text is missing payout/mileage
+        // OR when a shopping offer is missing its item count — strictly inside authorized platform foreground!
+        val needsOcrFallback = !parsed.isEconomicsValid || (parsed.isShopping && parsed.shoppingItemCount == 0)
+        if (needsOcrFallback) {
             val now = System.currentTimeMillis()
             val access = hardwareAccess
             if (access != null && (now - lastOcrCaptureMs) >= ADAPTIVE_OCR_COOLDOWN_MS) {
@@ -684,18 +748,30 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Observes live DoorDash delivery screens for arrival stopwatch, pickup verification,
-     * dropoff completion corroboration, and final earnings summaries without bypassing any verification.
+     * Observes live DoorDash, Uber Eats, and Shipt delivery screens for arrival stopwatch,
+     * pickup verification, Shipt "Mark as delivered" slide-to-complete tracking, dropoff
+     * completion corroboration, and final earnings summaries without bypassing any verification.
      */
-    private suspend fun observeLiveDeliveryLifecycle(snapshot: CapturedScreenSnapshot) {
-        val active = repository.getActiveDeliverySession() ?: return
+    private suspend fun observeLiveDeliveryLifecycle(
+        snapshot: CapturedScreenSnapshot,
+        adapter: com.example.dashwise.capture.PlatformAdapter
+    ) {
         val lower = snapshot.screenText.lowercase(Locale.US)
+
+        // Dedicated Shipt Shopper lifecycle & "Mark as delivered" slide-to-complete workflow
+        if (adapter is com.example.dashwise.capture.ShiptAdapter) {
+            if (observeShiptDeliveryLifecycle(snapshot, adapter, lower)) {
+                return
+            }
+        }
+
+        val active = repository.getActiveDeliverySession() ?: return
         val sig = "${active.id}|${lower.take(120).hashCode()}"
         if (sig == lastLifecycleSignature) return
 
         // 1. Arrived at merchant -> start waiting stopwatch
         if (active.arrivedAtMerchantAt == null &&
-            (lower.contains("waiting for order") || lower.contains("confirm pickup") || lower.contains("pick up order") || lower.contains("start shopping"))
+            (lower.contains("waiting for order") || lower.contains("confirm pickup") || lower.contains("pick up order") || lower.contains("start shopping") || lower.contains("start shop"))
         ) {
             lastLifecycleSignature = sig
             val res = lifecycleEngine.transitionTo(active, OfferStatus.ARRIVED_AT_MERCHANT)
@@ -706,7 +782,7 @@ class LiveAutomationCoordinator(
 
         // 2. Verified pickup -> stop waiting stopwatch
         if (active.pickedUpAt == null &&
-            (lower.contains("deliver to") || lower.contains("head to customer") || lower.contains("drop-off instructions") || lower.contains("complete delivery steps"))
+            (lower.contains("deliver to") || lower.contains("head to customer") || lower.contains("drop-off instructions") || lower.contains("complete delivery steps") || lower.contains("deliver order"))
         ) {
             lastLifecycleSignature = sig
             val res = lifecycleEngine.transitionTo(active, OfferStatus.PICKUP_COMPLETED)
@@ -720,45 +796,282 @@ class LiveAutomationCoordinator(
         val hasCompletionEvidence = earningsMatch != null ||
             lower.contains("delivery complete") ||
             lower.contains("order completed") ||
+            lower.contains("order delivered") ||
+            lower.contains("marked as delivered") ||
             lower.contains("you earned")
 
         if (hasCompletionEvidence && !lower.contains("receipt") && !lower.contains("take photo of receipt")) {
             lastLifecycleSignature = sig
-            val stops = repository.getStopsForSession(active.id)
-            val nextStop = stops.firstOrNull { !it.status.isTerminal() }
-            if (nextStop != null) {
-                val update = stackedManager.markStopDelivered(
-                    parent = active,
-                    stops = stops,
-                    stopId = nextStop.id,
-                    evidence = CompletionEvidence(
-                        kind = CompletionEvidenceKind.EARNINGS_RECEIPT_CONFIRMED,
-                        corroboratedByPlatformCompletion = true,
-                        evidenceKey = "live_${active.id}_${nextStop.stopIndex}_${snapshot.capturedAt / 5000}"
-                    )
-                )
-                repository.upsertStops(update.updatedStops)
-                var finalParent = update.updatedParent
-                earningsMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { verifiedPay ->
-                    if (update.progress.parentShouldComplete) {
-                        finalParent = earningsEngine.reconcileFinalPayout(finalParent, verifiedPay)
-                    }
-                }
-                repository.updateOffer(finalParent)
-                repository.recordLifecycleEvent(active.id, active.anonymousOrderId, update.eventType, update.details)
+            completeNextStopForSession(
+                active = active,
+                verifiedPayout = earningsMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull(),
+                capturedAt = snapshot.capturedAt,
+                evidenceKind = CompletionEvidenceKind.EARNINGS_RECEIPT_CONFIRMED
+            )
+        }
+    }
 
-                if (update.progress.parentShouldComplete) {
-                    if (active.isStacked || update.updatedStops.size > 1) {
-                        performanceMonitor.increment(DiagnosticCounter.STACKED_COMPLETION_SUCCESS)
-                    } else {
-                        performanceMonitor.increment(DiagnosticCounter.SINGLE_COMPLETION_SUCCESS)
-                    }
-                    val currentSettings = settingsStore.settingsFlow.first()
-                    if (currentSettings.daiObservationEnabled) {
-                        daiEngine.buildObservationFromCompletedOffer(finalParent)?.let { obs ->
-                            repository.recordMerchantObservation(obs)
-                        }
-                    }
+    private suspend fun observeShiptDeliveryLifecycle(
+        snapshot: CapturedScreenSnapshot,
+        shiptAdapter: com.example.dashwise.capture.ShiptAdapter,
+        lower: String
+    ): Boolean {
+        val now = snapshot.capturedAt
+
+        // Step 1: Shipt active delivery details screen showing the "Mark as delivered" slider
+        if (shiptAdapter.isMarkAsDeliveredScreen(snapshot)) {
+            val parsedScreen = shiptAdapter.parseOffer(snapshot, offerParser)
+            val session = ensureActiveShiptSession(parsedScreen, now)
+            if (session != null) {
+                val updated = if (session.status != OfferStatus.DROPOFF_VERIFICATION) {
+                    val transition = lifecycleEngine.transitionTo(session, OfferStatus.DROPOFF_VERIFICATION, now)
+                    repository.updateOffer(transition.updatedOffer)
+                    repository.recordLifecycleEvent(
+                        session.id,
+                        session.anonymousOrderId,
+                        "SHIPT_DELIVERY_SLIDER_ARMED",
+                        "Shipt Mark as delivered screen active (${session.merchantName})",
+                        now
+                    )
+                    transition.updatedOffer
+                } else {
+                    session
+                }
+                val isNewArm = shiptArmedSessionId != updated.id || shiptArmedAtMs == 0L
+                shiptArmedSessionId = updated.id
+                shiptArmedMerchant = updated.merchantName
+                shiptArmedPayout = parsedScreen.offeredPayout ?: updated.effectivePayout
+                if (isNewArm) {
+                    shiptArmedAtMs = now
+                }
+                shiptLastSeenAtMs = now
+            }
+            return true
+        }
+
+        val armedId = shiptArmedSessionId
+        val isArmed = armedId != null && (now - shiptLastSeenAtMs) <= SHIPT_ARMED_WINDOW_MS
+        if (!isArmed) return false
+
+        // Step 2: Intermediate Shipt drop-off photo / confirmation screen after sliding Mark as delivered
+        if (lower.contains("drop-off photo") || lower.contains("take photo") || lower.contains("send photo") || lower.contains("confirm delivery")) {
+            shiptDropoffPhotoSeenAtMs = now
+            return true
+        }
+
+        // Step 3A: Direct Shipt completion confirmation screen ("Order delivered", "Marked as delivered", "Great job", etc.)
+        if (shiptAdapter.isCompletionScreen(lower)) {
+            val earningsMatch = FINAL_EARNINGS_REGEX.find(snapshot.screenText)
+            val verifiedPay = earningsMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: shiptArmedPayout
+            completeArmedOrActiveShiptDelivery(
+                verifiedPayout = verifiedPay,
+                capturedAt = now,
+                evidenceLabel = "Shipt slide-to-deliver completion confirmed"
+            )
+            return true
+        }
+
+        // Step 3B: Shipt transitioned cleanly off "Mark as delivered" to a hub screen ("My orders", "Available orders", "Open Metro")
+        if (shiptAdapter.isPostDeliveryHubScreen(snapshot)) {
+            val sliderOrPhotoCorroborated = shiptSliderMovedAtMs >= shiptArmedAtMs || shiptDropoffPhotoSeenAtMs >= shiptArmedAtMs
+            val armedMerchantLower = shiptArmedMerchant?.lowercase(Locale.US)?.takeIf { it.length >= 3 }
+            val orderNoLongerOnHub = armedMerchantLower == null || !lower.contains(armedMerchantLower)
+            val elapsedSinceArmed = now - shiptArmedAtMs
+
+            if (sliderOrPhotoCorroborated || (elapsedSinceArmed >= 1_200L && orderNoLongerOnHub)) {
+                completeArmedOrActiveShiptDelivery(
+                    verifiedPayout = shiptArmedPayout,
+                    capturedAt = now,
+                    evidenceLabel = "Shipt Mark as delivered slide exit verified"
+                )
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun ensureActiveShiptSession(
+        parsedScreen: com.example.dashwise.parser.ParsedOffer,
+        now: Long
+    ): OfferEntity? {
+        val existingActive = repository.getActiveDeliverySession()
+        if (existingActive != null && existingActive.platform == DeliveryPlatform.SHIPT) {
+            val updatedPayout = parsedScreen.offeredPayout?.takeIf { it > 0.0 && existingActive.offeredPayout <= 0.0 }
+            val updatedMerchant = parsedScreen.merchantName.takeIf { it != "Unknown Merchant" && existingActive.merchantName == "Unknown Merchant" }
+            if (updatedPayout != null || updatedMerchant != null) {
+                val fixed = existingActive.copy(
+                    offeredPayout = updatedPayout ?: existingActive.offeredPayout,
+                    merchantName = updatedMerchant ?: existingActive.merchantName
+                )
+                repository.updateOffer(fixed)
+                return fixed
+            }
+            return existingActive
+        }
+
+        // Attach a recently captured Shipt offer if driver claimed it directly in Shipt
+        val recentShipt = repository.getAllOffersSnapshot().firstOrNull {
+            it.platform == DeliveryPlatform.SHIPT &&
+                !it.status.isCompletedOrReconciled() &&
+                it.status != OfferStatus.DECLINED &&
+                it.status != OfferStatus.CANCELED &&
+                (now - it.createdAt) <= 3 * 3_600_000L
+        }
+        if (recentShipt != null) {
+            val activated = recentShipt.copy(
+                status = OfferStatus.ACCEPTED,
+                merchantName = if (parsedScreen.merchantName != "Unknown Merchant") parsedScreen.merchantName else recentShipt.merchantName,
+                offeredPayout = parsedScreen.offeredPayout ?: recentShipt.offeredPayout
+            )
+            repository.updateOffer(activated)
+            if (repository.getStopsForSession(activated.id).isEmpty()) {
+                val stops = stackedManager.createInitialStopsForSession(
+                    parent = activated,
+                    stopMerchants = listOf(activated.merchantName),
+                    customerLabels = listOf("Customer 1"),
+                    isMixedShoppingAndRestaurant = false
+                )
+                repository.upsertStops(stops)
+            }
+            return activated
+        }
+
+        // Otherwise create a tracked Shipt session from the active Mark-as-delivered screen so completion is never lost
+        val payout = parsedScreen.offeredPayout ?: return null
+        val miles = parsedScreen.listedMileage ?: 2.0
+        val rated = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = payout,
+                listedMileage = miles,
+                estimatedMinutes = parsedScreen.estimatedMinutes,
+                isShopping = true,
+                shoppingItemCount = parsedScreen.shoppingItemCount,
+                shoppingUnitCount = parsedScreen.shoppingUnitCount
+            )
+        )
+        val offerId = "offer_${UUID.randomUUID().toString().take(10)}"
+        val anonId = "ORD-${offerId.takeLast(4).uppercase()}"
+        val created = OfferEntity(
+            id = offerId,
+            anonymousOrderId = anonId,
+            fingerprint = parsedScreen.fingerprint,
+            platform = DeliveryPlatform.SHIPT,
+            merchantName = parsedScreen.merchantName,
+            merchantLocationId = parsedScreen.merchantLocationId,
+            offeredPayout = payout,
+            listedMileage = miles,
+            estimatedMinutes = parsedScreen.estimatedMinutes,
+            pickupCount = 1,
+            dropoffCount = 1,
+            isShopping = true,
+            shoppingItemCount = parsedScreen.shoppingItemCount,
+            shoppingUnitCount = parsedScreen.shoppingUnitCount,
+            smartRating = rated.score,
+            ratingCategory = rated.category,
+            dollarsPerMile = rated.dollarsPerMile,
+            estimatedHourly = rated.estimatedHourly,
+            estimatedExpense = rated.estimatedExpense,
+            estimatedProfit = rated.estimatedProfit,
+            status = OfferStatus.ACCEPTED,
+            workflowType = com.example.dashwise.model.DeliveryWorkflowType.SHOPPING_CHECKOUT,
+            isSimulated = false,
+            createdAt = now
+        )
+        repository.upsertOffer(created)
+        val stops = stackedManager.createInitialStopsForSession(
+            parent = created,
+            stopMerchants = listOf(created.merchantName),
+            customerLabels = listOf("Customer 1"),
+            isMixedShoppingAndRestaurant = false
+        )
+        repository.upsertStops(stops)
+        repository.recordLifecycleEvent(offerId, anonId, "ACCEPTED", "Shipt active delivery attached from Mark as delivered screen", now)
+        return created
+    }
+
+    private suspend fun completeArmedOrActiveShiptDelivery(
+        verifiedPayout: Double?,
+        capturedAt: Long,
+        evidenceLabel: String
+    ) {
+        val armedId = shiptArmedSessionId
+        val target = (if (armedId != null) repository.getOfferById(armedId) else null)
+            ?: repository.getActiveDeliverySession()?.takeIf { it.platform == DeliveryPlatform.SHIPT }
+            ?: return
+
+        if (target.status.isCompletedOrReconciled()) {
+            clearShiptArmedState()
+            return
+        }
+
+        completeNextStopForSession(
+            active = target,
+            verifiedPayout = verifiedPayout,
+            capturedAt = capturedAt,
+            evidenceKind = CompletionEvidenceKind.HANDOFF_CONFIRMED
+        )
+        repository.recordLifecycleEvent(target.id, target.anonymousOrderId, "SHIPT_DELIVERED", evidenceLabel, capturedAt)
+        _statusEvent.value = "Shipt order completed (${target.merchantName})"
+        clearShiptArmedState()
+    }
+
+    private fun clearShiptArmedState() {
+        shiptArmedSessionId = null
+        shiptArmedMerchant = null
+        shiptArmedPayout = null
+        shiptArmedAtMs = 0L
+        shiptLastSeenAtMs = 0L
+        shiptSliderMovedAtMs = 0L
+        shiptDropoffPhotoSeenAtMs = 0L
+    }
+
+    private suspend fun completeNextStopForSession(
+        active: OfferEntity,
+        verifiedPayout: Double?,
+        capturedAt: Long,
+        evidenceKind: CompletionEvidenceKind
+    ) {
+        var stops = repository.getStopsForSession(active.id)
+        if (stops.isEmpty()) {
+            stops = stackedManager.createInitialStopsForSession(
+                parent = active,
+                stopMerchants = listOf(active.merchantName),
+                customerLabels = (1..active.dropoffCount.coerceAtLeast(1)).map { "Customer $it" },
+                isMixedShoppingAndRestaurant = active.isMixedStack
+            )
+            repository.upsertStops(stops)
+        }
+        val nextStop = stops.firstOrNull { !it.status.isTerminal() } ?: return
+        val update = stackedManager.markStopDelivered(
+            parent = active,
+            stops = stops,
+            stopId = nextStop.id,
+            evidence = CompletionEvidence(
+                kind = evidenceKind,
+                corroboratedByPlatformCompletion = true,
+                evidenceKey = "live_${active.id}_${nextStop.stopIndex}_${capturedAt / 5000}"
+            )
+        )
+        repository.upsertStops(update.updatedStops)
+        var finalParent = update.updatedParent
+        verifiedPayout?.takeIf { it > 0.0 }?.let { verifiedPay ->
+            if (update.progress.parentShouldComplete) {
+                finalParent = earningsEngine.reconcileFinalPayout(finalParent, verifiedPay, capturedAt)
+            }
+        }
+        repository.updateOffer(finalParent)
+        repository.recordLifecycleEvent(active.id, active.anonymousOrderId, update.eventType, update.details, capturedAt)
+
+        if (update.progress.parentShouldComplete) {
+            if (active.isStacked || update.updatedStops.size > 1) {
+                performanceMonitor.increment(DiagnosticCounter.STACKED_COMPLETION_SUCCESS)
+            } else {
+                performanceMonitor.increment(DiagnosticCounter.SINGLE_COMPLETION_SUCCESS)
+            }
+            val currentSettings = settingsStore.settingsFlow.first()
+            if (currentSettings.daiObservationEnabled) {
+                daiEngine.buildObservationFromCompletedOffer(finalParent)?.let { obs ->
+                    repository.recordMerchantObservation(obs)
                 }
             }
         }

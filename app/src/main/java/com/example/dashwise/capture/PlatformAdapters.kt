@@ -132,7 +132,19 @@ class ShiptAdapter : PlatformAdapter {
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("$") && (lower.contains("claim") || lower.contains("items") || lower.contains("shipt"))
+        // Never treat active Shipt shopping, review, or drop-off screens as incoming offers
+        if (isActiveOrderOrDeliveryScreen(lower) || isCompletionScreen(lower)) {
+            return false
+        }
+        val hasMoney = lower.contains("$")
+        val hasOfferCue = snapshot.findControl("claim", "accept") != null ||
+            lower.contains("claim") ||
+            lower.contains("est. pay") ||
+            lower.contains("est pay") ||
+            lower.contains("open metro") ||
+            lower.contains("available order") ||
+            (lower.contains("items") && lower.contains("mi"))
+        return hasMoney && hasOfferCue
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
@@ -144,7 +156,57 @@ class ShiptAdapter : PlatformAdapter {
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("start shop") || lower.contains("shopping list")
+        return lower.contains("start shop") ||
+            lower.contains("head to store") ||
+            lower.contains("shopping list") ||
+            lower.contains("shopped items")
+    }
+
+    fun isMarkAsDeliveredScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        val lower = snapshot.screenText.lowercase()
+        return lower.contains("mark as delivered") ||
+            lower.contains("slide to deliver") ||
+            lower.contains("swipe to deliver")
+    }
+
+    fun isCompletionScreen(lower: String): Boolean {
+        return lower.contains("order delivered") ||
+            lower.contains("marked as delivered") ||
+            lower.contains("delivery complete") ||
+            lower.contains("order complete") ||
+            lower.contains("great job") ||
+            lower.contains("nice work") ||
+            lower.contains("delivery confirmed") ||
+            lower.contains("pay earned")
+    }
+
+    fun isPostDeliveryHubScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        val lower = snapshot.screenText.lowercase()
+        if (isMarkAsDeliveredScreen(snapshot) || lower.contains("shopped items") || lower.contains("for items not found")) {
+            return false
+        }
+        return isCompletionScreen(lower) ||
+            lower.contains("my orders") ||
+            lower.contains("available orders") ||
+            lower.contains("open metro") ||
+            lower.contains("offered orders") ||
+            lower.contains("payment history") ||
+            lower.contains("no orders")
+    }
+
+    private fun isActiveOrderOrDeliveryScreen(lower: String): Boolean {
+        return lower.contains("mark as delivered") ||
+            lower.contains("shopped items") ||
+            lower.contains("for items not found") ||
+            lower.contains("contact member") ||
+            lower.contains("save a note about this member") ||
+            lower.contains("process order") ||
+            lower.contains("start shop") ||
+            lower.contains("head to store") ||
+            lower.contains("deliver order") ||
+            lower.contains("review your order")
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {

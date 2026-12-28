@@ -89,7 +89,14 @@ class SmartRatingEngine {
         val effectiveMileage = safeMiles * (1.0 + returnAdjPct / 100.0)
 
         val appliedDelta = if (applyAdaptiveDelta) input.daiAdjustedMinutesDelta else 0.0
-        val effectiveMinutes = (input.estimatedMinutes.toDouble() + appliedDelta).coerceAtLeast(3.0)
+        val shoppingFloorMinutes = if (input.isShopping && input.shoppingItemCount > 0) {
+            val extraUnits = (input.shoppingUnitCount - input.shoppingItemCount).coerceAtLeast(0)
+            (input.shoppingItemCount * 1.15) + (extraUnits * 0.30) + (safeMiles * 2.2) + 4.0
+        } else {
+            0.0
+        }
+        val baseMinutes = maxOf(input.estimatedMinutes.toDouble(), shoppingFloorMinutes)
+        val effectiveMinutes = (baseMinutes + appliedDelta).coerceAtLeast(3.0)
 
         val dollarsPerMile = input.offeredPayout / effectiveMileage
         val estimatedHourly = (input.offeredPayout / effectiveMinutes) * 60.0
@@ -117,6 +124,7 @@ class SmartRatingEngine {
 
         // Delivery & shopping complexity sub-score
         var complexity = 100.0
+        var shoppingItemWorkloadPenalty = 0.0
         if (!input.isAddOn) {
             if (input.pickupCount > 1) complexity -= (input.pickupCount - 1) * 14.0
             if (input.dropoffCount > 1) complexity -= (input.dropoffCount - 1) * 12.0
@@ -127,12 +135,16 @@ class SmartRatingEngine {
         if (input.isShopping) {
             val idealItems = if (useCustom) profile!!.shoppingIdealItemCount else 10
             if (input.shoppingItemCount > idealItems) {
-                complexity -= (input.shoppingItemCount - idealItems) * 2.5
+                val excessItems = input.shoppingItemCount - idealItems
+                complexity -= excessItems * 3.0
+                shoppingItemWorkloadPenalty = (excessItems * 0.9).coerceAtMost(20.0)
             } else if (input.shoppingItemCount > 0) {
-                complexity -= input.shoppingItemCount * 0.8
+                complexity -= input.shoppingItemCount * 1.2
             }
-            if (input.shoppingUnitCount > input.shoppingItemCount + 8) {
-                complexity -= (input.shoppingUnitCount - input.shoppingItemCount - 8) * 0.6
+            val extraUnits = (input.shoppingUnitCount - input.shoppingItemCount).coerceAtLeast(0)
+            if (extraUnits > 6) {
+                complexity -= (extraUnits - 6) * 0.8
+                shoppingItemWorkloadPenalty += ((extraUnits - 6) * 0.25).coerceAtMost(6.0)
             }
         }
         val complexitySub = complexity.roundToInt().coerceIn(10, 100)
@@ -141,7 +153,8 @@ class SmartRatingEngine {
             (dpmSub * WEIGHT_DPM) +
             (distanceSub * WEIGHT_DISTANCE) +
             (payoutSub * WEIGHT_PAYOUT) +
-            (complexitySub * WEIGHT_COMPLEXITY)
+            (complexitySub * WEIGHT_COMPLEXITY) -
+            shoppingItemWorkloadPenalty
 
         // Profitability safeguard: if net profit is negative, cap score
         val rawScore = if (estimatedProfit <= 0.0) {
