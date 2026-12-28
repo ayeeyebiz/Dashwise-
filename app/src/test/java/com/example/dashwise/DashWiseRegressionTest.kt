@@ -1136,4 +1136,214 @@ class DashWiseRegressionTest {
         assertEquals(OfferStatus.EARNINGS_RECONCILED, finalOrder!!.status)
         assertEquals(8.65, finalOrder.effectivePayout, 0.01)
     }
+
+    // 35. Real DoorDash Dasher (com.doordash.driverapp) & Uber Driver (com.ubercab.driver) recognition + overlay scoring
+    @Test
+    fun test35_doordashDasherAndUberDriverRecognitionAndOverlayEvaluation() = runTest {
+        val registry = PlatformAdapterRegistry()
+        val now = System.currentTimeMillis()
+
+        // Verify real DoorDash Dasher package name resolves properly
+        val ddAdapter = registry.resolveByPackage("com.doordash.driverapp")
+        assertNotNull("Real DoorDash Dasher package com.doordash.driverapp must resolve", ddAdapter)
+        assertEquals(DeliveryPlatform.DOORDASH, ddAdapter!!.platform)
+
+        val uberAdapter = registry.resolveByPackage("com.ubercab.driver")
+        assertNotNull("Real Uber Driver package com.ubercab.driver must resolve", uberAdapter)
+        assertEquals(DeliveryPlatform.UBER_EATS, uberAdapter!!.platform)
+
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = registry,
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Real DoorDash Dasher offer screen
+        val dasherOffer = CapturedScreenSnapshot(
+            packageName = "com.doordash.driverapp",
+            screenText = """
+                Decline
+                $12.50
+                Guaranteed (incl. tips)
+                Chipotle Mexican Grill
+                3.4 mi total
+                Deliver by 5:35 PM
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("decline_btn", "Decline", isClickable = true, isEnabled = true),
+                CapturedControlNode("accept_btn", "Accept", isClickable = true, isEnabled = true)
+            ),
+            capturedAt = now
+        )
+        assertTrue(ddAdapter.isOfferScreen(dasherOffer))
+        coordinator.processLiveScreenSnapshot(dasherOffer)
+        val ddOverlay = coordinator.liveOverlay.value
+        assertNotNull("DoorDash Dasher offer must produce a scored live overlay", ddOverlay)
+        assertEquals(DeliveryPlatform.DOORDASH, ddOverlay!!.offer.platform)
+        assertEquals("Chipotle Mexican Grill", ddOverlay.offer.merchantName)
+        assertEquals(12.50, ddOverlay.offer.offeredPayout, 0.01)
+        assertEquals(3.4, ddOverlay.offer.listedMileage, 0.01)
+        assertTrue("Smart Rating score must be > 0", ddOverlay.rating.score > 0)
+
+        // 2. Real Uber Driver Exclusive offer screen
+        val uberExclusive = CapturedScreenSnapshot(
+            packageName = "com.ubercab.driver",
+            screenText = """
+                Exclusive
+                Delivery
+                $11.50
+                Includes expected tip
+                21 mins (4.3 mi) total
+                McDonald's
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("uber_accept", "Accept", isClickable = true, isEnabled = true)
+            ),
+            capturedAt = now + 2_000L
+        )
+        assertTrue(uberAdapter.isOfferScreen(uberExclusive))
+        coordinator.processLiveScreenSnapshot(uberExclusive)
+        val uberOverlay = coordinator.liveOverlay.value
+        assertNotNull("Uber Driver Exclusive offer must produce a scored live overlay", uberOverlay)
+        assertEquals(DeliveryPlatform.UBER_EATS, uberOverlay!!.offer.platform)
+        assertEquals("McDonald's", uberOverlay.offer.merchantName)
+        assertEquals(11.50, uberOverlay.offer.offeredPayout, 0.01)
+        assertEquals(4.3, uberOverlay.offer.listedMileage, 0.01)
+        assertEquals(21, uberOverlay.offer.estimatedMinutes)
+        assertTrue(uberOverlay.rating.score > 0)
+
+        // 3. Uber Driver Trip Radar / Match with 2-part away+trip distance and Delivery (2) stack
+        val uberTripRadar = CapturedScreenSnapshot(
+            packageName = "com.ubercab.driver",
+            screenText = """
+                Trip Radar
+                Delivery (2)
+                $14.20
+                Includes expected tip
+                4 mins (0.8 mi) away
+                22 mins (5.1 mi) trip
+                Taco Bell
+                Match
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("uber_match", "Match", isClickable = true, isEnabled = true)
+            ),
+            capturedAt = now + 4_000L
+        )
+        assertTrue(uberAdapter.isOfferScreen(uberTripRadar))
+        val parsedTripRadar = uberAdapter.parseOffer(uberTripRadar, parser)
+        assertEquals("Taco Bell", parsedTripRadar.merchantName)
+        assertEquals(14.20, parsedTripRadar.offeredPayout!!, 0.01)
+        assertEquals(5.9, parsedTripRadar.listedMileage!!, 0.05)
+        assertEquals(26, parsedTripRadar.estimatedMinutes)
+        assertEquals(2, parsedTripRadar.dropoffCount)
+        assertTrue(parsedTripRadar.isStacked)
+
+        // 4. Non-offer Uber Driver online/idle screen must NOT trigger offer recognition
+        val uberIdle = CapturedScreenSnapshot(
+            packageName = "com.ubercab.driver",
+            screenText = """
+                You're online
+                Finding trips
+                $42.50 today
+            """.trimIndent(),
+            capturedAt = now + 6_000L
+        )
+        assertFalse("Uber Driver idle/finding trips screen must not trigger offer recognition", uberAdapter.isOfferScreen(uberIdle))
+    }
+
+    // 36. Duplicate offer protection prevents catching the same Shipt/platform offer multiple times
+    @Test
+    fun test36_duplicateOfferCaptureProtectionAcrossShiptAndOverlayClose() = runTest {
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        val shiptPass1 = CapturedScreenSnapshot(
+            packageName = "com.shipt.shopper",
+            screenText = """
+                Open Metro
+                Target - Chester
+                $13.10 est. pay
+                8.8 mi
+                42 min
+                Claim
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("claim_btn", "Claim", isClickable = true, isEnabled = true)),
+            capturedAt = now
+        )
+
+        // First capture
+        coordinator.processLiveScreenSnapshot(shiptPass1)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        val firstOffer = repository.getAllOffersSnapshot().first()
+        assertEquals(0, firstOffer.shoppingItemCount)
+
+        // Overlay closes (e.g. user scrolled away and returned 3 minutes later) -> MUST NOT create a duplicate!
+        coordinator.hideAllOverlays()
+        coordinator.processLiveScreenSnapshot(shiptPass1.copy(capturedAt = now + 180_000L))
+        assertEquals("Re-seeing the same Shipt order after overlay closed must not duplicate it", 1, repository.getAllOffersSnapshot().size)
+
+        // Re-scan with slightly different merchant text ("Target") & newly visible item count (14 unique • 22 total)
+        // -> MUST upgrade existing offer in place instead of inserting a second record!
+        val shiptPass2WithItems = CapturedScreenSnapshot(
+            packageName = "com.shipt.shopper",
+            screenText = """
+                Open Metro
+                Target
+                $13.10 est. pay
+                8.8 mi
+                14 unique • 22 total
+                Claim
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("claim_btn", "Claim", isClickable = true, isEnabled = true)),
+            capturedAt = now + 240_000L
+        )
+        coordinator.processLiveScreenSnapshot(shiptPass2WithItems)
+        val allAfterUpgrade = repository.getAllOffersSnapshot()
+        assertEquals("Fuzzy match on same payout+miles must enrich existing offer instead of duplicating", 1, allAfterUpgrade.size)
+        assertEquals(firstOffer.id, allAfterUpgrade.first().id)
+        assertEquals(14, allAfterUpgrade.first().shoppingItemCount)
+        assertEquals(22, allAfterUpgrade.first().shoppingUnitCount)
+
+        // Once declined, re-seeing the same offer must NOT duplicate it OR re-open the overlay
+        repository.updateOffer(allAfterUpgrade.first().copy(status = OfferStatus.DECLINED))
+        coordinator.hideAllOverlays()
+        coordinator.processLiveScreenSnapshot(shiptPass2WithItems.copy(capturedAt = now + 300_000L))
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        assertNull("Declined offer must not re-open the floating overlay", coordinator.liveOverlay.value)
+    }
 }

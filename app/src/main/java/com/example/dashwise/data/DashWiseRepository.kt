@@ -8,9 +8,11 @@ import com.example.dashwise.data.db.LifecycleEventEntity
 import com.example.dashwise.data.db.MerchantObservationEntity
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.data.db.RuleProfileEntity
+import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.OfferStatus
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
+import kotlin.math.abs
 
 class DashWiseRepository(
     private val db: DashWiseDatabase
@@ -167,6 +169,48 @@ class DashWiseRepository(
     fun observeOfferById(id: String): Flow<OfferEntity?> = offerDao.observeById(id)
     suspend fun findRecentDuplicateOffer(fingerprint: String, windowMs: Long = 45_000L, now: Long = System.currentTimeMillis()): OfferEntity? =
         offerDao.findRecentByFingerprint(fingerprint, now - windowMs)
+
+    /**
+     * Exact + fuzzy duplicate offer guard: prevents catching the same offer twice even if
+     * the floating overlay closed, the user scrolled back over the same Shipt Open Metro order,
+     * or merchant text/mileage shifted slightly between Accessibility and OCR reads.
+     */
+    suspend fun findRecentMatchingOffer(
+        platform: DeliveryPlatform,
+        fingerprint: String,
+        merchantName: String,
+        offeredPayout: Double?,
+        listedMileage: Double?,
+        dropoffCount: Int,
+        isAddOn: Boolean,
+        windowMs: Long,
+        now: Long = System.currentTimeMillis()
+    ): OfferEntity? {
+        offerDao.findRecentByFingerprint(fingerprint, now - windowMs)?.let { return it }
+
+        val recentSamePlatform = offerDao.getRecentOffersByPlatform(platform, now - windowMs)
+        return recentSamePlatform.firstOrNull { existing ->
+            if (existing.isAddOn != isAddOn) return@firstOrNull false
+            if (existing.dropoffCount != dropoffCount) return@firstOrNull false
+
+            val samePayout = offeredPayout != null &&
+                existing.offeredPayout > 0.0 &&
+                abs(existing.offeredPayout - offeredPayout) <= 0.01
+
+            if (!samePayout) return@firstOrNull false
+
+            val bothHaveMiles = listedMileage != null && listedMileage > 0.0 && existing.listedMileage > 0.0
+            val sameMiles = bothHaveMiles && abs(existing.listedMileage - listedMileage!!) <= 0.15
+            val eitherMissingMiles = !bothHaveMiles
+            val merchantCompatible = existing.merchantName.equals(merchantName, ignoreCase = true) ||
+                existing.merchantName == "Unknown Merchant" ||
+                merchantName == "Unknown Merchant" ||
+                existing.merchantName.contains(merchantName, ignoreCase = true) ||
+                merchantName.contains(existing.merchantName, ignoreCase = true)
+
+            sameMiles || (eitherMissingMiles && merchantCompatible)
+        }
+    }
 
     suspend fun getActiveDeliverySession(): OfferEntity? = offerDao.getActiveDeliverySession(ACTIVE_STATUSES)
     suspend fun getLinkedAddOns(parentId: String): List<OfferEntity> = offerDao.getLinkedAddOns(parentId)

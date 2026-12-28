@@ -141,9 +141,18 @@ class LiveAutomationCoordinator(
     @Volatile
     private var shiptDropoffPhotoSeenAtMs: Long = 0L
 
+    @Volatile
+    private var lastDismissedFingerprint: String? = null
+
+    @Volatile
+    private var lastDismissedAtMs: Long = 0L
+
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
         private const val SHIPT_ARMED_WINDOW_MS = 180_000L
+        private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 180_000L
+        private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 900_000L
+        private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
         private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned)\D*\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
@@ -223,14 +232,29 @@ class LiveAutomationCoordinator(
                 }
             }
 
-            // 2. Wake accessibility reader for incoming offer notification
-            if (lower.contains("new order") || lower.contains("delivery") || lower.contains("offer") || lower.contains("$")) {
+            // 2. Wake accessibility reader for incoming offer notification (with brief retry as offer card animates in)
+            if (lower.contains("new order") ||
+                lower.contains("delivery") ||
+                lower.contains("offer") ||
+                lower.contains("trip") ||
+                lower.contains("request") ||
+                lower.contains("opportunity") ||
+                lower.contains("exclusive") ||
+                lower.contains("$")
+            ) {
                 performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
                 val access = hardwareAccess
                 if (access != null) {
                     val snapshot = access.readCurrentSnapshot()
-                    if (snapshot.isReadableForeground && !snapshot.isBlankOrError) {
-                        onLiveScreenSnapshot(snapshot)
+                    val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
+                    if (snapshot.isReadableForeground && !snapshot.isBlankOrError && adapter?.isOfferScreen(snapshot) == true) {
+                        processLiveScreenSnapshot(snapshot)
+                    } else {
+                        kotlinx.coroutines.delay(450L)
+                        val delayed = access.readCurrentSnapshot()
+                        if (delayed.isReadableForeground && !delayed.isBlankOrError) {
+                            processLiveScreenSnapshot(delayed)
+                        }
                     }
                 }
             }
@@ -366,13 +390,188 @@ class LiveAutomationCoordinator(
             }
         }
 
-        // Prevent duplicate processing/overlays for repeated readings of the same live offer
-        if (parsed.fingerprint == lastProcessedOfferFingerprint && _liveOverlay.value?.offer?.fingerprint == parsed.fingerprint) {
+        val now = snapshot.capturedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val activeSession = repository.getActiveDeliverySession()
+
+        // Never re-capture the currently active delivery on the same platform as a brand new offer
+        if (!parsed.isAddOn &&
+            activeSession != null &&
+            activeSession.platform == platform &&
+            parsed.offeredPayout != null &&
+            kotlin.math.abs(activeSession.offeredPayout - parsed.offeredPayout) <= 0.01
+        ) {
             return
         }
 
-        val recentDup = repository.findRecentDuplicateOffer(parsed.fingerprint, windowMs = 20_000L)
-        if (recentDup != null && _liveOverlay.value?.offer?.fingerprint == parsed.fingerprint) {
+        // Fast-path: identical offer already displayed in overlay with up-to-date economics & item count
+        val currentOverlay = _liveOverlay.value
+        if (currentOverlay != null &&
+            parsed.fingerprint == currentOverlay.offer.fingerprint &&
+            !(currentOverlay.isCheckingHold && parsed.isEconomicsValid) &&
+            !(parsed.isShopping && parsed.shoppingItemCount > currentOverlay.offer.shoppingItemCount)
+        ) {
+            return
+        }
+
+        // Strict + fuzzy DB-level duplicate protection (independent of overlay visibility!)
+        val dedupWindowMs = if (platform == DeliveryPlatform.SHIPT) {
+            SHIPT_DUPLICATE_OFFER_WINDOW_MS
+        } else {
+            STANDARD_DUPLICATE_OFFER_WINDOW_MS
+        }
+        val existingDup = repository.findRecentMatchingOffer(
+            platform = platform,
+            fingerprint = parsed.fingerprint,
+            merchantName = parsed.merchantName,
+            offeredPayout = parsed.offeredPayout,
+            listedMileage = parsed.listedMileage,
+            dropoffCount = parsed.dropoffCount,
+            isAddOn = parsed.isAddOn,
+            windowMs = dedupWindowMs,
+            now = now
+        )
+
+        val profile = repository.getSelectedProfileOrDefault()
+        val observations = repository.getAllMerchantObservations()
+        val (daiDelta, _) = daiEngine.computeAdaptiveDurationDeltaMinutes(parsed.merchantLocationId, observations, now)
+        val canApplyDai = currentSettings.daiAdaptiveRatingEnabled &&
+            observations.size >= AdaptiveIntelligenceEngine.MIN_TOTAL_OBSERVATIONS_FOR_ADAPTIVE_MODE
+        val isAddOnContext = parsed.isAddOn && activeSession != null && currentSettings.addOnRecognition
+
+        if (existingDup != null) {
+            val improvedMerchant = existingDup.merchantName == "Unknown Merchant" && parsed.merchantName != "Unknown Merchant"
+            val improvedItems = parsed.shoppingItemCount > existingDup.shoppingItemCount
+            val improvedEconomics = existingDup.status == OfferStatus.NEEDS_REVIEW && parsed.isEconomicsValid
+            val canUpgradeInPlace = !existingDup.status.isCompletedOrReconciled() &&
+                (improvedMerchant || improvedItems || improvedEconomics)
+
+            if (canUpgradeInPlace) {
+                val upgradedPayout = parsed.offeredPayout ?: existingDup.offeredPayout
+                val upgradedMiles = parsed.listedMileage ?: existingDup.listedMileage
+                val upgradedItems = maxOf(existingDup.shoppingItemCount, parsed.shoppingItemCount)
+                val upgradedUnits = maxOf(existingDup.shoppingUnitCount, parsed.shoppingUnitCount)
+                val upgradedMerchant = if (improvedMerchant) parsed.merchantName else existingDup.merchantName
+                val upgradedRating = if (upgradedPayout > 0.0 && upgradedMiles > 0.0) {
+                    ratingEngine.evaluate(
+                        input = SmartRatingInput(
+                            offeredPayout = upgradedPayout,
+                            listedMileage = upgradedMiles,
+                            estimatedMinutes = parsed.estimatedMinutes,
+                            pickupCount = existingDup.pickupCount,
+                            dropoffCount = existingDup.dropoffCount,
+                            isShopping = existingDup.isShopping || parsed.isShopping,
+                            shoppingItemCount = upgradedItems,
+                            shoppingUnitCount = upgradedUnits,
+                            isAddOn = existingDup.isAddOn,
+                            daiAdjustedMinutesDelta = daiDelta
+                        ),
+                        profile = profile,
+                        applyAdaptiveDelta = canApplyDai
+                    )
+                } else {
+                    null
+                }
+                val upgradedOffer = existingDup.copy(
+                    fingerprint = parsed.fingerprint,
+                    merchantName = upgradedMerchant,
+                    merchantLocationId = if (improvedMerchant) parsed.merchantLocationId else existingDup.merchantLocationId,
+                    offeredPayout = upgradedPayout,
+                    listedMileage = upgradedMiles,
+                    estimatedMinutes = if (improvedItems || improvedEconomics) parsed.estimatedMinutes else existingDup.estimatedMinutes,
+                    shoppingItemCount = upgradedItems,
+                    shoppingUnitCount = upgradedUnits,
+                    smartRating = upgradedRating?.score ?: existingDup.smartRating,
+                    ratingCategory = upgradedRating?.category ?: existingDup.ratingCategory,
+                    dollarsPerMile = upgradedRating?.dollarsPerMile ?: existingDup.dollarsPerMile,
+                    estimatedHourly = upgradedRating?.estimatedHourly ?: existingDup.estimatedHourly,
+                    estimatedExpense = upgradedRating?.estimatedExpense ?: existingDup.estimatedExpense,
+                    estimatedProfit = upgradedRating?.estimatedProfit ?: existingDup.estimatedProfit,
+                    status = if (improvedEconomics) OfferStatus.OFFER_VERIFIED else existingDup.status
+                )
+                repository.updateOffer(upgradedOffer)
+
+                val isStillActionable = upgradedOffer.status in setOf(
+                    OfferStatus.OFFER_RECEIVED,
+                    OfferStatus.OFFER_VERIFIED,
+                    OfferStatus.NEEDS_REVIEW
+                )
+                if (isStillActionable && upgradedRating != null) {
+                    val ruleEval = ruleEvaluator.evaluate(
+                        parsed = parsed,
+                        rating = upgradedRating,
+                        profile = profile,
+                        effectiveMode = currentSettings.effectiveAutomationMode
+                    )
+                    val refreshedOverlay = LiveOfferOverlayState(
+                        offer = upgradedOffer,
+                        parsed = parsed,
+                        rating = upgradedRating,
+                        ruleEvaluation = ruleEval,
+                        isCheckingHold = false,
+                        holdReason = null,
+                        isPendingAutomation = false,
+                        pendingAction = ruleEval.recommendedAction,
+                        projectedCombinedSummary = null
+                    )
+                    _liveOverlay.value = refreshedOverlay
+                    floatingOverlay.showOrUpdate(
+                        state = refreshedOverlay,
+                        onAccept = { dispatchManualOverlayAction(refreshedOverlay, accept = true) },
+                        onDecline = { dispatchManualOverlayAction(refreshedOverlay, accept = false) },
+                        onCancelAutomation = { cancelPendingAutomation() },
+                        onDismiss = { dismissOverlayWithCooldown(upgradedOffer.fingerprint) }
+                    )
+                }
+            } else {
+                // Already captured — never insert a duplicate or re-trigger automation/audio!
+                val isStillOpen = existingDup.status in setOf(OfferStatus.OFFER_RECEIVED, OfferStatus.OFFER_VERIFIED)
+                val recentlyDismissed = (existingDup.fingerprint == lastDismissedFingerprint || parsed.fingerprint == lastDismissedFingerprint) &&
+                    (now - lastDismissedAtMs) < OVERLAY_DISMISS_COOLDOWN_MS
+                if (isStillOpen && _liveOverlay.value == null && !recentlyDismissed && existingDup.offeredPayout > 0.0 && existingDup.listedMileage > 0.0) {
+                    val existingRating = ratingEngine.evaluate(
+                        input = SmartRatingInput(
+                            offeredPayout = existingDup.offeredPayout,
+                            listedMileage = existingDup.listedMileage,
+                            estimatedMinutes = existingDup.estimatedMinutes,
+                            pickupCount = existingDup.pickupCount,
+                            dropoffCount = existingDup.dropoffCount,
+                            isShopping = existingDup.isShopping,
+                            shoppingItemCount = existingDup.shoppingItemCount,
+                            shoppingUnitCount = existingDup.shoppingUnitCount,
+                            isAddOn = existingDup.isAddOn,
+                            daiAdjustedMinutesDelta = daiDelta
+                        ),
+                        profile = profile,
+                        applyAdaptiveDelta = canApplyDai
+                    )
+                    val existingRuleEval = ruleEvaluator.evaluate(
+                        parsed = parsed,
+                        rating = existingRating,
+                        profile = profile,
+                        effectiveMode = currentSettings.effectiveAutomationMode
+                    )
+                    val restoredOverlay = LiveOfferOverlayState(
+                        offer = existingDup,
+                        parsed = parsed,
+                        rating = existingRating,
+                        ruleEvaluation = existingRuleEval,
+                        isCheckingHold = false,
+                        holdReason = null,
+                        isPendingAutomation = false,
+                        pendingAction = existingRuleEval.recommendedAction,
+                        projectedCombinedSummary = null
+                    )
+                    _liveOverlay.value = restoredOverlay
+                    floatingOverlay.showOrUpdate(
+                        state = restoredOverlay,
+                        onAccept = { dispatchManualOverlayAction(restoredOverlay, accept = true) },
+                        onDecline = { dispatchManualOverlayAction(restoredOverlay, accept = false) },
+                        onCancelAutomation = { cancelPendingAutomation() },
+                        onDismiss = { dismissOverlayWithCooldown(existingDup.fingerprint) }
+                    )
+                }
+            }
+            lastProcessedOfferFingerprint = parsed.fingerprint
             return
         }
 
@@ -391,15 +590,6 @@ class LiveAutomationCoordinator(
         if (parsed.payoutHoldReason != null) performanceMonitor.increment(DiagnosticCounter.PAYOUT_HOLD)
         if (parsed.mileageHoldReason != null) performanceMonitor.increment(DiagnosticCounter.MILEAGE_HOLD)
 
-        val profile = repository.getSelectedProfileOrDefault()
-        val activeSession = repository.getActiveDeliverySession()
-        val observations = repository.getAllMerchantObservations()
-        val now = System.currentTimeMillis()
-        val (daiDelta, _) = daiEngine.computeAdaptiveDurationDeltaMinutes(parsed.merchantLocationId, observations, now)
-        val canApplyDai = currentSettings.daiAdaptiveRatingEnabled &&
-            observations.size >= AdaptiveIntelligenceEngine.MIN_TOTAL_OBSERVATIONS_FOR_ADAPTIVE_MODE
-
-        val isAddOnContext = parsed.isAddOn && activeSession != null && currentSettings.addOnRecognition
         var projectedCombinedSummary: String? = null
 
         val rating = if (parsed.isEconomicsValid) {
@@ -523,7 +713,7 @@ class LiveAutomationCoordinator(
             onAccept = { dispatchManualOverlayAction(overlayState, accept = true) },
             onDecline = { dispatchManualOverlayAction(overlayState, accept = false) },
             onCancelAutomation = { cancelPendingAutomation() },
-            onDismiss = { hideAllOverlays() }
+            onDismiss = { dismissOverlayWithCooldown(offerEntity.fingerprint) }
         )
         performanceMonitor.increment(DiagnosticCounter.OVERLAY_SHOWN)
         repository.recordLifecycleEvent(offerId, anonId, "OVERLAY", "Live floating overlay displayed", now + 2)
@@ -536,6 +726,12 @@ class LiveAutomationCoordinator(
         if (overlayState.isPendingAutomation) {
             runLiveAutomationDecision(overlayState, currentSettings)
         }
+    }
+
+    private fun dismissOverlayWithCooldown(fingerprint: String) {
+        lastDismissedFingerprint = fingerprint
+        lastDismissedAtMs = System.currentTimeMillis()
+        hideAllOverlays()
     }
 
     private fun runLiveAutomationDecision(

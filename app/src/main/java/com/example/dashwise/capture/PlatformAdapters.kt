@@ -36,7 +36,7 @@ data class CapturedScreenSnapshot(
 interface PlatformAdapter {
     val platform: DeliveryPlatform
     val packageName: String
-    fun matchesPackage(packageName: String): Boolean = packageName.equals(this.packageName, ignoreCase = true)
+    fun matchesPackage(packageName: String): Boolean = platform.matchesPackage(packageName)
     fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean
@@ -51,13 +51,39 @@ class DoorDashAdapter : PlatformAdapter {
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
+        if (isDeclineConfirmationDialog(snapshot)) return false
+        if (isNonOfferDasherScreen(lower) && snapshot.findControl("accept") == null) return false
+
         val hasMoney = lower.contains("$")
-        val hasAcceptOrDecline = snapshot.findControl("accept") != null ||
-            snapshot.findControl("decline") != null ||
+        val hasMiles = lower.contains(" mi") || lower.contains("mile")
+        val hasAcceptControl = snapshot.findControl("accept") != null
+        val hasDeclineControl = snapshot.findControl("decline") != null
+        val hasOfferCue = hasAcceptControl ||
+            hasDeclineControl ||
             lower.contains("accept") ||
+            lower.contains("decline") ||
             lower.contains("new order") ||
-            lower.contains("add to your route")
-        return hasMoney && hasAcceptOrDecline
+            lower.contains("add to your route") ||
+            lower.contains("on your route") ||
+            lower.contains("guaranteed") ||
+            lower.contains("incl. tips") ||
+            lower.contains("total will be higher") ||
+            lower.contains("high paying offer") ||
+            lower.contains("deliver by")
+
+        // Allow OCR fallback if Accept + Decline or Accept + mileage are present even when $ isn't in Accessibility text
+        return (hasMoney && hasOfferCue) ||
+            (hasAcceptControl && (hasDeclineControl || hasMiles)) ||
+            (lower.contains("accept") && lower.contains("decline") && hasMiles)
+    }
+
+    private fun isNonOfferDasherScreen(lower: String): Boolean {
+        return lower.contains("dash ended") ||
+            lower.contains("confirm pickup") ||
+            lower.contains("arrived at store") ||
+            lower.contains("complete delivery steps") ||
+            lower.contains("take photo of receipt") ||
+            lower.contains("end dash")
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
@@ -101,19 +127,62 @@ class UberEatsAdapter : PlatformAdapter {
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("$") && (lower.contains("delivery") || lower.contains("exclusive") || lower.contains("accept"))
+
+        val hasActionControl = snapshot.findControl("accept", "match", "tap to accept", "confirm_offer") != null
+        if (isNonOfferUberScreen(lower) && !hasActionControl) return false
+
+        val hasMoney = lower.contains("$")
+        val hasMiles = lower.contains(" mi") || lower.contains("mile")
+        val hasMinutes = lower.contains(" min") || lower.contains("mins")
+        val hasOfferCue = hasActionControl ||
+            lower.contains("delivery") ||
+            lower.contains("exclusive") ||
+            lower.contains("trip radar") ||
+            lower.contains("match") ||
+            lower.contains("accept") ||
+            lower.contains("shop & pay") ||
+            lower.contains("shop and pay") ||
+            lower.contains("package") ||
+            lower.contains("includes expected tip") ||
+            lower.contains("expected tip") ||
+            lower.contains("est. tip") ||
+            (hasMiles && hasMinutes)
+
+        // Allow OCR fallback if Uber Driver's Accept / Match button + distance/cue appear even without $ in accessibility nodes
+        return (hasMoney && hasOfferCue) ||
+            (hasActionControl && (hasMiles || hasMinutes || lower.contains("exclusive") || lower.contains("delivery") || lower.contains("shop & pay")))
+    }
+
+    private fun isNonOfferUberScreen(lower: String): Boolean {
+        return lower.contains("you're offline") ||
+            lower.contains("go online") ||
+            lower.contains("finding trips") ||
+            lower.contains("cash out") ||
+            lower.contains("wallet") ||
+            lower.contains("start delivery") ||
+            lower.contains("complete delivery") ||
+            lower.contains("confirm pickup") ||
+            lower.contains("picked up")
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("+$") || lower.contains("add delivery")
+        return lower.contains("+$") ||
+            lower.contains("add delivery") ||
+            lower.contains("add to route") ||
+            lower.contains("additional delivery") ||
+            lower.contains("add-on")
     }
 
     override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean = false
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("navigate") || lower.contains("pick up")
+        return lower.contains("navigate") ||
+            lower.contains("pick up") ||
+            lower.contains("head to") ||
+            lower.contains("start shopping") ||
+            lower.contains("confirm pickup")
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {

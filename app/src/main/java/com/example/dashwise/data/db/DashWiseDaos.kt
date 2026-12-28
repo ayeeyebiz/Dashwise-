@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.OfferStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -28,6 +29,9 @@ interface OfferDao {
 
     @Query("SELECT * FROM offers WHERE fingerprint = :fingerprint AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 1")
     suspend fun findRecentByFingerprint(fingerprint: String, sinceEpochMs: Long): OfferEntity?
+
+    @Query("SELECT * FROM offers WHERE platform = :platform AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 25")
+    suspend fun getRecentOffersByPlatform(platform: DeliveryPlatform, sinceEpochMs: Long): List<OfferEntity>
 
     @Query(
         "SELECT * FROM offers WHERE status IN (:activeStatuses) AND isAddOn = 0 ORDER BY createdAt DESC LIMIT 1"

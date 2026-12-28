@@ -78,6 +78,7 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED,
                 PixelFormat.TRANSLUCENT
@@ -152,8 +153,9 @@ class FloatingOfferOverlayManager(private val context: Context) {
             text = buildString {
                 append(offer.platform.displayName.uppercase(Locale.US))
                 if (offer.isAddOn) append(" • ADD-ON")
-                else if (offer.isStacked) append(" • ${offer.dropoffCount}x STACK")
-                if (offer.isShopping) append(" • SHOP (${offer.shoppingItemCount} items)")
+                else if (offer.isStacked && offer.dropoffCount > 1) append(" • ${offer.dropoffCount}x STACK")
+                if (offer.isShopping && offer.shoppingItemCount > 0) append(" • SHOP (${offer.shoppingItemCount} items)")
+                else if (offer.isShopping) append(" • SHOP")
             }
             setTextColor(accentInt)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)

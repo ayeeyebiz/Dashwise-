@@ -1,9 +1,31 @@
 package com.example.dashwise.model
 
-enum class DeliveryPlatform(val displayName: String, val packageName: String) {
-    DOORDASH("DoorDash", "com.dd.driver"),
-    UBER_EATS("Uber Eats", "com.ubercab.driver"),
-    SHIPT("Shipt", "com.shipt.shopper")
+enum class DeliveryPlatform(
+    val displayName: String,
+    val packageName: String,
+    val packageNames: Set<String> = setOf(packageName)
+) {
+    DOORDASH(
+        displayName = "DoorDash",
+        packageName = "com.doordash.driverapp",
+        packageNames = setOf("com.doordash.driverapp", "com.dd.driver")
+    ),
+    UBER_EATS(
+        displayName = "Uber Eats",
+        packageName = "com.ubercab.driver"
+    ),
+    SHIPT(
+        displayName = "Shipt",
+        packageName = "com.shipt.shopper"
+    );
+
+    fun matchesPackage(pkg: String): Boolean =
+        packageNames.any { it.equals(pkg, ignoreCase = true) }
+
+    companion object {
+        val ALL_SUPPORTED_PACKAGES: Set<String> = entries.flatMap { it.packageNames }.toSet()
+        fun fromPackage(pkg: String): DeliveryPlatform? = entries.firstOrNull { it.matchesPackage(pkg) }
+    }
 }
 
 enum class RatingCategory(val label: String, val minScore: Int) {

@@ -28,7 +28,7 @@ class DashWiseNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        val platform = DeliveryPlatform.entries.firstOrNull { it.packageName.equals(pkg, ignoreCase = true) }
+        val platform = DeliveryPlatform.fromPackage(pkg)
             ?: return
 
         val extras = sbn.notification?.extras ?: return

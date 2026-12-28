@@ -87,7 +87,20 @@ class OfferParser {
             """(\d)\s*(?:orders?|deliveries|stops?|customers?)\b""",
             RegexOption.IGNORE_CASE
         )
+        private val UBER_PAREN_STACK_REGEX = Regex(
+            """(?:delivery|deliveries|shop\s*&\s*pay|package)\s*\(\s*(\d)\s*\)""",
+            RegexOption.IGNORE_CASE
+        )
         private val PICKUP_COUNT_REGEX = Regex("""(\d)\s*pickups?\b""", RegexOption.IGNORE_CASE)
+        private val TOTAL_MILES_REGEX = Regex(
+            """(?:total\D{0,10})?(\d{1,3}(?:\.\d{1,2})?)\s*(?:mi|miles|mile)\b(?:\)?\s*total)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val TOTAL_MINUTES_REGEX = Regex(
+            """(\d{1,3})\s*(?:min|mins|minute|minutes)\s*(?:\([^)]*\)\s*)?total\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HOURLY_RATE_SUFFIX_REGEX = Regex("""^\s*/\s*(?:hr|hour)\b""", RegexOption.IGNORE_CASE)
         private val MERCHANT_EXPLICIT_REGEX = Regex(
             """(?:Merchant|Store|Pickup|From)\s*[:\-]\s*(.+)""",
             RegexOption.IGNORE_CASE
@@ -107,7 +120,8 @@ class OfferParser {
         private val CITY_STATE_ZIP_REGEX = Regex("""^[A-Za-z.\s]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$""")
 
         private val SHOPPING_KEYWORDS = listOf(
-            "shop & deliver", "shop and deliver", "red card", "shopping",
+            "shop & deliver", "shop and deliver", "shop & pay", "shop and pay",
+            "red card", "shopping",
             "items", "grocery", "target", "safeway", "walgreens", "cvs",
             "aldi", "meijer", "kroger", "shipt", "publix", "wegmans", "h-e-b",
             "costco", "best buy", "petco", "petsmart", "lowe's", "walmart"
@@ -122,7 +136,9 @@ class OfferParser {
             "shake shack", "jersey mike", "firehouse", "zaxby", "raising cane",
             "wawa", "sheetz", "7-eleven", "dollar general", "family dollar",
             "total wine", "sephora", "ulta", "office depot", "staples", "whole foods",
-            "trader joe", "food lion", "giant", "harris teeter", "sprouts", "lidl"
+            "trader joe", "food lion", "giant", "harris teeter", "sprouts", "lidl",
+            "crumbl", "chilis", "chili's", "applebee", "outback", "olive garden",
+            "red lobster", "buffalo wild", "denny", "ihop", "waffle house"
         )
     }
 
@@ -182,10 +198,12 @@ class OfferParser {
         val merchantLocationId = buildMerchantLocationId(platform, primaryMerchant)
 
         val stackMatch = STACK_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val uberParenStackMatch = UBER_PAREN_STACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val explicitCustomers = extractCustomerLabels(cleanedLines)
         val inferredDropoffs = maxOf(
             1,
             stackMatch ?: 1,
+            uberParenStackMatch ?: 1,
             explicitCustomers.size,
             if (lower.contains("stacked") || lower.contains("batch") || lower.contains("bundle")) 2 else 1
         )
@@ -319,7 +337,13 @@ class OfferParser {
             }
         }
 
-        val matches = MONEY_REGEX.findAll(text).toList()
+        val allMatches = MONEY_REGEX.findAll(text).toList()
+        // Filter out hourly rates (e.g. "$15.75/hr") when another offer payout exists
+        val nonHourlyMatches = allMatches.filter { m ->
+            val after = text.substring((m.range.last + 1).coerceAtMost(text.length))
+            !HOURLY_RATE_SUFFIX_REGEX.containsMatchIn(after)
+        }
+        val matches = if (nonHourlyMatches.isNotEmpty()) nonHourlyMatches else allMatches
         if (matches.isEmpty()) {
             return PayoutParseResult(
                 payout = null,
@@ -329,11 +353,17 @@ class OfferParser {
             )
         }
 
-        // Prefer "+$X.XX" match if add-on
+        // Prefer "+$X.XX" match if add-on; otherwise prefer non-promo payout
         val chosen = if (isAddOn) {
             matches.firstOrNull { it.groupValues[1] == "+" } ?: matches.first()
         } else {
-            matches.first()
+            matches.firstOrNull { m ->
+                val lineCtx = text.substring(
+                    (m.range.first - 16).coerceAtLeast(0),
+                    (m.range.last + 20).coerceAtMost(text.length)
+                ).lowercase(Locale.US)
+                !lineCtx.contains("peak pay") && !lineCtx.contains("promo") && !lineCtx.contains("surge")
+            } ?: matches.first()
         }
 
         val wholePart = chosen.groupValues[2]
@@ -401,6 +431,15 @@ class OfferParser {
     )
 
     private fun extractMileage(text: String, isAddOn: Boolean): MileageParseResult {
+        if (!isAddOn) {
+            // Prefer explicit "X.X mi total" or "(X.X mi) total" shown on DoorDash and Uber Eats
+            TOTAL_MILES_REGEX.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { totalMiles ->
+                if (totalMiles in 0.05..85.0) {
+                    return MileageParseResult(miles = totalMiles, holdReason = null)
+                }
+            }
+        }
+
         val matches = MILES_REGEX.findAll(text).toList()
         if (matches.isEmpty()) {
             return MileageParseResult(
@@ -408,6 +447,17 @@ class OfferParser {
                 holdReason = "Mileage missing from capture"
             )
         }
+
+        // Uber Eats 2-part distance format: e.g. "4 mins (0.8 mi) away" + "22 mins (5.1 mi) trip"
+        val lower = text.lowercase(Locale.US)
+        if (!isAddOn && matches.size == 2 && (lower.contains("away") || lower.contains("pickup")) && (lower.contains("trip") || lower.contains("drop"))) {
+            val part1 = matches[0].groupValues[2].toDoubleOrNull()
+            val part2 = matches[1].groupValues[2].toDoubleOrNull()
+            if (part1 != null && part2 != null && part1 > 0.0 && part2 > 0.0 && (part1 + part2) <= 85.0) {
+                return MileageParseResult(miles = part1 + part2, holdReason = null)
+            }
+        }
+
         val chosen = if (isAddOn) {
             matches.firstOrNull { it.groupValues[1] == "+" } ?: matches.first()
         } else {
@@ -471,6 +521,9 @@ class OfferParser {
     }
 
     private fun extractMinutes(text: String): Int? {
+        TOTAL_MINUTES_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { totalMin ->
+            if (totalMin in 2..240) return totalMin
+        }
         HOURS_MINUTES_REGEX.find(text)?.let { m ->
             val hrs = m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
             val mins = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
@@ -483,7 +536,16 @@ class OfferParser {
             val total = hrs * 60 + mins
             if (total in 2..240) return total
         }
-        return MINUTES_REGEX.find(text)?.groupValues?.getOrNull(2)?.toIntOrNull()
+        val minMatches = MINUTES_REGEX.findAll(text).toList()
+        val lower = text.lowercase(Locale.US)
+        if (minMatches.size == 2 && (lower.contains("away") || lower.contains("pickup")) && (lower.contains("trip") || lower.contains("drop"))) {
+            val m1 = minMatches[0].groupValues.getOrNull(2)?.toIntOrNull()
+            val m2 = minMatches[1].groupValues.getOrNull(2)?.toIntOrNull()
+            if (m1 != null && m2 != null && (m1 + m2) in 2..240) {
+                return m1 + m2
+            }
+        }
+        return minMatches.firstOrNull()?.groupValues?.getOrNull(2)?.toIntOrNull()
     }
 
     private fun extractMerchants(lines: List<String>): List<String> {
@@ -503,9 +565,12 @@ class OfferParser {
 
         // Filter out map watermarks, UI chrome, navigation labels, prompts, and addresses
         val ignoredExactOrPrefix = listOf(
-            "accept", "decline", "doordash", "uber eats", "shipt", "new order",
-            "add to your route", "shop & deliver", "shop and deliver", "guaranteed",
-            "incl. tips", "total will be higher", "leave at door", "hand it to me",
+            "accept", "decline", "doordash", "dasher", "uber eats", "uber driver", "shipt",
+            "new order", "new delivery", "add to your route", "shop & deliver", "shop and deliver",
+            "shop & pay", "shop and pay", "guaranteed", "incl. tips", "includes expected tip",
+            "expected tip", "est. tip", "total will be higher", "leave at door", "hand it to me",
+            "exclusive", "trip radar", "match", "tap to accept", "package", "delivery", "connect",
+            "opportunity", "high paying offer", "priority access", "top dasher", "platinum", "gold", "silver",
             "google map", "google maps", "map", "my location", "zoom in", "zoom out",
             "review your order", "available orders", "open metro", "my orders",
             "offered orders", "claim", "claim order", "claimed", "prepaid",
@@ -515,7 +580,7 @@ class OfferParser {
             "deliver order", "order details", "special requests", "early ok",
             "drop off", "drop-off", "dropoff", "navigate", "back", "close", "done",
             "today", "tomorrow", "est. pay", "estimated pay", "deliver by", "pickup by",
-            "delivery window", "items", "unique", "units", "total"
+            "delivery window", "items", "unique", "units", "total", "you're online", "finding trips"
         )
 
         val candidates = lines.filter { line ->
