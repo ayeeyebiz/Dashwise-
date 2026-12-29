@@ -40,9 +40,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 data class LiveOfferOverlayState(
     val offer: OfferEntity,
@@ -107,15 +112,23 @@ class DashWiseViewModel(
             else stops.filter { it.sessionId == session.id }.sortedBy { it.stopIndex }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allProfiles: StateFlow<List<RuleProfileEntity>> = repository.allProfiles
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val profilePersistMutex = Mutex()
+    private val pendingProfileMutations = AtomicInteger(0)
 
-    val selectedProfile: StateFlow<RuleProfileEntity> = repository.selectedProfile
-        .combine(allProfiles) { selected, all ->
-            selected ?: all.firstOrNull() ?: DashWiseRepository.defaultProfiles().first()
-        }.stateIn(
+    private val _profilesState = MutableStateFlow<List<RuleProfileEntity>>(
+        DashWiseRepository.defaultProfiles()
+    )
+    val allProfiles: StateFlow<List<RuleProfileEntity>> = _profilesState.asStateFlow()
+
+    val selectedProfile: StateFlow<RuleProfileEntity> = _profilesState
+        .map { profiles ->
+            profiles.firstOrNull { it.isSelected }
+                ?: profiles.firstOrNull()
+                ?: DashWiseRepository.defaultProfiles().first()
+        }
+        .stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(5000),
+            SharingStarted.Eagerly,
             DashWiseRepository.defaultProfiles().first()
         )
 
@@ -254,6 +267,17 @@ class DashWiseViewModel(
         viewModelScope.launch {
             repository.ensureDefaultProfilesSeeded()
             repository.purgeSimulatedOrders()
+            val seeded = repository.getAllProfilesSnapshot()
+            if (seeded.isNotEmpty() && pendingProfileMutations.get() == 0) {
+                _profilesState.value = seeded
+            }
+        }
+        viewModelScope.launch {
+            repository.allProfiles.collect { dbProfiles ->
+                if (dbProfiles.isNotEmpty() && pendingProfileMutations.get() == 0) {
+                    _profilesState.value = dbProfiles
+                }
+            }
         }
     }
 
@@ -520,10 +544,22 @@ class DashWiseViewModel(
     }
 
     fun restoreSmartRulesDefaults(profile: RuleProfileEntity) {
+        val current = _profilesState.value.firstOrNull { it.id == profile.id } ?: currentSelectedProfile()
+        val restored = DashWiseRepository.factoryDefaultsFor(current)
+        applyImmediateProfileUpdate(restored)
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            val restored = DashWiseRepository.factoryDefaultsFor(profile)
-            repository.saveProfile(restored)
-            _statusBannerMessage.value = "Restored Smart Rules factory defaults for '${profile.name}'"
+            try {
+                profilePersistMutex.withLock {
+                    repository.saveProfile(restored)
+                    syncAutomationModeWithProfile(restored, unpauseIfEnabled = false)
+                }
+                _statusBannerMessage.value = "Restored Smart Rules factory defaults for '${restored.name}'"
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
         }
     }
 
@@ -789,26 +825,37 @@ class DashWiseViewModel(
     }
 
     fun setAutomationMode(mode: AutomationMode) {
+        val current = currentSelectedProfile()
+        val syncedProfile = when (mode) {
+            AutomationMode.MONITORING_ONLY -> current.copy(autoAcceptEnabled = false, autoDeclineEnabled = false)
+            AutomationMode.AUTO_ACCEPT -> current.copy(autoAcceptEnabled = true, autoDeclineEnabled = false)
+            AutomationMode.AUTO_DECLINE -> current.copy(autoAcceptEnabled = false, autoDeclineEnabled = true)
+            AutomationMode.FULL_AUTOMATION -> current.copy(autoAcceptEnabled = true, autoDeclineEnabled = true)
+            AutomationMode.PAUSED -> current
+        }
+        if (syncedProfile != current) {
+            applyImmediateProfileUpdate(syncedProfile)
+        }
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            settingsStore.updateSettings {
-                if (mode == AutomationMode.PAUSED) {
-                    liveCoordinator.hideAllOverlays()
-                    it.copy(isPaused = true)
-                } else {
-                    it.copy(automationMode = mode, isPaused = false)
+            try {
+                settingsStore.updateSettings {
+                    if (mode == AutomationMode.PAUSED) {
+                        liveCoordinator.hideAllOverlays()
+                        it.copy(isPaused = true)
+                    } else {
+                        it.copy(automationMode = mode, isPaused = false)
+                    }
                 }
-            }
-            // Keep the active profile's Auto Accept / Auto Decline switches in sync when driver
-            // explicitly enables Auto Accept, Auto Decline, or Full Automation in Live Setup
-            val active = repository.getSelectedProfileOrDefault()
-            val syncedProfile = when (mode) {
-                AutomationMode.AUTO_ACCEPT -> active.copy(autoAcceptEnabled = true)
-                AutomationMode.AUTO_DECLINE -> active.copy(autoDeclineEnabled = true)
-                AutomationMode.FULL_AUTOMATION -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = true)
-                else -> active
-            }
-            if (syncedProfile != active) {
-                repository.saveProfile(syncedProfile)
+                if (syncedProfile != current) {
+                    profilePersistMutex.withLock {
+                        repository.saveProfile(syncedProfile)
+                    }
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
             }
         }
     }
@@ -819,64 +866,228 @@ class DashWiseViewModel(
         }
     }
 
+    private fun currentSelectedProfile(): RuleProfileEntity {
+        val list = _profilesState.value
+        return list.firstOrNull { it.isSelected }
+            ?: list.firstOrNull()
+            ?: DashWiseRepository.defaultProfiles().first()
+    }
+
+    private fun applyImmediateProfileUpdate(updated: RuleProfileEntity) {
+        _profilesState.update { list ->
+            val exists = list.any { it.id == updated.id }
+            if (exists) {
+                list.map { if (it.id == updated.id) updated else it }
+            } else {
+                list + updated
+            }
+        }
+    }
+
+    private suspend fun refreshProfilesFromDb() {
+        val fresh = repository.getAllProfilesSnapshot()
+        if (fresh.isNotEmpty() && pendingProfileMutations.get() == 0) {
+            _profilesState.value = fresh
+        }
+    }
+
+    private suspend fun syncAutomationModeWithProfile(
+        profile: RuleProfileEntity,
+        unpauseIfEnabled: Boolean
+    ) {
+        settingsStore.updateSettings { cur ->
+            val nextMode = when {
+                profile.autoAcceptEnabled && profile.autoDeclineEnabled -> AutomationMode.FULL_AUTOMATION
+                profile.autoAcceptEnabled -> AutomationMode.AUTO_ACCEPT
+                profile.autoDeclineEnabled -> AutomationMode.AUTO_DECLINE
+                else -> AutomationMode.MONITORING_ONLY
+            }
+            val nextPaused = if (unpauseIfEnabled && (profile.autoAcceptEnabled || profile.autoDeclineEnabled)) {
+                false
+            } else {
+                cur.isPaused
+            }
+            cur.copy(automationMode = nextMode, isPaused = nextPaused)
+        }
+    }
+
     // Rule Profiles
     fun selectProfile(profileId: String) {
-        viewModelScope.launch { repository.selectProfile(profileId) }
+        var newlySelected: RuleProfileEntity? = null
+        _profilesState.update { list ->
+            if (list.none { it.id == profileId }) {
+                list
+            } else {
+                list.map { item ->
+                    val updated = item.copy(isSelected = item.id == profileId)
+                    if (updated.isSelected) newlySelected = updated
+                    updated
+                }
+            }
+        }
+        val target = newlySelected
+        pendingProfileMutations.incrementAndGet()
+        viewModelScope.launch {
+            try {
+                profilePersistMutex.withLock {
+                    repository.selectProfile(profileId)
+                    val active = target ?: repository.getSelectedProfileOrDefault()
+                    syncAutomationModeWithProfile(active, unpauseIfEnabled = false)
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
+        }
+    }
+
+    fun updateSelectedProfile(transform: (RuleProfileEntity) -> RuleProfileEntity) {
+        var previousProfile: RuleProfileEntity? = null
+        var updatedProfile: RuleProfileEntity? = null
+        _profilesState.update { list ->
+            val current = list.firstOrNull { it.isSelected }
+                ?: list.firstOrNull()
+                ?: DashWiseRepository.defaultProfiles().first()
+            val next = transform(current).copy(
+                id = current.id,
+                isSelected = true,
+                updatedAt = System.currentTimeMillis()
+            )
+            previousProfile = current
+            updatedProfile = next
+            if (list.any { it.id == next.id }) {
+                list.map { if (it.id == next.id) next else it }
+            } else {
+                list + next
+            }
+        }
+        val previous = previousProfile ?: return
+        val updated = updatedProfile ?: return
+        if (updated == previous) return
+
+        val switchesChanged = updated.autoAcceptEnabled != previous.autoAcceptEnabled ||
+            updated.autoDeclineEnabled != previous.autoDeclineEnabled
+        val turnedOnSwitch = (updated.autoAcceptEnabled && !previous.autoAcceptEnabled) ||
+            (updated.autoDeclineEnabled && !previous.autoDeclineEnabled)
+
+        pendingProfileMutations.incrementAndGet()
+        viewModelScope.launch {
+            try {
+                profilePersistMutex.withLock {
+                    repository.saveProfile(updated)
+                    if (switchesChanged) {
+                        syncAutomationModeWithProfile(updated, unpauseIfEnabled = turnedOnSwitch)
+                    }
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
+        }
     }
 
     fun saveProfile(profile: RuleProfileEntity) {
-        viewModelScope.launch {
-            val previous = selectedProfile.value
-            repository.saveProfile(profile)
+        val existing = _profilesState.value.firstOrNull { it.id == profile.id } ?: currentSelectedProfile()
+        val authoritativeSelected = existing.isSelected
+        val updated = profile.copy(
+            isSelected = authoritativeSelected,
+            updatedAt = System.currentTimeMillis()
+        )
+        applyImmediateProfileUpdate(updated)
 
-            // If driver turns ON Auto Accept or Auto Decline inside My Rules while global mode is Monitoring Only,
-            // automatically promote global automation mode so the switch takes effect immediately
-            val turnedOnAccept = profile.autoAcceptEnabled && !previous.autoAcceptEnabled
-            val turnedOnDecline = profile.autoDeclineEnabled && !previous.autoDeclineEnabled
-            if (turnedOnAccept || turnedOnDecline) {
-                settingsStore.updateSettings { cur ->
-                    val nextMode = when {
-                        profile.autoAcceptEnabled && profile.autoDeclineEnabled -> AutomationMode.FULL_AUTOMATION
-                        profile.autoAcceptEnabled && cur.automationMode == AutomationMode.AUTO_DECLINE -> AutomationMode.FULL_AUTOMATION
-                        profile.autoDeclineEnabled && cur.automationMode == AutomationMode.AUTO_ACCEPT -> AutomationMode.FULL_AUTOMATION
-                        profile.autoAcceptEnabled -> AutomationMode.AUTO_ACCEPT
-                        profile.autoDeclineEnabled -> AutomationMode.AUTO_DECLINE
-                        else -> cur.automationMode
+        val switchesChanged = updated.autoAcceptEnabled != existing.autoAcceptEnabled ||
+            updated.autoDeclineEnabled != existing.autoDeclineEnabled
+        val turnedOnSwitch = (updated.autoAcceptEnabled && !existing.autoAcceptEnabled) ||
+            (updated.autoDeclineEnabled && !existing.autoDeclineEnabled)
+
+        pendingProfileMutations.incrementAndGet()
+        viewModelScope.launch {
+            try {
+                profilePersistMutex.withLock {
+                    repository.saveProfile(updated)
+                    if (switchesChanged && authoritativeSelected) {
+                        syncAutomationModeWithProfile(updated, unpauseIfEnabled = turnedOnSwitch)
                     }
-                    cur.copy(automationMode = nextMode, isPaused = false)
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
                 }
             }
         }
     }
 
     fun createNewProfile(name: String) {
+        val base = currentSelectedProfile()
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            val created = repository.createProfile(name, selectedProfile.value)
-            repository.selectProfile(created.id)
-            _statusBannerMessage.value = "Created profile '${created.name}'"
+            try {
+                profilePersistMutex.withLock {
+                    val created = repository.createProfile(name, base)
+                    repository.selectProfile(created.id)
+                    _statusBannerMessage.value = "Created profile '${created.name}'"
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
         }
     }
 
     fun duplicateProfile(profile: RuleProfileEntity) {
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            val copy = repository.duplicateProfile(profile)
-            repository.selectProfile(copy.id)
-            _statusBannerMessage.value = "Duplicated '${profile.name}'"
+            try {
+                profilePersistMutex.withLock {
+                    val copy = repository.duplicateProfile(profile)
+                    repository.selectProfile(copy.id)
+                    _statusBannerMessage.value = "Duplicated '${profile.name}'"
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
         }
     }
 
     fun renameProfile(profile: RuleProfileEntity, newName: String) {
         if (newName.isBlank()) return
+        val trimmed = newName.trim()
+        val existing = _profilesState.value.firstOrNull { it.id == profile.id } ?: profile
+        val updated = existing.copy(name = trimmed, updatedAt = System.currentTimeMillis())
+        applyImmediateProfileUpdate(updated)
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            repository.saveProfile(profile.copy(name = newName.trim()))
-            _statusBannerMessage.value = "Renamed profile to '${newName.trim()}'"
+            try {
+                profilePersistMutex.withLock {
+                    repository.saveProfile(updated)
+                }
+                _statusBannerMessage.value = "Renamed profile to '$trimmed'"
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
         }
     }
 
     fun deleteProfile(profile: RuleProfileEntity) {
+        pendingProfileMutations.incrementAndGet()
         viewModelScope.launch {
-            val deleted = repository.deleteProfile(profile)
-            _statusBannerMessage.value = if (deleted) "Deleted '${profile.name}'" else "At least one profile must remain"
+            try {
+                profilePersistMutex.withLock {
+                    val deleted = repository.deleteProfile(profile)
+                    _statusBannerMessage.value = if (deleted) "Deleted '${profile.name}'" else "At least one profile must remain"
+                }
+            } finally {
+                if (pendingProfileMutations.decrementAndGet() == 0) {
+                    refreshProfilesFromDb()
+                }
+            }
         }
     }
 

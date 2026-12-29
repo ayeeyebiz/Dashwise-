@@ -11,6 +11,8 @@ import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.OfferStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import kotlin.math.abs
 
@@ -24,6 +26,7 @@ class DashWiseRepository(
     private val eventDao = db.lifecycleEventDao()
     private val diagnosticDao = db.diagnosticSessionDao()
     private val observationDao = db.merchantObservationDao()
+    private val profileMutex = Mutex()
 
     companion object {
         val ACTIVE_STATUSES = listOf(
@@ -123,8 +126,17 @@ class DashWiseRepository(
     val allMerchantObservations: Flow<List<MerchantObservationEntity>> = observationDao.observeAllObservations()
 
     suspend fun ensureDefaultProfilesSeeded() {
-        if (profileDao.getAllProfiles().isEmpty()) {
+        profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+        }
+    }
+
+    private suspend fun ensureDefaultProfilesSeededLocked() {
+        val existing = profileDao.getAllProfiles()
+        if (existing.isEmpty()) {
             profileDao.upsertAll(defaultProfiles())
+        } else if (existing.none { it.isSelected }) {
+            profileDao.selectProfileAtomically(existing.first().id)
         }
     }
 
@@ -284,19 +296,52 @@ class DashWiseRepository(
     suspend fun upsertStop(stop: DeliveryStopEntity) = stopDao.upsert(stop)
 
     suspend fun getSelectedProfileOrDefault(): RuleProfileEntity {
-        ensureDefaultProfilesSeeded()
-        return profileDao.getSelectedProfile() ?: defaultProfiles().first()
+        return profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            profileDao.getSelectedProfile()
+                ?: profileDao.getAllProfiles().firstOrNull()
+                ?: defaultProfiles().first()
+        }
+    }
+
+    suspend fun getAllProfilesSnapshot(): List<RuleProfileEntity> {
+        return profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            profileDao.getAllProfiles()
+        }
     }
 
     suspend fun saveProfile(profile: RuleProfileEntity) {
-        profileDao.upsert(profile.copy(updatedAt = System.currentTimeMillis()))
+        profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            val existing = profileDao.getById(profile.id)
+            val authoritativeSelected = existing?.isSelected ?: profile.isSelected
+            profileDao.upsert(
+                profile.copy(
+                    isSelected = authoritativeSelected,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     suspend fun selectProfile(profileId: String) {
-        profileDao.selectProfile(profileId)
+        profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            if (profileDao.getById(profileId) != null) {
+                profileDao.selectProfileAtomically(profileId)
+            }
+        }
     }
 
     suspend fun createProfile(name: String, base: RuleProfileEntity? = null): RuleProfileEntity {
+        return profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            createProfileLocked(name, base)
+        }
+    }
+
+    private suspend fun createProfileLocked(name: String, base: RuleProfileEntity? = null): RuleProfileEntity {
         val now = System.currentTimeMillis()
         val profile = (base ?: defaultProfiles(now).first()).copy(
             id = "profile_${UUID.randomUUID().toString().take(8)}",
@@ -310,20 +355,26 @@ class DashWiseRepository(
     }
 
     suspend fun duplicateProfile(source: RuleProfileEntity): RuleProfileEntity {
-        return createProfile("${source.name} Copy", source)
+        return profileMutex.withLock {
+            ensureDefaultProfilesSeededLocked()
+            createProfileLocked("${source.name} Copy", source)
+        }
     }
 
     suspend fun deleteProfile(profile: RuleProfileEntity): Boolean {
-        val all = profileDao.getAllProfiles()
-        if (all.size <= 1) return false
-        profileDao.delete(profile)
-        if (profile.isSelected) {
-            val replacement = all.firstOrNull { it.id != profile.id }
-            if (replacement != null) {
-                profileDao.selectProfile(replacement.id)
+        return profileMutex.withLock {
+            val all = profileDao.getAllProfiles()
+            if (all.size <= 1) return@withLock false
+            val existing = all.firstOrNull { it.id == profile.id } ?: return@withLock false
+            profileDao.delete(existing)
+            if (existing.isSelected) {
+                val replacement = all.firstOrNull { it.id != existing.id }
+                if (replacement != null) {
+                    profileDao.selectProfileAtomically(replacement.id)
+                }
             }
+            true
         }
-        return true
     }
 
     suspend fun addEarningsAdjustment(adjustment: EarningsAdjustmentEntity) {

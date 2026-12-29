@@ -359,6 +359,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             selectedProfile = selectedProfile,
                             onSelectProfile = viewModel::selectProfile,
                             onSaveProfile = viewModel::saveProfile,
+                            onUpdateSelectedProfile = viewModel::updateSelectedProfile,
                             onRestoreDefaults = viewModel::restoreSmartRulesDefaults,
                             onCreateProfile = viewModel::createNewProfile,
                             onDuplicateProfile = viewModel::duplicateProfile,

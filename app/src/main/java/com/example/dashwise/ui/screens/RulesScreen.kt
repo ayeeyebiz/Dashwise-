@@ -2,6 +2,7 @@ package com.example.dashwise.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,11 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
@@ -40,12 +44,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +76,7 @@ import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
 import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightTextMuted
 import com.example.ui.theme.MidnightTextPrimary
 import com.example.ui.theme.MidnightTextSecondary
 import java.util.Locale
@@ -84,13 +92,18 @@ fun RulesScreen(
     onCreateProfile: (String) -> Unit,
     onDuplicateProfile: (RuleProfileEntity) -> Unit,
     onRenameProfile: (RuleProfileEntity, String) -> Unit,
-    onDeleteProfile: (RuleProfileEntity) -> Unit
+    onDeleteProfile: (RuleProfileEntity) -> Unit,
+    onUpdateSelectedProfile: ((RuleProfileEntity) -> RuleProfileEntity) -> Unit = { transform ->
+        onSaveProfile(transform(selectedProfile))
+    }
 ) {
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Targets & Delivery, 1 = Shopping, 2 = Filters & Weights
     var showCreateDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var profileNameInput by remember { mutableStateOf("") }
+
+    val profileKey = selectedProfile.id
 
     LazyColumn(
         modifier = Modifier
@@ -153,7 +166,7 @@ fun RulesScreen(
             }
 
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 items(profiles, key = { it.id }) { profile ->
@@ -161,18 +174,41 @@ fun RulesScreen(
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelectProfile(profile.id) },
-                        label = { Text(profile.name, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_chip_${profile.id}"),
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Active profile",
+                                    tint = DashGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        label = {
+                            Text(
+                                text = profile.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = DashGreen.copy(alpha = 0.2f),
                             selectedLabelColor = DashGreen,
-                            containerColor = MidnightCard,
-                            labelColor = MidnightTextSecondary
+                            containerColor = MidnightCardElevated,
+                            labelColor = MidnightTextPrimary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = isSelected,
-                            borderColor = MidnightOutline,
-                            selectedBorderColor = DashGreen
+                            borderColor = MidnightTextMuted.copy(alpha = 0.55f),
+                            selectedBorderColor = DashGreen,
+                            borderWidth = 1.dp,
+                            selectedBorderWidth = 1.5.dp
                         )
                     )
                 }
@@ -205,29 +241,48 @@ fun RulesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("AUTOMATION DECISION RULES", style = MaterialTheme.typography.labelMedium, color = DashGreen)
-                        StatusPill(
-                            text = "Review ${selectedProfile.autoDeclineBelowScore}–${(selectedProfile.autoAcceptMinScore - 1).coerceAtLeast(selectedProfile.autoDeclineBelowScore)}",
-                            color = DashYellow
-                        )
+                        val reviewText = if (selectedProfile.autoDeclineBelowScore < selectedProfile.autoAcceptMinScore) {
+                            "Review ${selectedProfile.autoDeclineBelowScore}–${selectedProfile.autoAcceptMinScore - 1}"
+                        } else {
+                            "No Review Band"
+                        }
+                        StatusPill(text = reviewText, color = DashYellow)
                     }
 
                     ToggleRow(
                         title = "Auto Accept (${selectedProfile.name})",
-                        subtitle = "Off by default. Requires Smart Rules pass + score ≥ ${selectedProfile.autoAcceptMinScore}.",
+                        subtitle = if (selectedProfile.autoAcceptEnabled) {
+                            "Active — accepts Smart Rules pass + score ≥ ${selectedProfile.autoAcceptMinScore}."
+                        } else {
+                            "Off — tap to auto-accept Smart Rules pass + score ≥ ${selectedProfile.autoAcceptMinScore}."
+                        },
                         checked = selectedProfile.autoAcceptEnabled,
                         testTag = "switch_profile_auto_accept",
-                        onCheckedChange = { onSaveProfile(selectedProfile.copy(autoAcceptEnabled = it)) }
+                        onCheckedChange = { enabled ->
+                            onUpdateSelectedProfile { it.copy(autoAcceptEnabled = enabled) }
+                        }
                     )
 
                     RuleSlider(
+                        resetKey = profileKey,
                         label = "Auto Accept minimum score",
-                        valueText = "${selectedProfile.autoAcceptMinScore}–100",
                         value = selectedProfile.autoAcceptMinScore.toFloat(),
                         range = 70f..100f,
+                        stepSize = 1f,
+                        showSteppers = true,
                         enabled = true,
-                        onValueChange = {
-                            val next = it.roundToInt().coerceAtLeast(selectedProfile.autoDeclineBelowScore)
-                            onSaveProfile(selectedProfile.copy(autoAcceptMinScore = next))
+                        sliderTestTag = "slider_auto_accept_score",
+                        minusTestTag = "btn_auto_accept_minus",
+                        plusTestTag = "btn_auto_accept_plus",
+                        formatValue = { v -> "${v.roundToInt()}–100" },
+                        onValueCommit = { raw ->
+                            val next = raw.roundToInt().coerceIn(70, 100)
+                            onUpdateSelectedProfile { current ->
+                                current.copy(
+                                    autoAcceptMinScore = next,
+                                    autoDeclineBelowScore = current.autoDeclineBelowScore.coerceAtMost(next)
+                                )
+                            }
                         }
                     )
 
@@ -235,21 +290,38 @@ fun RulesScreen(
 
                     ToggleRow(
                         title = "Auto Decline (${selectedProfile.name})",
-                        subtitle = "Off by default. Declines scores below ${selectedProfile.autoDeclineBelowScore} or hard filter failures (rejection overrides acceptance).",
+                        subtitle = if (selectedProfile.autoDeclineEnabled) {
+                            "Active — declines scores below ${selectedProfile.autoDeclineBelowScore} or hard filter failures."
+                        } else {
+                            "Off — tap to auto-decline scores below ${selectedProfile.autoDeclineBelowScore} or hard filter failures."
+                        },
                         checked = selectedProfile.autoDeclineEnabled,
                         testTag = "switch_profile_auto_decline",
-                        onCheckedChange = { onSaveProfile(selectedProfile.copy(autoDeclineEnabled = it)) }
+                        onCheckedChange = { enabled ->
+                            onUpdateSelectedProfile { it.copy(autoDeclineEnabled = enabled) }
+                        }
                     )
 
                     RuleSlider(
+                        resetKey = profileKey,
                         label = "Auto Decline below score",
-                        valueText = "< ${selectedProfile.autoDeclineBelowScore}",
                         value = selectedProfile.autoDeclineBelowScore.toFloat(),
                         range = 30f..85f,
+                        stepSize = 1f,
+                        showSteppers = true,
                         enabled = true,
-                        onValueChange = {
-                            val next = it.roundToInt().coerceAtMost(selectedProfile.autoAcceptMinScore)
-                            onSaveProfile(selectedProfile.copy(autoDeclineBelowScore = next))
+                        sliderTestTag = "slider_auto_decline_score",
+                        minusTestTag = "btn_auto_decline_minus",
+                        plusTestTag = "btn_auto_decline_plus",
+                        formatValue = { v -> "< ${v.roundToInt()}" },
+                        onValueCommit = { raw ->
+                            val next = raw.roundToInt().coerceIn(30, 85)
+                            onUpdateSelectedProfile { current ->
+                                current.copy(
+                                    autoDeclineBelowScore = next,
+                                    autoAcceptMinScore = current.autoAcceptMinScore.coerceAtLeast(next)
+                                )
+                            }
                         }
                     )
                 }
@@ -295,49 +367,82 @@ fun RulesScreen(
                             Text("PROFITABILITY TARGETS", style = MaterialTheme.typography.labelMedium, color = DashGreen)
 
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Effective gross hourly target",
-                                valueText = String.format(Locale.US, "$%.2f/hr", selectedProfile.deliveryTargetHourly),
                                 value = selectedProfile.deliveryTargetHourly.toFloat(),
                                 range = 12f..50f,
+                                stepSize = 0.5f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(deliveryTargetHourly = (it * 2).roundToInt() / 2.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    String.format(Locale.US, "$%.2f/hr", snapped)
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    onUpdateSelectedProfile { it.copy(deliveryTargetHourly = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Listed mileage target",
-                                valueText = String.format(
-                                    Locale.US,
-                                    "$%.2f/mi  (Eff: $%.2f)",
-                                    selectedProfile.deliveryTargetDollarsPerMile,
-                                    selectedProfile.effectiveMileageTarget
-                                ),
                                 value = selectedProfile.deliveryTargetDollarsPerMile.toFloat(),
                                 range = 1.0f..5.0f,
+                                stepSize = 0.05f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(deliveryTargetDollarsPerMile = (it * 20).roundToInt() / 20.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 20f).roundToInt() / 20.0
+                                    val eff = snapped / (1.0 + selectedProfile.returnTravelAdjustmentPercent.coerceAtLeast(0.0) / 100.0)
+                                    String.format(Locale.US, "$%.2f/mi  (Eff: $%.2f)", snapped, eff)
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 20f).roundToInt() / 20.0
+                                    onUpdateSelectedProfile { it.copy(deliveryTargetDollarsPerMile = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Ideal listed distance",
-                                valueText = String.format(Locale.US, "%.1f mi", selectedProfile.deliveryIdealDistance),
                                 value = selectedProfile.deliveryIdealDistance.toFloat(),
                                 range = 1f..12f,
+                                stepSize = 0.5f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(deliveryIdealDistance = (it * 2).roundToInt() / 2.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    String.format(Locale.US, "%.1f mi", snapped)
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    onUpdateSelectedProfile { it.copy(deliveryIdealDistance = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Fare benchmark",
-                                valueText = String.format(Locale.US, "$%.2f", selectedProfile.fareBenchmark),
                                 value = selectedProfile.fareBenchmark.toFloat(),
                                 range = 3f..15f,
+                                stepSize = 0.25f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(fareBenchmark = (it * 4).roundToInt() / 4.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 4f).roundToInt() / 4.0
+                                    String.format(Locale.US, "$%.2f", snapped)
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 4f).roundToInt() / 4.0
+                                    onUpdateSelectedProfile { it.copy(fareBenchmark = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Minimum passing Smart Rating",
-                                valueText = "${selectedProfile.deliveryMinSmartRating}/100",
                                 value = selectedProfile.deliveryMinSmartRating.toFloat(),
                                 range = 50f..90f,
+                                stepSize = 1f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(deliveryMinSmartRating = it.roundToInt())) }
+                                formatValue = { v -> "${v.roundToInt()}/100" },
+                                onValueCommit = { v ->
+                                    val snapped = v.roundToInt().coerceIn(50, 90)
+                                    onUpdateSelectedProfile { it.copy(deliveryMinSmartRating = snapped) }
+                                }
                             )
                         }
                     }
@@ -349,45 +454,64 @@ fun RulesScreen(
                             Text("RETURN TRAVEL & VEHICLE FUEL", style = MaterialTheme.typography.labelMedium, color = DashCyan)
 
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Estimated return mileage",
-                                valueText = "${selectedProfile.returnTravelAdjustmentPercent.roundToInt()}%",
                                 value = selectedProfile.returnTravelAdjustmentPercent.toFloat(),
                                 range = 0f..100f,
+                                stepSize = 5f,
                                 enabled = true,
-                                onValueChange = {
-                                    onSaveProfile(selectedProfile.copy(returnTravelAdjustmentPercent = (it / 5f).roundToInt() * 5.0))
+                                formatValue = { v -> "${((v / 5f).roundToInt() * 5)}%" },
+                                onValueCommit = { v ->
+                                    val snapped = (v / 5f).roundToInt() * 5.0
+                                    onUpdateSelectedProfile { it.copy(returnTravelAdjustmentPercent = snapped) }
                                 }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Estimated return speed",
-                                valueText = "${selectedProfile.returnTravelSpeedMph.roundToInt()} mph",
                                 value = selectedProfile.returnTravelSpeedMph.toFloat(),
                                 range = 10f..55f,
+                                stepSize = 1f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(returnTravelSpeedMph = it.roundToInt().toDouble())) }
-                            )
-                            RuleSlider(
-                                label = "Vehicle fuel economy",
-                                valueText = String.format(Locale.US, "%.0f MPG", selectedProfile.vehicleMpg),
-                                value = selectedProfile.vehicleMpg.toFloat(),
-                                range = 10f..60f,
-                                enabled = true,
-                                onValueChange = {
-                                    val mpg = it.roundToInt().toDouble()
-                                    val fuelPerMi = selectedProfile.gasPricePerGallon / mpg
-                                    onSaveProfile(selectedProfile.copy(vehicleMpg = mpg, vehicleExpensePerMile = fuelPerMi))
+                                formatValue = { v -> "${v.roundToInt()} mph" },
+                                onValueCommit = { v ->
+                                    val snapped = v.roundToInt().toDouble()
+                                    onUpdateSelectedProfile { it.copy(returnTravelSpeedMph = snapped) }
                                 }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
+                                label = "Vehicle fuel economy",
+                                value = selectedProfile.vehicleMpg.toFloat(),
+                                range = 10f..60f,
+                                stepSize = 1f,
+                                enabled = true,
+                                formatValue = { v -> String.format(Locale.US, "%.0f MPG", v.roundToInt().toDouble()) },
+                                onValueCommit = { v ->
+                                    val mpg = v.roundToInt().toDouble().coerceAtLeast(10.0)
+                                    onUpdateSelectedProfile { current ->
+                                        val fuelPerMi = current.gasPricePerGallon / mpg
+                                        current.copy(vehicleMpg = mpg, vehicleExpensePerMile = fuelPerMi)
+                                    }
+                                }
+                            )
+                            RuleSlider(
+                                resetKey = profileKey,
                                 label = "Gas price (expense reporting only)",
-                                valueText = String.format(Locale.US, "$%.2f/gal", selectedProfile.gasPricePerGallon),
                                 value = selectedProfile.gasPricePerGallon.toFloat(),
                                 range = 1.50f..7.50f,
+                                stepSize = 0.05f,
                                 enabled = true,
-                                onValueChange = {
-                                    val price = (it * 100).roundToInt() / 100.0
-                                    val fuelPerMi = price / selectedProfile.vehicleMpg.coerceAtLeast(1.0)
-                                    onSaveProfile(selectedProfile.copy(gasPricePerGallon = price, vehicleExpensePerMile = fuelPerMi))
+                                formatValue = { v ->
+                                    val price = (v * 100f).roundToInt() / 100.0
+                                    String.format(Locale.US, "$%.2f/gal", price)
+                                },
+                                onValueCommit = { v ->
+                                    val price = (v * 100f).roundToInt() / 100.0
+                                    onUpdateSelectedProfile { current ->
+                                        val fuelPerMi = price / current.vehicleMpg.coerceAtLeast(1.0)
+                                        current.copy(gasPricePerGallon = price, vehicleExpensePerMile = fuelPerMi)
+                                    }
                                 }
                             )
                             Text(
@@ -416,48 +540,78 @@ fun RulesScreen(
                                 subtitle = "Caps max score by unique item count (1–5: 100, 6–10: 95, 11–15: 79, 16–20: 69, 21–25: 59, 26+: 49).",
                                 checked = selectedProfile.quickShoppingProtectionEnabled,
                                 testTag = "switch_quick_shopping_protection",
-                                onCheckedChange = { onSaveProfile(selectedProfile.copy(quickShoppingProtectionEnabled = it)) }
+                                onCheckedChange = { enabled ->
+                                    onUpdateSelectedProfile { it.copy(quickShoppingProtectionEnabled = enabled) }
+                                }
                             )
 
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Time per unique item",
-                                valueText = String.format(Locale.US, "%.1f min", selectedProfile.shoppingMinutesPerUniqueItem),
                                 value = selectedProfile.shoppingMinutesPerUniqueItem.toFloat(),
                                 range = 0.5f..5.0f,
+                                stepSize = 0.5f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(shoppingMinutesPerUniqueItem = (it * 2).roundToInt() / 2.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    String.format(Locale.US, "%.1f min", snapped)
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 2f).roundToInt() / 2.0
+                                    onUpdateSelectedProfile { it.copy(shoppingMinutesPerUniqueItem = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Additional quantity unit time",
-                                valueText = "${(selectedProfile.shoppingMinutesPerAdditionalUnit * 60).roundToInt()} sec",
                                 value = selectedProfile.shoppingMinutesPerAdditionalUnit.toFloat(),
                                 range = 0f..2.0f,
+                                stepSize = 0.25f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(shoppingMinutesPerAdditionalUnit = (it * 4).roundToInt() / 4.0)) }
+                                formatValue = { v ->
+                                    val snapped = (v * 4f).roundToInt() / 4.0
+                                    "${(snapped * 60.0).roundToInt()} sec"
+                                },
+                                onValueCommit = { v ->
+                                    val snapped = (v * 4f).roundToInt() / 4.0
+                                    onUpdateSelectedProfile { it.copy(shoppingMinutesPerAdditionalUnit = snapped) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Checkout allowance",
-                                valueText = "${selectedProfile.shoppingCheckoutMinutes.roundToInt()} min",
                                 value = selectedProfile.shoppingCheckoutMinutes.toFloat(),
                                 range = 0f..15f,
+                                stepSize = 1f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(shoppingCheckoutMinutes = it.roundToInt().toDouble())) }
+                                formatValue = { v -> "${v.roundToInt()} min" },
+                                onValueCommit = { v ->
+                                    onUpdateSelectedProfile { it.copy(shoppingCheckoutMinutes = v.roundToInt().toDouble()) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Max shopping duration (pre-return)",
-                                valueText = "${selectedProfile.shoppingMaxDuration} min",
                                 value = selectedProfile.shoppingMaxDuration.toFloat(),
                                 range = 20f..90f,
+                                stepSize = 5f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(shoppingMaxDuration = (it / 5f).roundToInt() * 5)) }
+                                formatValue = { v -> "${((v / 5f).roundToInt() * 5)} min" },
+                                onValueCommit = { v ->
+                                    onUpdateSelectedProfile { it.copy(shoppingMaxDuration = (v / 5f).roundToInt() * 5) }
+                                }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Heavy-item score penalty",
-                                valueText = "-${selectedProfile.heavyItemPenaltyPoints} pts",
                                 value = selectedProfile.heavyItemPenaltyPoints.toFloat(),
                                 range = 0f..30f,
+                                stepSize = 1f,
                                 enabled = true,
-                                onValueChange = { onSaveProfile(selectedProfile.copy(heavyItemPenaltyPoints = it.roundToInt())) }
+                                formatValue = { v -> "-${v.roundToInt()} pts" },
+                                onValueCommit = { v ->
+                                    onUpdateSelectedProfile { it.copy(heavyItemPenaltyPoints = v.roundToInt()) }
+                                }
                             )
                         }
                     }
@@ -477,40 +631,46 @@ fun RulesScreen(
                             )
 
                             OptionalDecimalFilterField(
+                                resetKey = profileKey,
                                 label = "Minimum payout ($)",
                                 value = selectedProfile.filterMinPayout,
                                 testTag = "filter_min_payout",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMinPayout = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMinPayout = next) } }
                             )
                             OptionalDecimalFilterField(
+                                resetKey = profileKey,
                                 label = "Minimum effective hourly ($/hr)",
                                 value = selectedProfile.filterMinEffectiveHourly,
                                 testTag = "filter_min_hourly",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMinEffectiveHourly = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMinEffectiveHourly = next) } }
                             )
                             OptionalDecimalFilterField(
+                                resetKey = profileKey,
                                 label = "Minimum effective $/mile",
                                 value = selectedProfile.filterMinEffectiveDpm,
                                 testTag = "filter_min_dpm",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMinEffectiveDpm = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMinEffectiveDpm = next) } }
                             )
                             OptionalDecimalFilterField(
+                                resetKey = profileKey,
                                 label = "Maximum listed distance (mi)",
                                 value = selectedProfile.filterMaxListedDistance,
                                 testTag = "filter_max_distance",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMaxListedDistance = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMaxListedDistance = next) } }
                             )
                             OptionalIntFilterField(
+                                resetKey = profileKey,
                                 label = "Maximum listed duration (min)",
                                 value = selectedProfile.filterMaxListedDuration,
                                 testTag = "filter_max_duration",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMaxListedDuration = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMaxListedDuration = next) } }
                             )
                             OptionalIntFilterField(
+                                resetKey = profileKey,
                                 label = "Maximum shopping items",
                                 value = selectedProfile.filterMaxShoppingItems,
                                 testTag = "filter_max_items",
-                                onValueChange = { onSaveProfile(selectedProfile.copy(filterMaxShoppingItems = it)) }
+                                onValueChange = { next -> onUpdateSelectedProfile { it.copy(filterMaxShoppingItems = next) } }
                             )
                         }
                     }
@@ -544,7 +704,9 @@ fun RulesScreen(
                                 },
                                 checked = selectedProfile.customRatingBalanceEnabled,
                                 testTag = "switch_custom_rating_balance",
-                                onCheckedChange = { onSaveProfile(selectedProfile.copy(customRatingBalanceEnabled = it)) }
+                                onCheckedChange = { enabled ->
+                                    onUpdateSelectedProfile { it.copy(customRatingBalanceEnabled = enabled) }
+                                }
                             )
 
                             HorizontalDivider(color = MidnightOutline)
@@ -562,48 +724,62 @@ fun RulesScreen(
                             }
 
                             val updateDeliveryWeight: (Int, Int) -> Unit = { idx, newVal ->
-                                val next = SmartRatingEngine.rebalanceWeights(deliveryWeights, idx, newVal)
-                                onSaveProfile(
-                                    selectedProfile.copy(
+                                onUpdateSelectedProfile { current ->
+                                    val base = listOf(
+                                        current.deliveryWeightHourly,
+                                        current.deliveryWeightMileage,
+                                        current.deliveryWeightPayout,
+                                        current.deliveryWeightFuel
+                                    )
+                                    val next = SmartRatingEngine.rebalanceWeights(base, idx, newVal)
+                                    current.copy(
                                         deliveryWeightHourly = next[0],
                                         deliveryWeightMileage = next[1],
                                         deliveryWeightPayout = next[2],
                                         deliveryWeightFuel = next[3]
                                     )
-                                )
+                                }
                             }
 
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Effective hourly earnings",
-                                valueText = "${deliveryWeights[0]} pts",
                                 value = deliveryWeights[0].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateDeliveryWeight(0, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateDeliveryWeight(0, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Mileage efficiency",
-                                valueText = "${deliveryWeights[1]} pts",
                                 value = deliveryWeights[1].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateDeliveryWeight(1, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateDeliveryWeight(1, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Order payout",
-                                valueText = "${deliveryWeights[2]} pts",
                                 value = deliveryWeights[2].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateDeliveryWeight(2, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateDeliveryWeight(2, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Fuel efficiency",
-                                valueText = "${deliveryWeights[3]} pts",
                                 value = deliveryWeights[3].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateDeliveryWeight(3, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateDeliveryWeight(3, it.roundToInt()) }
                             )
 
                             HorizontalDivider(color = MidnightOutline)
@@ -621,9 +797,17 @@ fun RulesScreen(
                             }
 
                             val updateShoppingWeight: (Int, Int) -> Unit = { idx, newVal ->
-                                val next = SmartRatingEngine.rebalanceWeights(shoppingWeights, idx, newVal)
-                                onSaveProfile(
-                                    selectedProfile.copy(
+                                onUpdateSelectedProfile { current ->
+                                    val base = listOf(
+                                        current.shoppingWeightItems,
+                                        current.shoppingWeightHourly,
+                                        current.shoppingWeightMileage,
+                                        current.shoppingWeightPayout,
+                                        current.shoppingWeightEfficiency,
+                                        current.shoppingWeightFuel
+                                    )
+                                    val next = SmartRatingEngine.rebalanceWeights(base, idx, newVal)
+                                    current.copy(
                                         shoppingWeightItems = next[0],
                                         shoppingWeightHourly = next[1],
                                         shoppingWeightMileage = next[2],
@@ -631,56 +815,68 @@ fun RulesScreen(
                                         shoppingWeightEfficiency = next[4],
                                         shoppingWeightFuel = next[5]
                                     )
-                                )
+                                }
                             }
 
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Unique item count",
-                                valueText = "${shoppingWeights[0]} pts",
                                 value = shoppingWeights[0].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(0, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(0, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Effective hourly earnings",
-                                valueText = "${shoppingWeights[1]} pts",
                                 value = shoppingWeights[1].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(1, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(1, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Mileage efficiency",
-                                valueText = "${shoppingWeights[2]} pts",
                                 value = shoppingWeights[2].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(2, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(2, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Order payout",
-                                valueText = "${shoppingWeights[3]} pts",
                                 value = shoppingWeights[3].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(3, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(3, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Shopping efficiency",
-                                valueText = "${shoppingWeights[4]} pts",
                                 value = shoppingWeights[4].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(4, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(4, it.roundToInt()) }
                             )
                             RuleSlider(
+                                resetKey = profileKey,
                                 label = "Fuel efficiency",
-                                valueText = "${shoppingWeights[5]} pts",
                                 value = shoppingWeights[5].toFloat(),
                                 range = 0f..100f,
+                                stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
-                                onValueChange = { updateShoppingWeight(5, it.roundToInt()) }
+                                formatValue = { v -> "${v.roundToInt()} pts" },
+                                onValueCommit = { updateShoppingWeight(5, it.roundToInt()) }
                             )
                         }
                     }
@@ -783,12 +979,15 @@ fun RulesScreen(
 
 @Composable
 private fun OptionalDecimalFilterField(
+    resetKey: Any,
     label: String,
     value: Double?,
     testTag: String,
     onValueChange: (Double?) -> Unit
 ) {
-    var text by remember(value) { mutableStateOf(value?.let { String.format(Locale.US, "%.2f", it).trimEnd('0').trimEnd('.') } ?: "") }
+    var text by remember(resetKey, value) {
+        mutableStateOf(value?.let { String.format(Locale.US, "%.2f", it).trimEnd('0').trimEnd('.') } ?: "")
+    }
     OutlinedTextField(
         value = text,
         onValueChange = { raw ->
@@ -821,12 +1020,13 @@ private fun OptionalDecimalFilterField(
 
 @Composable
 private fun OptionalIntFilterField(
+    resetKey: Any,
     label: String,
     value: Int?,
     testTag: String,
     onValueChange: (Int?) -> Unit
 ) {
-    var text by remember(value) { mutableStateOf(value?.toString() ?: "") }
+    var text by remember(resetKey, value) { mutableStateOf(value?.toString() ?: "") }
     OutlinedTextField(
         value = text,
         onValueChange = { raw ->
@@ -866,11 +1066,18 @@ private fun ToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onCheckedChange(!checked) }
+                .padding(end = 12.dp, top = 4.dp, bottom = 4.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
         }
@@ -880,7 +1087,11 @@ private fun ToggleRow(
             modifier = Modifier.testTag(testTag),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = MidnightBackground,
-                checkedTrackColor = DashGreen
+                checkedTrackColor = DashGreen,
+                checkedBorderColor = DashGreen,
+                uncheckedThumbColor = MidnightTextPrimary,
+                uncheckedTrackColor = MidnightCardElevated,
+                uncheckedBorderColor = MidnightTextMuted
             )
         )
     }
@@ -913,13 +1124,38 @@ private fun SectionToggleButton(
 
 @Composable
 private fun RuleSlider(
+    resetKey: Any,
     label: String,
-    valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
-    onValueChange: (Float) -> Unit
+    formatValue: (Float) -> String,
+    onValueCommit: (Float) -> Unit,
+    stepSize: Float = 1f,
+    showSteppers: Boolean = false,
+    sliderTestTag: String? = null,
+    minusTestTag: String? = null,
+    plusTestTag: String? = null
 ) {
+    val clampedExternal = value.coerceIn(range.start, range.endInclusive)
+    var isDragging by remember(resetKey) { mutableStateOf(false) }
+    var sliderPosition by remember(resetKey) { mutableFloatStateOf(clampedExternal) }
+    var lastCommitted by remember(resetKey) { mutableFloatStateOf(clampedExternal) }
+
+    LaunchedEffect(clampedExternal, isDragging) {
+        if (!isDragging) {
+            sliderPosition = clampedExternal
+            lastCommitted = clampedExternal
+        }
+    }
+
+    fun snapValue(raw: Float): Float {
+        val clamped = raw.coerceIn(range.start, range.endInclusive)
+        if (stepSize <= 0f) return clamped
+        val steps = ((clamped - range.start) / stepSize).roundToInt()
+        return (range.start + steps * stepSize).coerceIn(range.start, range.endInclusive)
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -929,25 +1165,105 @@ private fun RuleSlider(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) MidnightTextPrimary else MidnightTextSecondary
+                color = if (enabled) MidnightTextPrimary else MidnightTextSecondary,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelMedium,
+                text = formatValue(sliderPosition),
+                style = MaterialTheme.typography.labelLarge,
                 color = if (enabled) DashGreen else MidnightTextSecondary,
                 fontWeight = FontWeight.Bold
             )
         }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = range,
-            enabled = enabled,
-            colors = SliderDefaults.colors(
-                thumbColor = DashGreen,
-                activeTrackColor = DashGreen,
-                inactiveTrackColor = MidnightCardElevated
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showSteppers) {
+                IconButton(
+                    onClick = {
+                        val next = snapValue(sliderPosition - stepSize)
+                        sliderPosition = next
+                        lastCommitted = next
+                        onValueCommit(next)
+                    },
+                    enabled = enabled && sliderPosition > range.start,
+                    modifier = if (minusTestTag != null) Modifier.testTag(minusTestTag) else Modifier
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MidnightCardElevated,
+                        border = BorderStroke(1.dp, MidnightOutline)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = "Decrease $label",
+                            tint = if (enabled && sliderPosition > range.start) MidnightTextPrimary else MidnightTextMuted,
+                            modifier = Modifier.padding(6.dp).size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Slider(
+                value = sliderPosition.coerceIn(range.start, range.endInclusive),
+                onValueChange = { raw ->
+                    isDragging = true
+                    sliderPosition = raw.coerceIn(range.start, range.endInclusive)
+                    val snapped = snapValue(raw)
+                    if (snapped != lastCommitted) {
+                        lastCommitted = snapped
+                        onValueCommit(snapped)
+                    }
+                },
+                onValueChangeFinished = {
+                    val snapped = snapValue(sliderPosition)
+                    sliderPosition = snapped
+                    isDragging = false
+                    if (snapped != lastCommitted) {
+                        lastCommitted = snapped
+                        onValueCommit(snapped)
+                    }
+                },
+                valueRange = range,
+                enabled = enabled,
+                modifier = (if (sliderTestTag != null) Modifier.testTag(sliderTestTag) else Modifier)
+                    .weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = DashGreen,
+                    activeTrackColor = DashGreen,
+                    inactiveTrackColor = MidnightCardElevated,
+                    disabledThumbColor = MidnightTextMuted,
+                    disabledActiveTrackColor = MidnightTextMuted,
+                    disabledInactiveTrackColor = MidnightCardElevated
+                )
             )
-        )
+
+            if (showSteppers) {
+                IconButton(
+                    onClick = {
+                        val next = snapValue(sliderPosition + stepSize)
+                        sliderPosition = next
+                        lastCommitted = next
+                        onValueCommit(next)
+                    },
+                    enabled = enabled && sliderPosition < range.endInclusive,
+                    modifier = if (plusTestTag != null) Modifier.testTag(plusTestTag) else Modifier
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MidnightCardElevated,
+                        border = BorderStroke(1.dp, MidnightOutline)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Increase $label",
+                            tint = if (enabled && sliderPosition < range.endInclusive) MidnightTextPrimary else MidnightTextMuted,
+                            modifier = Modifier.padding(6.dp).size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }

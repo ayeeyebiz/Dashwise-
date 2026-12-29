@@ -34,9 +34,9 @@ private val MidnightColorScheme = darkColorScheme(
     surfaceContainerLow = MidnightSurface,
     surfaceContainer = MidnightCard,
     surfaceContainerHigh = MidnightCardElevated,
-    surfaceContainerHighest = MidnightOutline,
-    outline = MidnightOutline,
-    outlineVariant = MidnightOutlineSubtle
+    surfaceContainerHighest = MidnightCardElevated,
+    outline = MidnightTextMuted,
+    outlineVariant = MidnightOutline
 )
 
 val DashWiseShapes = Shapes(

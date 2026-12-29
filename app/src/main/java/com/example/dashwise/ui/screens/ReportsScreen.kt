@@ -2,6 +2,7 @@ package com.example.dashwise.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -696,11 +698,18 @@ private fun DaiToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(enabled = enabled) { onCheckedChange(!checked) }
+                .padding(end = 10.dp, top = 4.dp, bottom = 4.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = if (enabled) MidnightTextPrimary else MidnightTextSecondary)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
         }
@@ -708,7 +717,14 @@ private fun DaiToggleRow(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = MidnightBackground, checkedTrackColor = DashCyan)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MidnightBackground,
+                checkedTrackColor = DashCyan,
+                checkedBorderColor = DashCyan,
+                uncheckedThumbColor = MidnightTextPrimary,
+                uncheckedTrackColor = MidnightCardElevated,
+                uncheckedBorderColor = MidnightOutline
+            )
         )
     }
 }

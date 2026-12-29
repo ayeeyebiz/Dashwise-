@@ -133,6 +133,18 @@ interface RuleProfileDao {
     @Query("UPDATE rule_profiles SET isSelected = CASE WHEN id = :profileId THEN 1 ELSE 0 END")
     suspend fun selectProfile(profileId: String)
 
+    @Query("UPDATE rule_profiles SET isSelected = 0")
+    suspend fun clearSelectedProfiles()
+
+    @Query("UPDATE rule_profiles SET isSelected = 1 WHERE id = :profileId")
+    suspend fun markProfileSelected(profileId: String)
+
+    @androidx.room.Transaction
+    suspend fun selectProfileAtomically(profileId: String) {
+        clearSelectedProfiles()
+        markProfileSelected(profileId)
+    }
+
     @Delete
     suspend fun delete(profile: RuleProfileEntity)
 }

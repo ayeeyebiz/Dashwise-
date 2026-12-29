@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +52,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,6 +82,7 @@ import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
 import com.example.ui.theme.MidnightOutline
+import com.example.ui.theme.MidnightTextMuted
 import com.example.ui.theme.MidnightTextPrimary
 import com.example.ui.theme.MidnightTextSecondary
 import java.text.SimpleDateFormat
@@ -364,18 +369,37 @@ fun LiveSetupScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(warningSoundsEnabled = v) } }
                     )
                     Column {
+                        var isDraggingVolume by remember { mutableStateOf(false) }
+                        var volumeSlider by remember { mutableFloatStateOf(settings.soundVolume.coerceIn(0f, 1f)) }
+                        LaunchedEffect(settings.soundVolume, isDraggingVolume) {
+                            if (!isDraggingVolume) {
+                                volumeSlider = settings.soundVolume.coerceIn(0f, 1f)
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("Alert sound volume", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
-                            Text("${(settings.soundVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+                            Text("${(volumeSlider * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = DashGreen)
                         }
                         Slider(
-                            value = settings.soundVolume,
-                            onValueChange = { v -> onUpdateSettings { it.copy(soundVolume = v) } },
+                            value = volumeSlider,
+                            onValueChange = { v ->
+                                isDraggingVolume = true
+                                volumeSlider = v.coerceIn(0f, 1f)
+                            },
+                            onValueChangeFinished = {
+                                isDraggingVolume = false
+                                val committed = volumeSlider
+                                onUpdateSettings { it.copy(soundVolume = committed) }
+                            },
                             valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(thumbColor = DashGreen, activeTrackColor = DashGreen)
+                            colors = SliderDefaults.colors(
+                                thumbColor = DashGreen,
+                                activeTrackColor = DashGreen,
+                                inactiveTrackColor = MidnightCardElevated
+                            )
                         )
                     }
                     SetupToggleRow(
@@ -666,18 +690,32 @@ private fun SetupToggleRow(
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onCheckedChange(!checked) }
+                .padding(end = 10.dp, top = 4.dp, bottom = 4.dp)
+        ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = MidnightBackground, checkedTrackColor = DashGreen)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MidnightBackground,
+                checkedTrackColor = DashGreen,
+                checkedBorderColor = DashGreen,
+                uncheckedThumbColor = MidnightTextPrimary,
+                uncheckedTrackColor = MidnightCardElevated,
+                uncheckedBorderColor = MidnightTextMuted
+            )
         )
     }
 }
