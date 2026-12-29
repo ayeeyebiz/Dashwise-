@@ -402,17 +402,28 @@ class LiveAutomationCoordinator(
         }
 
         val now = snapshot.capturedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
-        val activeSession = repository.getActiveDeliverySession()
+        var activeSession = repository.getActiveDeliverySession()
+        if (parsed.isAddOn && activeSession == null) {
+            activeSession = promoteRecentOpenOfferToActiveDelivery(platform, now, maxAgeMs = 60 * 60_000L)
+        }
 
         // Never re-capture the currently active delivery on the same platform as a brand new offer
         if (!parsed.isAddOn &&
             activeSession != null &&
             activeSession.platform == platform &&
             parsed.offeredPayout != null &&
-            kotlin.math.abs(activeSession.offeredPayout - parsed.offeredPayout) <= 0.01
+            kotlin.math.abs(activeSession.offeredPayout - parsed.offeredPayout) <= 0.01 &&
+            (parsed.merchantName == "Unknown Merchant" ||
+                activeSession.merchantName.contains(parsed.merchantName, ignoreCase = true) ||
+                parsed.merchantName.contains(activeSession.merchantName, ignoreCase = true))
         ) {
             return
         }
+
+        val isAddOnContext = activeSession != null &&
+            activeSession.platform == platform &&
+            (parsed.isAddOn || currentSettings.addOnRecognition)
+        val effectiveIsAddOn = isAddOnContext || parsed.isAddOn
 
         // Fast-path: identical offer already displayed in overlay with up-to-date economics & item count
         val currentOverlay = _liveOverlay.value
@@ -437,14 +448,14 @@ class LiveAutomationCoordinator(
             offeredPayout = parsed.offeredPayout,
             listedMileage = parsed.listedMileage,
             dropoffCount = parsed.dropoffCount,
-            isAddOn = parsed.isAddOn,
+            isAddOn = effectiveIsAddOn,
             windowMs = dedupWindowMs,
             now = now
         ) ?: currentOverlay?.offer?.takeIf { open ->
             val bothHaveMiles = open.listedMileage > 0.0 && parsed.listedMileage != null && parsed.listedMileage > 0.0
             val milesCompatible = !bothHaveMiles || kotlin.math.abs(open.listedMileage - parsed.listedMileage!!) <= 0.15
             open.platform == platform &&
-                open.isAddOn == parsed.isAddOn &&
+                open.isAddOn == effectiveIsAddOn &&
                 (now - open.createdAt) <= 30_000L &&
                 milesCompatible &&
                 open.status in setOf(OfferStatus.OFFER_RECEIVED, OfferStatus.OFFER_VERIFIED, OfferStatus.NEEDS_REVIEW) &&
@@ -461,7 +472,6 @@ class LiveAutomationCoordinator(
         val (daiDelta, _) = daiEngine.computeAdaptiveDurationDeltaMinutes(parsed.merchantLocationId, observations, now)
         val canApplyDai = currentSettings.daiAdaptiveRatingEnabled &&
             observations.size >= AdaptiveIntelligenceEngine.MIN_TOTAL_OBSERVATIONS_FOR_ADAPTIVE_MODE
-        val isAddOnContext = parsed.isAddOn && activeSession != null && currentSettings.addOnRecognition
 
         if (existingDup != null) {
             val improvedMerchant = existingDup.merchantName == "Unknown Merchant" && parsed.merchantName != "Unknown Merchant"
@@ -552,6 +562,28 @@ class LiveAutomationCoordinator(
                         activeAutomationJob?.isActive != true &&
                         (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
                             ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE)
+                    val upgradedSummary = if (isAddOnContext && activeSession != null) {
+                        val addOnEval = addonManager.evaluateIncrementalAddOn(
+                            activeParent = activeSession,
+                            parsedAddOn = parsed.copy(
+                                offeredPayout = upgradedPayout,
+                                listedMileage = upgradedMiles,
+                                dropoffCount = upgradedDropoffs
+                            ),
+                            profile = profile,
+                            applyAdaptiveDelta = canApplyDai,
+                            daiDeltaMinutes = daiDelta
+                        )
+                        String.format(
+                            Locale.US,
+                            "Combined: $%.2f • %.1f mi • %d stops",
+                            addOnEval.projectedCombinedPayout,
+                            addOnEval.projectedCombinedMileage,
+                            addOnEval.projectedCombinedDropoffs
+                        )
+                    } else {
+                        null
+                    }
                     val refreshedOverlay = LiveOfferOverlayState(
                         offer = upgradedOffer,
                         parsed = parsed,
@@ -561,7 +593,7 @@ class LiveAutomationCoordinator(
                         holdReason = null,
                         isPendingAutomation = shouldRunAuto,
                         pendingAction = ruleEval.recommendedAction,
-                        projectedCombinedSummary = null
+                        projectedCombinedSummary = upgradedSummary
                     )
                     _liveOverlay.value = refreshedOverlay
                     floatingOverlay.showOrUpdate(
@@ -946,15 +978,22 @@ class LiveAutomationCoordinator(
         verifiedAt: Long?
     ) {
         val now = verifiedAt ?: System.currentTimeMillis()
+        val currentSettings = settingsStore.settingsFlow.first()
         val activeSession = repository.getActiveDeliverySession()
         val profile = repository.getSelectedProfileOrDefault()
 
-        if (overlay.offer.isAddOn && activeSession != null && activeSession.id != overlay.offer.id) {
-            val existingStops = repository.getStopsForSession(activeSession.id)
+        val shouldMergeIntoActiveStack = activeSession != null &&
+            activeSession.id != overlay.offer.id &&
+            activeSession.platform == overlay.offer.platform &&
+            (overlay.offer.isAddOn || currentSettings.addOnRecognition)
+
+        if (shouldMergeIntoActiveStack) {
+            val existingStops = repository.getStopsForSession(activeSession!!.id)
             val result = addonManager.acceptAddOn(
                 activeParent = activeSession,
                 existingStops = existingStops,
                 addOnOffer = overlay.offer.copy(
+                    isAddOn = true,
                     decisionRequestedAt = decisionRequestedAt,
                     nativeTapDispatchedAt = tapAt,
                     outcomeVerifiedAt = now
@@ -964,14 +1003,15 @@ class LiveAutomationCoordinator(
             )
             repository.updateOffer(result.updatedParentSession)
             repository.updateOffer(result.linkedAddOnRecord)
-            repository.upsertStops(result.newChildStops)
+            repository.upsertStops(result.allStops)
             repository.recordLifecycleEvent(
                 activeSession.id,
                 activeSession.anonymousOrderId,
                 "ADDON_LINKED",
-                "Live add-on linked (+$${"%.2f".format(overlay.offer.offeredPayout)})",
+                "Merged ${overlay.offer.merchantName} (+$${String.format(Locale.US, "%.2f", overlay.offer.offeredPayout)}) into ${result.allStops.size}x stack",
                 now
             )
+            _statusEvent.value = "Added ${overlay.offer.merchantName} to current stack (${result.allStops.size} stops)"
         } else {
             val accepted = overlay.offer.copy(
                 status = OfferStatus.ACCEPTED,
@@ -1077,14 +1117,21 @@ class LiveAutomationCoordinator(
             lower.contains("drop-off instructions") ||
             lower.contains("complete delivery steps") ||
             lower.contains("leave at door") ||
-            lower.contains("hand it to me")
+            lower.contains("hand it to me") ||
+            lower.contains("jump to this task") ||
+            lower.contains("current task")
 
         if (active == null && isActiveDeliveryScreen) {
             active = promoteRecentOpenOfferToActiveDelivery(adapter.platform, now)
+        } else if (active != null && isActiveDeliveryScreen) {
+            active = mergePendingAcceptedAddOnIfObserved(active, lower, now)
         }
         val activeSession = active ?: return
 
-        val sig = "${activeSession.id}|${lower.take(120).hashCode()}"
+        val nextIncompleteStopIdx = repository.getStopsForSession(activeSession.id)
+            .firstOrNull { !it.status.isTerminal() }
+            ?.stopIndex ?: 0
+        val sig = "${activeSession.id}|stop$nextIncompleteStopIdx|${lower.take(120).hashCode()}"
         if (sig == lastLifecycleSignature) return
 
         // 1. Arrived at merchant -> start waiting stopwatch
@@ -1113,6 +1160,9 @@ class LiveAutomationCoordinator(
         val earningsMatch = FINAL_EARNINGS_REGEX.find(snapshot.screenText)
         val hasCompletionEvidence = earningsMatch != null ||
             lower.contains("delivery complete") ||
+            lower.contains("dropoff complete") ||
+            lower.contains("drop-off complete") ||
+            lower.contains("completed delivery") ||
             lower.contains("order completed") ||
             lower.contains("order delivered") ||
             lower.contains("marked as delivered") ||
@@ -1129,16 +1179,91 @@ class LiveAutomationCoordinator(
         }
     }
 
-    private suspend fun promoteRecentOpenOfferToActiveDelivery(
-        platform: DeliveryPlatform,
+    /**
+     * Detects when the driver accepted an add-on directly inside DoorDash / Uber Driver
+     * (without tapping DashWise's overlay) and merges it into the active delivery card as a stack.
+     */
+    private suspend fun mergePendingAcceptedAddOnIfObserved(
+        active: OfferEntity,
+        lowerScreenText: String,
         now: Long
-    ): OfferEntity? {
+    ): OfferEntity {
+        val currentSettings = settingsStore.settingsFlow.first()
         val candidate = repository.getAllOffersSnapshot().firstOrNull { offer ->
-            offer.platform == platform &&
+            offer.id != active.id &&
+                offer.platform == active.platform &&
+                offer.parentSessionId == null &&
                 offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED) &&
                 offer.offeredPayout > 0.0 &&
-                (now - offer.createdAt) <= 2 * 3_600_000L
-        } ?: return null
+                (offer.isAddOn || currentSettings.addOnRecognition) &&
+                (now - offer.createdAt) in 0L..(10 * 60_000L)
+        } ?: return active
+
+        val merchantLower = candidate.merchantName.lowercase(Locale.US)
+        val merchantMentionedOnScreen = candidate.merchantName != "Unknown Merchant" &&
+            merchantLower.length >= 3 &&
+            !active.merchantName.contains(candidate.merchantName, ignoreCase = true) &&
+            lowerScreenText.contains(merchantLower)
+
+        val multiTaskUiVisible = lowerScreenText.contains("jump to this task") ||
+            lowerScreenText.contains("current task") ||
+            lowerScreenText.contains("2 tasks") ||
+            lowerScreenText.contains("3 tasks") ||
+            lowerScreenText.contains("2 orders") ||
+            lowerScreenText.contains("3 orders") ||
+            lowerScreenText.contains("2 deliveries") ||
+            lowerScreenText.contains("3 deliveries") ||
+            lowerScreenText.contains("next stop") ||
+            lowerScreenText.contains("switch task")
+
+        val sameStoreSecondPickup = candidate.merchantName.equals(active.merchantName, ignoreCase = true) &&
+            active.pickedUpAt != null &&
+            now > candidate.createdAt &&
+            (lowerScreenText.contains("waiting for order") ||
+                lowerScreenText.contains("confirm pickup") ||
+                lowerScreenText.contains("pick up order") ||
+                lowerScreenText.contains("arrived at store"))
+
+        if (!merchantMentionedOnScreen && !multiTaskUiVisible && !sameStoreSecondPickup) {
+            return active
+        }
+
+        val profile = repository.getSelectedProfileOrDefault()
+        val existingStops = repository.getStopsForSession(active.id)
+        val result = addonManager.acceptAddOn(
+            activeParent = active,
+            existingStops = existingStops,
+            addOnOffer = candidate.copy(isAddOn = true),
+            profile = profile,
+            now = now
+        )
+        repository.updateOffer(result.updatedParentSession)
+        repository.updateOffer(result.linkedAddOnRecord)
+        repository.upsertStops(result.allStops)
+        repository.recordLifecycleEvent(
+            active.id,
+            active.anonymousOrderId,
+            "ADDON_LINKED",
+            "Merged directly accepted add-on ${candidate.merchantName} (+$${String.format(Locale.US, "%.2f", candidate.offeredPayout)}) into ${result.allStops.size}x stack",
+            now
+        )
+        _statusEvent.value = "Added ${candidate.merchantName} to current stack (${result.allStops.size} stops)"
+        return result.updatedParentSession
+    }
+
+    private suspend fun promoteRecentOpenOfferToActiveDelivery(
+        platform: DeliveryPlatform,
+        now: Long,
+        maxAgeMs: Long = 2 * 3_600_000L
+    ): OfferEntity? {
+        val openOffers = repository.getAllOffersSnapshot().filter { offer ->
+            offer.platform == platform &&
+                offer.parentSessionId == null &&
+                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED) &&
+                offer.offeredPayout > 0.0 &&
+                (now - offer.createdAt) <= maxAgeMs
+        }
+        val candidate = openOffers.firstOrNull { !it.isAddOn } ?: openOffers.firstOrNull() ?: return null
 
         val promoted = candidate.copy(
             status = OfferStatus.ACCEPTED,

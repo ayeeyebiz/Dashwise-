@@ -296,6 +296,9 @@ class DashWiseViewModel(
     fun observeStopsForSession(sessionId: String): Flow<List<DeliveryStopEntity>> =
         repository.observeStopsForSession(sessionId)
 
+    fun observeLinkedAddOns(parentId: String): Flow<List<OfferEntity>> =
+        repository.observeLinkedAddOns(parentId)
+
     fun ingestOfferFromBitmap(
         bitmap: Bitmap,
         platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH
@@ -396,7 +399,9 @@ class DashWiseViewModel(
         val canApplyDai = currentSettings.daiAdaptiveRatingEnabled &&
             observations.size >= com.example.dashwise.intelligence.AdaptiveIntelligenceEngine.MIN_TOTAL_OBSERVATIONS_FOR_ADAPTIVE_MODE
 
-        val isAddOnContext = parsed.isAddOn && activeSession != null && currentSettings.addOnRecognition
+        val isAddOnContext = activeSession != null &&
+            activeSession.platform == platformHint &&
+            (parsed.isAddOn || currentSettings.addOnRecognition)
         var projectedCombinedSummary: String? = null
 
         val rating = if (parsed.isEconomicsValid) {
@@ -450,7 +455,8 @@ class DashWiseViewModel(
             parsed = parsed,
             rating = rating,
             profile = profile,
-            effectiveMode = currentSettings.effectiveAutomationMode
+            effectiveMode = currentSettings.effectiveAutomationMode,
+            isReliablyLinkedAddOn = isAddOnContext
         )
 
         val commitStart = System.currentTimeMillis()
@@ -600,15 +606,22 @@ class DashWiseViewModel(
         verifiedAt: Long?
     ) {
         val now = verifiedAt ?: System.currentTimeMillis()
+        val currentSettings = settingsStore.settingsFlow.first()
         val activeSession = repository.getActiveDeliverySession()
         val profile = repository.getSelectedProfileOrDefault()
 
-        if (overlay.offer.isAddOn && activeSession != null && activeSession.id != overlay.offer.id) {
-            val existingStops = repository.getStopsForSession(activeSession.id)
+        val shouldMergeIntoActiveStack = activeSession != null &&
+            activeSession.id != overlay.offer.id &&
+            activeSession.platform == overlay.offer.platform &&
+            (overlay.offer.isAddOn || currentSettings.addOnRecognition)
+
+        if (shouldMergeIntoActiveStack) {
+            val existingStops = repository.getStopsForSession(activeSession!!.id)
             val result = addonManager.acceptAddOn(
                 activeParent = activeSession,
                 existingStops = existingStops,
                 addOnOffer = overlay.offer.copy(
+                    isAddOn = true,
                     decisionRequestedAt = decisionRequestedAt,
                     nativeTapDispatchedAt = tapAt,
                     outcomeVerifiedAt = now
@@ -618,15 +631,15 @@ class DashWiseViewModel(
             )
             repository.updateOffer(result.updatedParentSession)
             repository.updateOffer(result.linkedAddOnRecord)
-            repository.upsertStops(result.newChildStops)
+            repository.upsertStops(result.allStops)
             repository.recordLifecycleEvent(
                 activeSession.id,
                 activeSession.anonymousOrderId,
                 "ADDON_LINKED",
-                "Linked ${overlay.offer.merchantName} (+$${"%.2f".format(overlay.offer.offeredPayout)})",
+                "Merged ${overlay.offer.merchantName} (+$${"%.2f".format(overlay.offer.offeredPayout)}) into ${result.allStops.size}x stack",
                 now
             )
-            _statusBannerMessage.value = "Add-on linked to active delivery session"
+            _statusBannerMessage.value = "Added ${overlay.offer.merchantName} to active stack (${result.allStops.size} stops)"
         } else {
             val acceptedOffer = overlay.offer.copy(
                 status = OfferStatus.ACCEPTED,
@@ -760,6 +773,18 @@ class DashWiseViewModel(
     ) {
         viewModelScope.launch {
             val existing = repository.getOfferById(offerId) ?: return@launch
+            val stops = repository.getStopsForSession(offerId)
+            val remainingStops = stops.count { !it.status.isTerminal() }
+            if (newStatus.isCompletedOrReconciled() && stops.size > 1 && remainingStops > 0) {
+                val updatedFieldsOnly = existing.copy(
+                    verifiedFinalPayout = verifiedFinalPayout,
+                    actualMileage = correctedMileage,
+                    notes = notes.trim()
+                )
+                repository.updateOffer(updatedFieldsOnly)
+                _statusBannerMessage.value = "Deliver or cancel each stop individually ($remainingStops remaining) to complete this stacked order"
+                return@launch
+            }
             val updated = existing.copy(
                 status = newStatus,
                 verifiedFinalPayout = verifiedFinalPayout,
@@ -785,15 +810,48 @@ class DashWiseViewModel(
         viewModelScope.launch {
             val parent = repository.getOfferById(offerId) ?: return@launch
             val stops = repository.getStopsForSession(offerId)
-            val updatedStops = stops.map { if (it.id == stopId) it.copy(status = newStatus, completedAt = if (newStatus == StopStatus.DELIVERED) System.currentTimeMillis() else it.completedAt) else it }
-            repository.upsertStops(updatedStops)
-            val progress = stackedManager.computeProgress(updatedStops)
-            if (progress.parentShouldComplete && !parent.status.isCompletedOrReconciled()) {
-                repository.updateOffer(parent.copy(status = OfferStatus.COMPLETED, completedAt = System.currentTimeMillis()))
-            } else if (progress.parentShouldCancel) {
-                repository.updateOffer(parent.copy(status = OfferStatus.CANCELED))
+            val now = System.currentTimeMillis()
+            val update = when (newStatus) {
+                StopStatus.DELIVERED -> {
+                    val target = stops.firstOrNull { it.id == stopId } ?: return@launch
+                    val evidence = CompletionEvidence(
+                        kind = CompletionEvidenceKind.EARNINGS_RECEIPT_CONFIRMED,
+                        corroboratedByPlatformCompletion = true,
+                        identityOrEligibilityChecked = true,
+                        pinVerifiedByPlatform = true,
+                        signatureSubmittedByPlatform = true,
+                        evidenceKey = "manual_${stopId}_$now",
+                        observedAt = now
+                    )
+                    stackedManager.markStopDelivered(parent, stops, target.id, evidence)
+                }
+                StopStatus.CANCELED -> stackedManager.markStopCanceled(parent, stops, stopId, now)
+                else -> {
+                    val updatedStops = stops.map { if (it.id == stopId) it.copy(status = newStatus) else it }
+                    val progress = stackedManager.computeProgress(updatedStops)
+                    repository.upsertStops(updatedStops)
+                    repository.recordLifecycleEvent(offerId, parent.anonymousOrderId, "STOP_RESOLVED", "Stop set to ${newStatus.label}")
+                    _statusBannerMessage.value = "Updated stop (${progress.progressText})"
+                    return@launch
+                }
             }
-            repository.recordLifecycleEvent(offerId, parent.anonymousOrderId, "STOP_RESOLVED", "Stop set to ${newStatus.label}")
+            repository.upsertStops(update.updatedStops)
+            repository.updateOffer(update.updatedParent)
+            repository.recordLifecycleEvent(offerId, parent.anonymousOrderId, update.eventType, update.details, now)
+            if (update.progress.parentShouldComplete && !parent.status.isCompletedOrReconciled()) {
+                if (parent.isStacked || update.updatedStops.size > 1) {
+                    performanceMonitor.increment(DiagnosticCounter.STACKED_COMPLETION_SUCCESS)
+                } else {
+                    performanceMonitor.increment(DiagnosticCounter.SINGLE_COMPLETION_SUCCESS)
+                }
+                val currentSettings = settingsStore.settingsFlow.first()
+                if (currentSettings.daiObservationEnabled) {
+                    daiEngine.buildObservationFromCompletedOffer(update.updatedParent)?.let { obs ->
+                        repository.recordMerchantObservation(obs)
+                    }
+                }
+            }
+            _statusBannerMessage.value = update.details
         }
     }
 

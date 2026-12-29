@@ -24,7 +24,8 @@ data class AddOnEvaluation(
 data class AddOnAcceptResult(
     val updatedParentSession: OfferEntity,
     val linkedAddOnRecord: OfferEntity,
-    val newChildStops: List<DeliveryStopEntity>
+    val newChildStops: List<DeliveryStopEntity>,
+    val allStops: List<DeliveryStopEntity> = newChildStops
 )
 
 /**
@@ -113,12 +114,24 @@ class AddonOrderManager(
         profile: RuleProfileEntity?,
         now: Long = System.currentTimeMillis()
     ): AddOnAcceptResult {
+        val baseStops = if (existingStops.isEmpty()) {
+            stackedManager.createInitialStopsForSession(
+                parent = activeParent,
+                stopMerchants = listOf(activeParent.merchantName),
+                customerLabels = (1..activeParent.dropoffCount.coerceAtLeast(1)).map { "Customer $it" },
+                isMixedShoppingAndRestaurant = activeParent.isMixedStack
+            )
+        } else {
+            existingStops
+        }
+
         val isSameStore = activeParent.merchantName.equals(addOnOffer.merchantName, ignoreCase = true)
         val combinedPayout = activeParent.offeredPayout + addOnOffer.offeredPayout
         val combinedMileage = activeParent.listedMileage + addOnOffer.listedMileage
         val combinedMinutes = activeParent.estimatedMinutes + addOnOffer.estimatedMinutes
         val combinedPickups = if (isSameStore) activeParent.pickupCount else activeParent.pickupCount + addOnOffer.pickupCount
-        val combinedDropoffs = activeParent.dropoffCount + addOnOffer.dropoffCount
+        val addOnDropoffs = addOnOffer.dropoffCount.coerceAtLeast(1)
+        val combinedDropoffs = maxOf(activeParent.dropoffCount, baseStops.size) + addOnDropoffs
         val combinedShoppingItems = activeParent.shoppingItemCount + addOnOffer.shoppingItemCount
         val combinedShoppingUnits = activeParent.shoppingUnitCount + addOnOffer.shoppingUnitCount
         val isMixed = activeParent.isMixedStack || (activeParent.isShopping != addOnOffer.isShopping)
@@ -171,16 +184,25 @@ class AddonOrderManager(
             outcomeVerifiedAt = now
         )
 
-        val newStops = stackedManager.appendStopsForAddOn(
+        val rawNewStops = stackedManager.appendStopsForAddOn(
             parentId = activeParent.id,
-            existingStops = existingStops,
+            existingStops = baseStops,
             addOnOffer = linkedAddOn
         )
+        val allBaseTerminal = baseStops.all { it.status.isTerminal() }
+        val newStops = if (allBaseTerminal && rawNewStops.isNotEmpty()) {
+            rawNewStops.mapIndexed { idx, stop ->
+                if (idx == 0) stop.copy(status = com.example.dashwise.model.StopStatus.IN_PROGRESS) else stop
+            }
+        } else {
+            rawNewStops
+        }
 
         return AddOnAcceptResult(
             updatedParentSession = updatedParent,
             linkedAddOnRecord = linkedAddOn,
-            newChildStops = newStops
+            newChildStops = newStops,
+            allStops = baseStops + newStops
         )
     }
 

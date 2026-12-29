@@ -452,6 +452,8 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                 .collectAsStateWithLifecycle(initialValue = emptyList())
             val events by viewModel.observeEventsForOffer(inspectedOffer.id)
                 .collectAsStateWithLifecycle(initialValue = emptyList())
+            val linkedAddOns by viewModel.observeLinkedAddOns(inspectedOffer.id)
+                .collectAsStateWithLifecycle(initialValue = emptyList())
             val detailBreakdown = remember(inspectedOffer, selectedProfile) {
                 viewModel.evaluateOfferBreakdown(inspectedOffer, selectedProfile)
             }
@@ -459,6 +461,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                 offer = inspectedOffer,
                 stops = stops,
                 events = events,
+                linkedAddOns = linkedAddOns,
                 breakdown = detailBreakdown,
                 onDismiss = { inspectedOfferId = null },
                 onSaveChanges = { status, finalPay, miles, notes ->

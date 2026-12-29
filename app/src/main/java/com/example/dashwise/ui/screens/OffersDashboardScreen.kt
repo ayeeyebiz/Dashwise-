@@ -624,6 +624,14 @@ private fun ActiveDeliveryCard(
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(color = MidnightOutline)
                 Spacer(modifier = Modifier.height(10.dp))
+                if (totalStops > 1) {
+                    Text(
+                        text = "Deliver each order individually to complete stack ($deliveredCount/$totalStops)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MidnightTextSecondary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
                 stops.forEach { stop ->
                     val stopColor = when (stop.status) {
                         StopStatus.DELIVERED -> DashGreen
@@ -632,6 +640,7 @@ private fun ActiveDeliveryCard(
                         StopStatus.NEEDS_REVIEW -> DashOrange
                         StopStatus.PENDING -> MidnightTextSecondary
                     }
+                    val isAddOnStop = stop.sourceOfferId != null && stop.sourceOfferId != session.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -639,13 +648,22 @@ private fun ActiveDeliveryCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${stop.customerLabel} • ${stop.merchantName}",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MidnightTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${stop.customerLabel} • ${stop.merchantName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MidnightTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isAddOnStop) {
+                                    StatusPill(text = "ADD-ON", color = DashCyan)
+                                }
+                            }
                             Text(
                                 text = "${stop.workflowType.label} • ${stop.status.label}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -740,7 +758,14 @@ private fun LatestOfferLargeCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "${offer.platform.displayName} • ${if (offer.isShopping) "Shopping" else "Delivery"}",
+                            text = buildString {
+                                append(offer.platform.displayName)
+                                append(" • ")
+                                append(if (offer.isShopping) "Shopping" else "Delivery")
+                                if (offer.isStacked) {
+                                    append(" • ${offer.dropoffCount.coerceAtLeast(2)}x Stack")
+                                }
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MidnightTextSecondary
                         )

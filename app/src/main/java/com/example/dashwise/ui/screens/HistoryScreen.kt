@@ -70,6 +70,7 @@ import com.example.dashwise.ui.components.MidnightCard
 import com.example.dashwise.ui.components.OfferProfitabilityBreakdownSection
 import com.example.dashwise.ui.components.SmartRatingBadge
 import com.example.dashwise.ui.components.StatusPill
+import com.example.ui.theme.DashCyan
 import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
@@ -323,6 +324,7 @@ fun OfferDetailDialog(
     offer: OfferEntity,
     stops: List<DeliveryStopEntity>,
     events: List<LifecycleEventEntity>,
+    linkedAddOns: List<OfferEntity> = emptyList(),
     breakdown: SmartRatingResult? = null,
     onDismiss: () -> Unit,
     onSaveChanges: (OfferStatus, Double?, Double?, String) -> Unit,
@@ -528,18 +530,80 @@ fun OfferDetailDialog(
                     Text("Erase This Order", color = DashRed, fontWeight = FontWeight.SemiBold)
                 }
 
-                // Individual Delivery Stops Resolution
-                if (stops.isNotEmpty()) {
+                // Merged Add-Ons Summary (audit trail inside combined stacked order card)
+                if (linkedAddOns.isNotEmpty()) {
                     HorizontalDivider(color = MidnightOutline)
-                    Text("DELIVERY STOPS (${stops.size})", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
-                    stops.forEach { stop ->
+                    Text(
+                        text = "MERGED ADD-ONS (${linkedAddOns.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DashCyan
+                    )
+                    linkedAddOns.forEach { addOn ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("${stop.customerLabel} • ${stop.merchantName}", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
+                                Text(
+                                    text = addOn.merchantName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MidnightTextPrimary
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "+$%.2f • +%.1f mi • +%dm",
+                                        addOn.offeredPayout,
+                                        addOn.listedMileage,
+                                        addOn.estimatedMinutes
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MidnightTextSecondary
+                                )
+                            }
+                            StatusPill(text = "MERGED", color = DashCyan)
+                        }
+                    }
+                }
+
+                // Individual Delivery Stops Resolution
+                if (stops.isNotEmpty()) {
+                    HorizontalDivider(color = MidnightOutline)
+                    val deliveredStops = stops.count { it.status == StopStatus.DELIVERED }
+                    Text(
+                        text = "DELIVERY STOPS ($deliveredStops/${stops.size} DELIVERED)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MidnightTextSecondary
+                    )
+                    if (stops.size > 1) {
+                        Text(
+                            text = "Each order must be delivered or canceled individually to complete this stack.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MidnightTextSecondary
+                        )
+                    }
+                    stops.forEach { stop ->
+                        val isAddOnStop = stop.sourceOfferId != null && stop.sourceOfferId != offer.id
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${stop.customerLabel} • ${stop.merchantName}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MidnightTextPrimary
+                                    )
+                                    if (isAddOnStop) {
+                                        StatusPill(text = "ADD-ON", color = DashCyan)
+                                    }
+                                }
                                 Text(stop.status.label, style = MaterialTheme.typography.labelSmall, color = MidnightTextSecondary)
                             }
                             if (!stop.status.isTerminal()) {

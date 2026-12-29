@@ -2201,4 +2201,276 @@ class DashWiseRegressionTest {
         assertEquals(1, parsedC.dropoffCount)
         assertFalse(parsedC.isShopping)
     }
+
+    // 46. Accepted add-on merges into the current active order card (never shown as a separate card),
+    // creates a combined stacked order with 2 individual stops, and requires delivering BOTH stops individually
+    @Test
+    fun test46_acceptedAddOnMergesIntoCurrentOrderCardAsStackAndRequiresIndividualStopCompletion() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(
+                cancellationIntervalMs = 0L,
+                declineVerificationIntervalMs = 10L,
+                transitionPollIntervalMs = 10L
+            ),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Primary DoorDash offer arrives and is accepted
+        val originalSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Decline
+                $12.35
+                Guaranteed (incl. tips)
+                Chipotle
+                5.7 mi total • 22 mins
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true),
+                CapturedControlNode("dd_accept", "Accept", true, true)
+            ),
+            capturedAt = now
+        )
+        coordinator.processLiveScreenSnapshot(originalSnap)
+        val firstOverlay = coordinator.liveOverlay.value
+        assertNotNull(firstOverlay)
+        coordinator.dispatchManualOverlayAction(firstOverlay!!, accept = true)
+
+        val acceptDeadline = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < acceptDeadline && repository.getActiveDeliverySession() == null) {
+            Thread.sleep(25L)
+        }
+        val activeOriginal = repository.getActiveDeliverySession()
+        assertNotNull(activeOriginal)
+        assertEquals("Chipotle", activeOriginal!!.merchantName)
+        assertEquals(1, repository.getStopsForSession(activeOriginal.id).size)
+
+        // 2. Add-on offer arrives while Chipotle delivery is active and is accepted
+        val addOnSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Add to your route
+                Decline
+                +$5.70
+                +2.2 mi • +6 mins
+                Taco Bell
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true),
+                CapturedControlNode("dd_accept", "Accept", true, true)
+            ),
+            capturedAt = now + 30_000L
+        )
+        coordinator.processLiveScreenSnapshot(addOnSnap)
+        val addOnOverlay = coordinator.liveOverlay.value
+        assertNotNull(addOnOverlay)
+        assertNotNull("Add-on overlay should preview combined stack totals", addOnOverlay!!.projectedCombinedSummary)
+        coordinator.dispatchManualOverlayAction(addOnOverlay, accept = true)
+
+        val mergeDeadline = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < mergeDeadline &&
+            repository.getStopsForSession(activeOriginal.id).size < 2
+        ) {
+            Thread.sleep(25L)
+        }
+
+        // 3. Verify ONLY ONE visible order card exists (add-on merged into current order card, NOT separate)
+        val visibleCards = repository.visibleHistoryOffers.first()
+        assertEquals("Accepted add-on must NOT appear as a separate card in Offers/History", 1, visibleCards.size)
+        val stackedCard = visibleCards.first()
+        assertEquals(activeOriginal.id, stackedCard.id)
+        assertTrue("Merged card must become a stacked order", stackedCard.isStacked)
+        assertEquals("Chipotle + Taco Bell", stackedCard.merchantName)
+        assertEquals(18.05, stackedCard.offeredPayout, 0.01)
+        assertEquals(7.9, stackedCard.listedMileage, 0.01)
+        assertEquals(2, stackedCard.dropoffCount)
+
+        // Linked add-on is still retained in DB for audit details without double-counting
+        val linkedAddOns = repository.getLinkedAddOns(activeOriginal.id)
+        assertEquals(1, linkedAddOns.size)
+        assertEquals("Taco Bell", linkedAddOns.first().merchantName)
+
+        // 4. Verify 2 individual stops exist and MUST be delivered individually
+        val stopsAfterMerge = repository.getStopsForSession(activeOriginal.id)
+        assertEquals(2, stopsAfterMerge.size)
+        assertEquals("Chipotle", stopsAfterMerge[0].merchantName)
+        assertEquals("Taco Bell", stopsAfterMerge[1].merchantName)
+
+        // Deliver Stop 1 (Chipotle) -> stack must stay ACTIVE at 1/2
+        val step1 = stackedManager.markStopDelivered(
+            parent = stackedCard,
+            stops = stopsAfterMerge,
+            stopId = stopsAfterMerge[0].id,
+            evidence = CompletionEvidence(
+                kind = CompletionEvidenceKind.DROPOFF_PHOTO_CORROBORATED,
+                corroboratedByPlatformCompletion = true,
+                evidenceKey = "ev_stop1_merge"
+            )
+        )
+        repository.upsertStops(step1.updatedStops)
+        repository.updateOffer(step1.updatedParent)
+        assertEquals("1/2 completed", step1.progress.progressText)
+        assertFalse("Delivering Stop 1 alone must NOT complete the stacked order", step1.updatedParent.status.isCompletedOrReconciled())
+        assertEquals(StopStatus.IN_PROGRESS, step1.updatedStops[1].status)
+
+        // Deliver Stop 2 (Taco Bell) -> now stack completes at 2/2
+        val step2 = stackedManager.markStopDelivered(
+            parent = step1.updatedParent,
+            stops = step1.updatedStops,
+            stopId = step1.updatedStops[1].id,
+            evidence = CompletionEvidence(
+                kind = CompletionEvidenceKind.HANDOFF_CONFIRMED,
+                corroboratedByPlatformCompletion = true,
+                evidenceKey = "ev_stop2_merge"
+            )
+        )
+        repository.upsertStops(step2.updatedStops)
+        repository.updateOffer(step2.updatedParent)
+        assertEquals("2/2 completed", step2.progress.progressText)
+        assertEquals(OfferStatus.COMPLETED, step2.updatedParent.status)
+
+        // Earnings report must count combined $18.05 ONCE (no double-counting linked add-on)
+        val report = earningsEngine.calculateReport(
+            allOffers = repository.getAllOffersSnapshot(),
+            allAdjustments = emptyList(),
+            startMillis = now - 60_000L,
+            endMillis = System.currentTimeMillis() + 60_000L
+        )
+        assertEquals(18.05, report.grossEarnings, 0.01)
+    }
+
+    // 47. Add-on accepted directly inside DoorDash (manual tap) merges into active order card as a stack
+    // and live stop completion requires delivering Stop 1 AND Stop 2 individually
+    @Test
+    fun test47_directDoorDashAddOnAcceptanceMergesIntoStackAndCompletesPerStop() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Primary offer captured, then driver taps Accept directly in DoorDash -> arrives at store
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Decline\n$10.00\nGuaranteed (incl. tips)\nPanera Bread\n3.5 mi total • 16 mins\nAccept",
+                controls = listOf(
+                    CapturedControlNode("dd_decline", "Decline", true, true),
+                    CapturedControlNode("dd_accept", "Accept", true, true)
+                ),
+                capturedAt = now
+            )
+        )
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Arrived at store\nPanera Bread\nWaiting for order",
+                capturedAt = now + 5_000L
+            )
+        )
+        val activeParent = repository.getActiveDeliverySession()
+        assertNotNull(activeParent)
+        assertEquals("Panera Bread", activeParent!!.merchantName)
+
+        // 2. Add-on offer arrives on DoorDash; driver taps Accept directly inside DoorDash (no overlay tap)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Add to your route\nDecline\n+$6.25\n+1.8 mi • +7 mins\nStarbucks\nAccept",
+                controls = listOf(
+                    CapturedControlNode("dd_decline", "Decline", true, true),
+                    CapturedControlNode("dd_accept", "Accept", true, true)
+                ),
+                capturedAt = now + 20_000L
+            )
+        )
+
+        // 3. DoorDash immediately shows the active delivery task screen referencing Starbucks
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Current task\nPick up order\nStarbucks\nJump to this task",
+                capturedAt = now + 25_000L
+            )
+        )
+
+        val visibleAfterMerge = repository.visibleHistoryOffers.first()
+        assertEquals("Directly accepted add-on must merge into the existing order card", 1, visibleAfterMerge.size)
+        val mergedStack = visibleAfterMerge.first()
+        assertEquals(activeParent.id, mergedStack.id)
+        assertTrue(mergedStack.isStacked)
+        assertEquals("Panera Bread + Starbucks", mergedStack.merchantName)
+        assertEquals(16.25, mergedStack.offeredPayout, 0.01)
+        assertEquals(5.3, mergedStack.listedMileage, 0.01)
+        assertEquals(2, repository.getStopsForSession(mergedStack.id).size)
+
+        // 4. Driver completes Stop 1 -> live "Delivery complete" screen must only complete Stop 1 (1/2)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Deliver to Customer 1\nLeave at door",
+                capturedAt = now + 40_000L
+            )
+        )
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Delivery complete\nHead to next stop",
+                capturedAt = now + 60_000L
+            )
+        )
+        val afterStop1 = repository.getOfferById(mergedStack.id)!!
+        val stopsAfterStop1 = repository.getStopsForSession(mergedStack.id)
+        assertFalse("Stack must remain active after delivering only 1 of 2 stops", afterStop1.status.isCompletedOrReconciled())
+        assertEquals(StopStatus.DELIVERED, stopsAfterStop1[0].status)
+        assertEquals(StopStatus.IN_PROGRESS, stopsAfterStop1[1].status)
+
+        // 5. Driver completes Stop 2 -> identical "Delivery complete" screen must NOT be suppressed and must complete Stop 2 (2/2)!
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Delivery complete\nHead to next stop",
+                capturedAt = now + 120_000L
+            )
+        )
+        val afterStop2 = repository.getOfferById(mergedStack.id)!!
+        val stopsAfterStop2 = repository.getStopsForSession(mergedStack.id)
+        assertEquals(OfferStatus.COMPLETED, afterStop2.status)
+        assertTrue(stopsAfterStop2.all { it.status == StopStatus.DELIVERED })
+    }
 }

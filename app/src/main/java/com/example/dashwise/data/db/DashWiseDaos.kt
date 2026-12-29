@@ -15,7 +15,7 @@ interface OfferDao {
     @Query("SELECT * FROM offers ORDER BY createdAt DESC")
     fun observeAllOffers(): Flow<List<OfferEntity>>
 
-    @Query("SELECT * FROM offers WHERE isHistoryCleared = 0 ORDER BY createdAt DESC")
+    @Query("SELECT * FROM offers WHERE isHistoryCleared = 0 AND parentSessionId IS NULL ORDER BY createdAt DESC")
     fun observeVisibleHistoryOffers(): Flow<List<OfferEntity>>
 
     @Query("SELECT * FROM offers WHERE id = :id LIMIT 1")
