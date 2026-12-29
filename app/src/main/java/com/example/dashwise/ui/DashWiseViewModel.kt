@@ -178,7 +178,10 @@ class DashWiseViewModel(
             startMillis = start,
             endMillis = end,
             vehicleExpensePerMile = profile.vehicleExpensePerMile,
-            includeSimulated = false
+            includeSimulated = false,
+            gasPricePerGallon = profile.gasPricePerGallon,
+            vehicleMpg = profile.vehicleMpg,
+            returnTravelPercent = profile.returnTravelAdjustmentPercent
         )
     }.stateIn(
         viewModelScope,
@@ -204,7 +207,10 @@ class DashWiseViewModel(
             startMillis = start,
             endMillis = end,
             vehicleExpensePerMile = profile.vehicleExpensePerMile,
-            includeSimulated = false
+            includeSimulated = false,
+            gasPricePerGallon = profile.gasPricePerGallon,
+            vehicleMpg = profile.vehicleMpg,
+            returnTravelPercent = profile.returnTravelAdjustmentPercent
         )
     }.stateIn(
         viewModelScope,
@@ -393,6 +399,8 @@ class DashWiseViewModel(
                         shoppingItemCount = parsed.shoppingItemCount,
                         shoppingUnitCount = parsed.shoppingUnitCount,
                         isAddOn = parsed.isAddOn,
+                        isHeavyItem = parsed.isHeavyItem,
+                        platformDurationIncludesShopping = parsed.hasExplicitDuration,
                         daiAdjustedMinutesDelta = daiDelta
                     ),
                     profile = profile,
@@ -402,19 +410,15 @@ class DashWiseViewModel(
         } else {
             SmartRatingResult(
                 score = 0,
-                category = RatingCategory.VERY_POOR,
+                category = RatingCategory.REJECT,
                 dollarsPerMile = 0.0,
                 estimatedHourly = 0.0,
                 effectiveMileage = parsed.listedMileage ?: 0.0,
                 effectiveMinutes = parsed.estimatedMinutes.toDouble(),
                 estimatedExpense = 0.0,
                 estimatedProfit = 0.0,
-                hourlySubScore = 0,
-                dollarsPerMileSubScore = 0,
-                distanceSubScore = 0,
-                payoutSubScore = 0,
-                complexitySubScore = 0,
-                appliedDaiDeltaMinutes = 0.0
+                isRatingWithheld = true,
+                withheldReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: "Offer economics unverified"
             )
         }
 
@@ -426,6 +430,7 @@ class DashWiseViewModel(
         )
 
         val commitStart = System.currentTimeMillis()
+        val isReadyForAction = parsed.isEconomicsValid && !rating.isRatingWithheld
         val offerEntity = OfferEntity(
             id = offerId,
             anonymousOrderId = anonId,
@@ -450,17 +455,18 @@ class DashWiseViewModel(
             estimatedHourly = rating.estimatedHourly,
             estimatedExpense = rating.estimatedExpense,
             estimatedProfit = rating.estimatedProfit,
-            status = if (parsed.isEconomicsValid) OfferStatus.OFFER_VERIFIED else OfferStatus.NEEDS_REVIEW,
+            status = if (isReadyForAction) OfferStatus.OFFER_VERIFIED else OfferStatus.NEEDS_REVIEW,
             workflowType = parsed.workflowType,
             requirementsCsv = parsed.requirements.joinToString(",") { it.name },
             potentialAdditionalTip = parsed.potentialAdditionalTip,
+            isHeavyItem = parsed.isHeavyItem,
             isSimulated = false,
             createdAt = now
         )
         repository.upsertOffer(offerEntity)
         repository.recordLifecycleEvent(offerId, anonId, "NEW", "Offer captured (${parsed.platform.displayName})", now)
 
-        if (parsed.isEconomicsValid) {
+        if (isReadyForAction) {
             performanceMonitor.increment(DiagnosticCounter.RECOGNIZED_OFFER)
             if (isAddOnContext) {
                 performanceMonitor.increment(DiagnosticCounter.ADDON_CAPTURE_SUCCESS)
@@ -471,13 +477,13 @@ class DashWiseViewModel(
             repository.recordLifecycleEvent(offerId, anonId, "VERIFICATION_HOLD", ruleEval.reasons.joinToString("; "), now + 1)
         }
 
-        val holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason
+        val holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: rating.withheldReason
         val overlayState = LiveOfferOverlayState(
             offer = offerEntity,
             parsed = parsed,
             rating = rating,
             ruleEvaluation = ruleEval,
-            isCheckingHold = !parsed.isEconomicsValid,
+            isCheckingHold = !isReadyForAction,
             holdReason = holdReason,
             isPendingAutomation = false,
             pendingAction = ruleEval.recommendedAction,
@@ -488,8 +494,36 @@ class DashWiseViewModel(
         repository.recordLifecycleEvent(offerId, anonId, "OVERLAY", "Overlay displayed", now + 2)
         performanceMonitor.recordLatency(LatencyStage.COMMIT, (System.currentTimeMillis() - commitStart).coerceAtLeast(1L))
 
-        if (parsed.isEconomicsValid) {
+        if (isReadyForAction) {
             soundManager.playForOffer(parsed.fingerprint, rating.score, currentSettings)
+        }
+    }
+
+    /** Re-evaluates any stored offer deterministically against the active profile for the expandable math breakdown (Step 21). */
+    fun evaluateOfferBreakdown(offer: OfferEntity, profile: RuleProfileEntity): SmartRatingResult {
+        return ratingEngine.evaluate(
+            input = SmartRatingInput(
+                offeredPayout = offer.effectivePayout,
+                listedMileage = offer.effectiveMileage,
+                estimatedMinutes = offer.actualMinutes ?: offer.estimatedMinutes,
+                pickupCount = offer.pickupCount,
+                dropoffCount = offer.dropoffCount,
+                isShopping = offer.isShopping,
+                shoppingItemCount = offer.shoppingItemCount,
+                shoppingUnitCount = offer.shoppingUnitCount,
+                isAddOn = offer.isAddOn,
+                isHeavyItem = offer.isHeavyItem,
+                platformDurationIncludesShopping = true
+            ),
+            profile = profile
+        )
+    }
+
+    fun restoreSmartRulesDefaults(profile: RuleProfileEntity) {
+        viewModelScope.launch {
+            val restored = DashWiseRepository.factoryDefaultsFor(profile)
+            repository.saveProfile(restored)
+            _statusBannerMessage.value = "Restored Smart Rules factory defaults for '${profile.name}'"
         }
     }
 

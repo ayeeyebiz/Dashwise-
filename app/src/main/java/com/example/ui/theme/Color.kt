@@ -29,23 +29,23 @@ val DashCyanContainer = Color(0xFF102836)
 
 fun ratingColor(score: Int): Color = when {
     score >= 80 -> DashGreen
-    score >= 65 -> DashYellow
-    score >= 50 -> DashOrange
+    score >= 70 -> DashYellow
+    score >= 40 -> DashOrange
     else -> DashRed
 }
 
 fun ratingContainerColor(score: Int): Color = when {
     score >= 80 -> DashGreenContainer
-    score >= 65 -> DashYellowContainer
-    score >= 50 -> DashOrangeContainer
+    score >= 70 -> DashYellowContainer
+    score >= 40 -> DashOrangeContainer
     else -> DashRedContainer
 }
 
 fun ratingCategoryColor(category: RatingCategory): Color = when (category) {
     RatingCategory.EXCELLENT, RatingCategory.VERY_GOOD -> DashGreen
-    RatingCategory.GOOD, RatingCategory.AVERAGE -> DashYellow
-    RatingCategory.POOR -> DashOrange
-    RatingCategory.VERY_POOR -> DashRed
+    RatingCategory.GOOD -> DashYellow
+    RatingCategory.MARGINAL, RatingCategory.POOR -> DashOrange
+    RatingCategory.REJECT -> DashRed
 }
 
 fun offerStatusColor(status: OfferStatus): Color = when {

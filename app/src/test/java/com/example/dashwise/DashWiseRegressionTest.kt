@@ -1007,20 +1007,22 @@ class DashWiseRegressionTest {
             SmartRatingInput(
                 offeredPayout = 12.00,
                 listedMileage = 2.5,
-                estimatedMinutes = 20,
+                estimatedMinutes = 12,
                 isShopping = true,
                 shoppingItemCount = 3,
-                shoppingUnitCount = 4
+                shoppingUnitCount = 4,
+                platformDurationIncludesShopping = false
             )
         )
         val heavyShop = ratingEngine.evaluate(
             SmartRatingInput(
                 offeredPayout = 12.00,
                 listedMileage = 2.5,
-                estimatedMinutes = 20,
+                estimatedMinutes = 12,
                 isShopping = true,
                 shoppingItemCount = 32,
-                shoppingUnitCount = 45
+                shoppingUnitCount = 45,
+                platformDurationIncludesShopping = false
             )
         )
         assertTrue(
@@ -1028,7 +1030,7 @@ class DashWiseRegressionTest {
             heavyShop.score <= lightShop.score - 15
         )
         assertTrue(
-            "Heavy shopping order effective minutes (${heavyShop.effectiveMinutes}) should exceed 20m floor",
+            "Heavy shopping order effective minutes (${heavyShop.effectiveMinutes}) should exceed 35m when driving-only time is supplemented with shopping labor",
             heavyShop.effectiveMinutes > 35.0
         )
     }

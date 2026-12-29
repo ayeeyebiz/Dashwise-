@@ -120,11 +120,12 @@ class FloatingOfferOverlayManager(private val context: Context) {
         onDismiss: () -> Unit
     ): View {
         val offer = state.offer
+        val isHold = state.isCheckingHold || state.rating.isRatingWithheld
         val accentInt = when {
-            state.isCheckingHold -> Color.parseColor("#FACC15")
+            isHold -> Color.parseColor("#FACC15")
             state.rating.score >= 80 -> Color.parseColor("#34D399")
-            state.rating.score >= 65 -> Color.parseColor("#FACC15")
-            state.rating.score >= 50 -> Color.parseColor("#FB923C")
+            state.rating.score >= 70 -> Color.parseColor("#FACC15")
+            state.rating.score >= 40 -> Color.parseColor("#FB923C")
             else -> Color.parseColor("#F87171")
         }
 
@@ -144,7 +145,7 @@ class FloatingOfferOverlayManager(private val context: Context) {
             elevation = dp(10).toFloat()
         }
 
-        // Row 1: Platform tag + Close button
+        // Row 1: Platform tag + Decision recommendation + Close button
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -154,8 +155,9 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 append(offer.platform.displayName.uppercase(Locale.US))
                 if (offer.isAddOn) append(" • ADD-ON")
                 else if (offer.isStacked && offer.dropoffCount > 1) append(" • ${offer.dropoffCount}x STACK")
-                if (offer.isShopping && offer.shoppingItemCount > 0) append(" • SHOP (${offer.shoppingItemCount} items)")
+                if (offer.isShopping && offer.shoppingItemCount > 0) append(" • ${offer.shoppingItemCount} ITEMS")
                 else if (offer.isShopping) append(" • SHOP")
+                append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
             }
             setTextColor(accentInt)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -222,14 +224,14 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 setStroke(dp(1), accentInt)
             }
             addView(TextView(context).apply {
-                text = state.rating.score.toString()
+                text = if (state.rating.isRatingWithheld) "--" else state.rating.score.toString()
                 setTextColor(accentInt)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             })
             addView(TextView(context).apply {
-                text = state.rating.category.label.uppercase(Locale.US)
+                text = if (state.rating.isRatingWithheld) "WITHHELD" else state.rating.category.label.uppercase(Locale.US)
                 setTextColor(Color.parseColor("#A1A6B0"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 gravity = Gravity.CENTER
@@ -240,20 +242,29 @@ class FloatingOfferOverlayManager(private val context: Context) {
         mainRow.addView(scoreBadge)
         card.addView(mainRow)
 
-        // Row 3: Financial metrics strip
+        // Row 3: Financial metrics strip (effective $/mi, effective $/hr, listed distance & time)
         val metricsRow = TextView(context).apply {
-            text = String.format(
-                Locale.US,
-                "$%.2f/mi  •  $%.0f/hr  •  %.1f mi  •  %dm  •  %d stop%s",
-                state.rating.dollarsPerMile,
-                state.rating.estimatedHourly,
-                offer.listedMileage,
-                offer.estimatedMinutes,
-                offer.dropoffCount,
-                if (offer.dropoffCount > 1) "s" else ""
-            )
+            text = if (state.rating.isRatingWithheld) {
+                String.format(
+                    Locale.US,
+                    "%.1f mi  •  %dm  •  %s",
+                    offer.listedMileage,
+                    offer.estimatedMinutes,
+                    state.rating.withheldReason ?: "Verification needed"
+                )
+            } else {
+                String.format(
+                    Locale.US,
+                    "$%.2f/eff mi  •  $%.0f/hr ($%.0f net)  •  %.1f mi  •  %dm",
+                    state.rating.dollarsPerMile,
+                    state.rating.estimatedHourly,
+                    state.rating.effectiveHourlyAfterFuel,
+                    offer.listedMileage,
+                    offer.estimatedMinutes
+                )
+            }
             setTextColor(Color.parseColor("#F4F5F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#232836"))
@@ -262,9 +273,9 @@ class FloatingOfferOverlayManager(private val context: Context) {
         }
         card.addView(metricsRow)
 
-        if (state.isCheckingHold && state.holdReason != null) {
+        if (isHold && (state.holdReason != null || state.rating.withheldReason != null)) {
             card.addView(TextView(context).apply {
-                text = "Read-only verification hold: ${state.holdReason}"
+                text = "Hold: ${state.holdReason ?: state.rating.withheldReason}"
                 setTextColor(Color.parseColor("#FACC15"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setPadding(0, dp(8), 0, 0)

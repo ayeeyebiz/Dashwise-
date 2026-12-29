@@ -31,7 +31,9 @@ data class ParsedOffer(
     val payoutHoldReason: String?,
     val mileageHoldReason: String?,
     val missingFields: List<String>,
-    val fingerprint: String
+    val fingerprint: String,
+    val isHeavyItem: Boolean = false,
+    val hasExplicitDuration: Boolean = true
 ) {
     val isEconomicsValid: Boolean
         get() = offeredPayout != null &&
@@ -244,6 +246,19 @@ class OfferParser {
         if (lower.contains("catering")) {
             requirements.add(OrderRequirement.CATERING_BAG)
         }
+        val isHeavyItem = lower.contains("heavy item") ||
+            lower.contains("heavy pay") ||
+            lower.contains("heavy order") ||
+            lower.contains("bulky") ||
+            lower.contains("case of water") ||
+            lower.contains("cases of water") ||
+            lower.contains("kitty litter") ||
+            lower.contains("cat litter") ||
+            lower.contains("40 lb") ||
+            lower.contains("50 lb")
+        if (isHeavyItem) {
+            requirements.add(OrderRequirement.HEAVY_ITEM)
+        }
 
         val workflowType = when {
             OrderRequirement.PIN_REQUIRED in requirements -> DeliveryWorkflowType.PIN_DELIVERY
@@ -302,7 +317,9 @@ class OfferParser {
             payoutHoldReason = payoutExtraction.holdReason,
             mileageHoldReason = mileageExtraction.holdReason,
             missingFields = missingFields,
-            fingerprint = fingerprint
+            fingerprint = fingerprint,
+            isHeavyItem = isHeavyItem,
+            hasExplicitDuration = extractedMinutes != null && extractedMinutes in 2..240
         )
     }
 

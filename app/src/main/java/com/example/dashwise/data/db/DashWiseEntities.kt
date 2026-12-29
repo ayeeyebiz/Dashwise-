@@ -51,6 +51,7 @@ data class OfferEntity(
     val workflowType: DeliveryWorkflowType = DeliveryWorkflowType.STANDARD,
     val requirementsCsv: String = "",
     val potentialAdditionalTip: Boolean = false,
+    val isHeavyItem: Boolean = false,
     val isSimulated: Boolean = false,
     val isHistoryCleared: Boolean = false,
     val notes: String = "",
@@ -98,32 +99,70 @@ data class RuleProfileEntity(
     val useCustomRules: Boolean = false,
     val autoAcceptEnabled: Boolean = false,
     val autoDeclineEnabled: Boolean = false,
-    // Delivery rules
-    val deliveryMinPayout: Double = 6.50,
+    // Smart Rating Engine factory defaults (Step 1)
+    val deliveryMinPayout: Double = 7.00,
     val deliveryTargetDollarsPerMile: Double = 2.00,
-    val deliveryTargetHourly: Double = 25.00,
+    val deliveryTargetHourly: Double = 20.00,
     val deliveryIdealDistance: Double = 5.0,
-    val deliveryMaxDistance: Double = 12.0,
+    val deliveryMaxDistance: Double = 15.0,
     val deliveryIdealDuration: Int = 20,
-    val deliveryMaxDuration: Int = 45,
+    val deliveryMaxDuration: Int = 60,
     val deliveryMaxPickups: Int = 2,
     val deliveryMaxDropoffs: Int = 2,
     val deliveryMinSmartRating: Int = 70,
     val vehicleExpensePerMile: Double = 0.35,
-    val returnTravelAdjustmentPercent: Double = 0.0,
-    // Shopping rules
-    val shoppingMinPayout: Double = 10.00,
-    val shoppingTargetHourly: Double = 28.00,
-    val shoppingTargetDollarsPerMile: Double = 2.25,
-    val shoppingIdealMileage: Double = 4.0,
-    val shoppingMaxMileage: Double = 10.0,
-    val shoppingIdealItemCount: Int = 10,
+    val returnTravelAdjustmentPercent: Double = 70.0,
+    val returnTravelSpeedMph: Double = 25.0,
+    val vehicleMpg: Double = 22.0,
+    val gasPricePerGallon: Double = 3.41,
+    val fareBenchmark: Double = 7.00,
+    val autoAcceptMinScore: Int = 80,
+    val autoDeclineBelowScore: Int = 70,
+    // Shopping model & protections (Steps 1, 7, 8, 9)
+    val shoppingMinPayout: Double = 7.00,
+    val shoppingTargetHourly: Double = 20.00,
+    val shoppingTargetDollarsPerMile: Double = 2.00,
+    val shoppingIdealMileage: Double = 5.0,
+    val shoppingMaxMileage: Double = 15.0,
+    val shoppingIdealItemCount: Int = 5,
     val shoppingMaxItemCount: Int = 30,
-    val shoppingMaxUnitCount: Int = 45,
-    val shoppingMaxDuration: Int = 55,
+    val shoppingMaxUnitCount: Int = 50,
+    val shoppingMaxDuration: Int = 45,
+    val shoppingMinutesPerUniqueItem: Double = 2.0,
+    val shoppingMinutesPerAdditionalUnit: Double = 0.5,
+    val shoppingCheckoutMinutes: Double = 5.0,
+    val quickShoppingProtectionEnabled: Boolean = true,
+    val heavyItemPenaltyPoints: Int = 10,
+    // Custom rating balance (Step 19 — disabled by default, weights always sum to 100)
+    val customRatingBalanceEnabled: Boolean = false,
+    val deliveryWeightHourly: Int = 35,
+    val deliveryWeightMileage: Int = 40,
+    val deliveryWeightPayout: Int = 20,
+    val deliveryWeightFuel: Int = 5,
+    val shoppingWeightItems: Int = 35,
+    val shoppingWeightHourly: Int = 25,
+    val shoppingWeightMileage: Int = 20,
+    val shoppingWeightPayout: Int = 10,
+    val shoppingWeightEfficiency: Int = 5,
+    val shoppingWeightFuel: Int = 5,
+    // Optional custom filters (Step 16 — null/blank = disabled)
+    val filterMinPayout: Double? = null,
+    val filterMinEffectiveHourly: Double? = null,
+    val filterMinEffectiveDpm: Double? = null,
+    val filterMaxListedDistance: Double? = null,
+    val filterMaxListedDuration: Int? = null,
+    val filterMaxShoppingItems: Int? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
-)
+) {
+    /** Effective mileage target automatically adjusts when return % changes (Step 2). */
+    val effectiveMileageTarget: Double
+        get() = deliveryTargetDollarsPerMile / (1.0 + returnTravelAdjustmentPercent.coerceAtLeast(0.0) / 100.0)
+
+    /** Effective fuel cost per mile derived from gas price and vehicle MPG (Step 3). */
+    val fuelCostPerMile: Double
+        get() = gasPricePerGallon.coerceAtLeast(0.0) / vehicleMpg.coerceAtLeast(1.0)
+}
 
 @Entity(
     tableName = "earnings_adjustments",

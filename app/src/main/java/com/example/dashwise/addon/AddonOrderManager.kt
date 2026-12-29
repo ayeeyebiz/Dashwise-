@@ -14,8 +14,10 @@ import java.util.Locale
 data class AddOnEvaluation(
     val isSameStore: Boolean,
     val incrementalRating: SmartRatingResult,
+    val combinedRating: SmartRatingResult,
     val projectedCombinedPayout: Double,
     val projectedCombinedMileage: Double,
+    val projectedCombinedMinutes: Int,
     val projectedCombinedDropoffs: Int
 )
 
@@ -26,11 +28,10 @@ data class AddOnAcceptResult(
 )
 
 /**
- * Handles incremental add-on offers while a delivery session is active:
- * - Evaluates add-on using incremental payout, mileage, duration, and workload.
- * - Preserves BOTH original session and add-on as distinct records.
- * - Links accepted add-ons to the active parent session without double-counting payout/mileage.
- * - Supports same-store, different-store, multiple add-ons, shopping add-ons, and add-ons to stacks.
+ * Handles incremental add-on offers while a delivery session is active (Step 18):
+ * - Stores incremental values separately and evaluates incremental add-on (no standalone payout ceiling).
+ * - Recalculates combined route profitability applying return mileage allowance ONCE to the combined route.
+ * - Preserves BOTH original session and add-on as distinct records without double-counting payout/mileage.
  */
 class AddonOrderManager(
     private val ratingEngine: SmartRatingEngine = SmartRatingEngine(),
@@ -58,18 +59,50 @@ class AddonOrderManager(
                 shoppingItemCount = parsedAddOn.shoppingItemCount,
                 shoppingUnitCount = parsedAddOn.shoppingUnitCount,
                 isAddOn = true,
+                isHeavyItem = parsedAddOn.isHeavyItem,
+                platformDurationIncludesShopping = parsedAddOn.hasExplicitDuration,
                 daiAdjustedMinutesDelta = daiDeltaMinutes
             ),
             profile = profile,
             applyAdaptiveDelta = applyAdaptiveDelta
         )
 
+        val combinedPayout = activeParent.offeredPayout + addOnPay
+        val combinedMiles = activeParent.listedMileage + addOnMiles
+        val combinedMinutes = activeParent.estimatedMinutes + parsedAddOn.estimatedMinutes
+        val combinedDropoffs = activeParent.dropoffCount + parsedAddOn.dropoffCount
+        val combinedPickups = if (isSameStore) activeParent.pickupCount else activeParent.pickupCount + parsedAddOn.pickupCount
+        val combinedShopping = activeParent.isShopping || parsedAddOn.isShopping
+        val combinedItems = activeParent.shoppingItemCount + parsedAddOn.shoppingItemCount
+        val combinedUnits = activeParent.shoppingUnitCount + parsedAddOn.shoppingUnitCount
+
+        // Apply return mileage allowance ONCE to the combined route (Step 18)
+        val combinedRating = ratingEngine.evaluate(
+            input = SmartRatingInput(
+                offeredPayout = combinedPayout,
+                listedMileage = combinedMiles,
+                estimatedMinutes = combinedMinutes,
+                pickupCount = combinedPickups,
+                dropoffCount = combinedDropoffs,
+                isShopping = combinedShopping,
+                shoppingItemCount = combinedItems,
+                shoppingUnitCount = combinedUnits,
+                isAddOn = false,
+                isHeavyItem = activeParent.isHeavyItem || parsedAddOn.isHeavyItem,
+                platformDurationIncludesShopping = true
+            ),
+            profile = profile,
+            applyAdaptiveDelta = false
+        )
+
         return AddOnEvaluation(
             isSameStore = isSameStore,
             incrementalRating = incrementalRating,
-            projectedCombinedPayout = activeParent.offeredPayout + addOnPay,
-            projectedCombinedMileage = activeParent.listedMileage + addOnMiles,
-            projectedCombinedDropoffs = activeParent.dropoffCount + parsedAddOn.dropoffCount
+            combinedRating = combinedRating,
+            projectedCombinedPayout = combinedPayout,
+            projectedCombinedMileage = combinedMiles,
+            projectedCombinedMinutes = combinedMinutes,
+            projectedCombinedDropoffs = combinedDropoffs
         )
     }
 

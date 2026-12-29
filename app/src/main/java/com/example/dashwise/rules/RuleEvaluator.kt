@@ -4,157 +4,194 @@ import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.model.AutomationDecisionAction
 import com.example.dashwise.model.AutomationMode
 import com.example.dashwise.parser.ParsedOffer
+import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.rating.SmartRatingResult
+import java.util.Locale
 
 data class RuleEvaluationResult(
     val passedHardLimits: Boolean,
     val passedAcceptRules: Boolean,
     val triggeredDeclineRule: Boolean,
     val recommendedAction: AutomationDecisionAction,
+    val decisionLabel: String,
     val reasons: List<String>
 )
 
 /**
- * Evaluates parsed offers and Smart Rating scores against a RuleProfile.
- * - When profile.useCustomRules == false, restores default intelligent engine thresholds.
- * - Hard limits can NEVER be overridden by Adaptive Intelligence.
+ * Evaluates parsed offers and Smart Rating scores against a RuleProfile (Steps 13, 15, 16, 18).
+ *
+ * Core safety invariants:
+ * - Unverified, ambiguous, or withheld offers ALWAYS block automated actions.
+ * - Default thresholds: 80–100 eligible for Auto Accept, 70–79 Manual Review, 0–69 eligible for Auto Decline.
+ * - Auto Accept requires passing Smart Rules AND all configured acceptance filters.
+ * - Auto Decline requires a rejection boundary failure — never auto-declines manual-review offers (70–79).
+ * - Rejection ALWAYS takes priority when acceptance and rejection filters conflict.
+ * - Blank/null optional filters are disabled.
+ * - Add-ons default to Manual Review until reliably associated with an active delivery session.
  */
 class RuleEvaluator {
 
     companion object {
-        const val DEFAULT_AUTO_ACCEPT_SCORE = 80
-        const val DEFAULT_AUTO_DECLINE_SCORE = 55
+        const val DEFAULT_AUTO_ACCEPT_SCORE = SmartRatingEngine.DEFAULT_AUTO_ACCEPT_SCORE // 80
+        const val DEFAULT_AUTO_DECLINE_BELOW_SCORE = SmartRatingEngine.DEFAULT_AUTO_DECLINE_BELOW_SCORE // 70
     }
 
     fun evaluate(
         parsed: ParsedOffer,
         rating: SmartRatingResult,
         profile: RuleProfileEntity,
-        effectiveMode: AutomationMode
+        effectiveMode: AutomationMode,
+        isReliablyLinkedAddOn: Boolean = false
     ): RuleEvaluationResult {
         val reasons = mutableListOf<String>()
 
-        if (!parsed.isEconomicsValid) {
+        // Safety gate: never dispatch automated actions on unverified, missing, or withheld offers
+        if (!parsed.isEconomicsValid || rating.isRatingWithheld) {
             parsed.payoutHoldReason?.let { reasons.add(it) }
             parsed.mileageHoldReason?.let { reasons.add(it) }
+            rating.withheldReason?.let { if (it !in reasons) reasons.add(it) }
             return RuleEvaluationResult(
                 passedHardLimits = false,
                 passedAcceptRules = false,
                 triggeredDeclineRule = false,
                 recommendedAction = AutomationDecisionAction.HOLD_FOR_VERIFICATION,
+                decisionLabel = "Hold — Verify Offer",
                 reasons = reasons
             )
         }
 
         val payout = parsed.offeredPayout!!
-        val miles = parsed.listedMileage!!
+        val listedMiles = parsed.listedMileage!!
+        val autoAcceptThreshold = profile.autoAcceptMinScore.coerceIn(0, 100)
+        val autoDeclineBelow = profile.autoDeclineBelowScore.coerceIn(0, 100)
 
         var hardPass = true
         var acceptPass = true
         var declineTriggered = false
 
-        if (!profile.useCustomRules) {
-            // Default intelligent Smart Rating evaluation
-            if (rating.score >= DEFAULT_AUTO_ACCEPT_SCORE) {
-                reasons.add("Smart Rating ${rating.score} meets default accept threshold ($DEFAULT_AUTO_ACCEPT_SCORE)")
-            } else {
-                acceptPass = false
-            }
-            if (rating.score <= DEFAULT_AUTO_DECLINE_SCORE) {
-                declineTriggered = true
-                reasons.add("Smart Rating ${rating.score} below default threshold ($DEFAULT_AUTO_DECLINE_SCORE)")
-            }
-        } else if (parsed.isShopping) {
-            // Shopping rule section
-            if (payout < profile.shoppingMinPayout) {
+        // 1. Evaluate optional custom filters (Step 16 — null/blank = disabled)
+        profile.filterMinPayout?.let { minPay ->
+            if (payout < minPay && !parsed.isAddOn) {
                 hardPass = false
-                declineTriggered = true
-                reasons.add("Payout below shopping min ($${"%.2f".format(profile.shoppingMinPayout)})")
-            }
-            if (miles > profile.shoppingMaxMileage) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Mileage exceeds shopping max (${"%.1f".format(profile.shoppingMaxMileage)} mi)")
-            }
-            if (parsed.shoppingItemCount > profile.shoppingMaxItemCount) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Items (${parsed.shoppingItemCount}) exceed max (${profile.shoppingMaxItemCount})")
-            }
-            if (parsed.shoppingUnitCount > profile.shoppingMaxUnitCount) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Units (${parsed.shoppingUnitCount}) exceed max (${profile.shoppingMaxUnitCount})")
-            }
-            if (parsed.estimatedMinutes > profile.shoppingMaxDuration) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Duration (${parsed.estimatedMinutes}m) exceeds max (${profile.shoppingMaxDuration}m)")
-            }
-            if (rating.score < profile.deliveryMinSmartRating) {
                 acceptPass = false
                 declineTriggered = true
-                reasons.add("Smart Rating ${rating.score} < min (${profile.deliveryMinSmartRating})")
+                reasons.add(String.format(Locale.US, "Payout $%.2f below min filter ($%.2f)", payout, minPay))
             }
-            if (!hardPass) acceptPass = false
-        } else {
-            // Delivery rule section
-            if (payout < profile.deliveryMinPayout && !parsed.isAddOn) {
+        }
+        profile.filterMinEffectiveHourly?.let { minHr ->
+            if (rating.estimatedHourly < minHr) {
                 hardPass = false
-                declineTriggered = true
-                reasons.add("Payout below min ($${"%.2f".format(profile.deliveryMinPayout)})")
-            }
-            if (miles > profile.deliveryMaxDistance) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Distance (${"%.1f".format(miles)} mi) exceeds max (${"%.1f".format(profile.deliveryMaxDistance)} mi)")
-            }
-            if (parsed.estimatedMinutes > profile.deliveryMaxDuration) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Duration (${parsed.estimatedMinutes}m) exceeds max (${profile.deliveryMaxDuration}m)")
-            }
-            if (parsed.pickupCount > profile.deliveryMaxPickups) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Pickups (${parsed.pickupCount}) exceed max (${profile.deliveryMaxPickups})")
-            }
-            if (parsed.dropoffCount > profile.deliveryMaxDropoffs) {
-                hardPass = false
-                declineTriggered = true
-                reasons.add("Drop-offs (${parsed.dropoffCount}) exceed max (${profile.deliveryMaxDropoffs})")
-            }
-            if (rating.score < profile.deliveryMinSmartRating) {
                 acceptPass = false
                 declineTriggered = true
-                reasons.add("Smart Rating ${rating.score} < min (${profile.deliveryMinSmartRating})")
+                reasons.add(String.format(Locale.US, "Effective hourly $%.2f/hr below min filter ($%.2f/hr)", rating.estimatedHourly, minHr))
             }
-            if (!hardPass) acceptPass = false
+        }
+        profile.filterMinEffectiveDpm?.let { minDpm ->
+            if (rating.dollarsPerMile < minDpm) {
+                hardPass = false
+                acceptPass = false
+                declineTriggered = true
+                reasons.add(String.format(Locale.US, "Effective $%.2f/mi below min filter ($%.2f/mi)", rating.dollarsPerMile, minDpm))
+            }
+        }
+        profile.filterMaxListedDistance?.let { maxDist ->
+            if (listedMiles > maxDist) {
+                hardPass = false
+                acceptPass = false
+                declineTriggered = true
+                reasons.add(String.format(Locale.US, "Listed distance %.1f mi exceeds max filter (%.1f mi)", listedMiles, maxDist))
+            }
+        }
+        profile.filterMaxListedDuration?.let { maxDur ->
+            if (parsed.estimatedMinutes > maxDur) {
+                hardPass = false
+                acceptPass = false
+                declineTriggered = true
+                reasons.add("Listed duration ${parsed.estimatedMinutes}m exceeds max filter (${maxDur}m)")
+            }
+        }
+        if (parsed.isShopping) {
+            profile.filterMaxShoppingItems?.let { maxItems ->
+                if (parsed.shoppingItemCount > maxItems) {
+                    hardPass = false
+                    acceptPass = false
+                    declineTriggered = true
+                    reasons.add("Shopping items (${parsed.shoppingItemCount}) exceed max filter ($maxItems)")
+                }
+            }
         }
 
-        val canAutoAccept = effectiveMode in setOf(AutomationMode.AUTO_ACCEPT, AutomationMode.FULL_AUTOMATION) &&
-            (profile.autoAcceptEnabled || effectiveMode == AutomationMode.FULL_AUTOMATION || effectiveMode == AutomationMode.AUTO_ACCEPT)
+        // 2. Smart Rules passing check (Step 13)
+        if (!rating.passesSmartRules) {
+            acceptPass = false
+            rating.explanationReasons.forEach { if (it !in reasons) reasons.add(it) }
+        }
 
-        val canAutoDecline = effectiveMode in setOf(AutomationMode.AUTO_DECLINE, AutomationMode.FULL_AUTOMATION) &&
-            (profile.autoDeclineEnabled || effectiveMode == AutomationMode.FULL_AUTOMATION || effectiveMode == AutomationMode.AUTO_DECLINE)
+        // 3. Score thresholds (Step 15):
+        //    80–100: Eligible for Auto Accept
+        //    70–79: Manual Review (NEVER auto-decline purely for missing auto-accept score!)
+        //    0–69 (< autoDeclineBelow): Eligible for Auto Decline
+        if (rating.score < autoAcceptThreshold) {
+            acceptPass = false
+            if (rating.score >= autoDeclineBelow) {
+                reasons.add("Score ${rating.score} is in manual review range ($autoDeclineBelow–${autoAcceptThreshold - 1})")
+            }
+        }
+        if (rating.score < autoDeclineBelow) {
+            declineTriggered = true
+            reasons.add("Smart Rating ${rating.score} is below Auto Decline threshold ($autoDeclineBelow)")
+        }
+        if (rating.exceededMaxShoppingDuration) {
+            hardPass = false
+            acceptPass = false
+            declineTriggered = true
+        }
+
+        // Step 18: Keep unlinked add-ons in manual review by default
+        val addOnRequiresManualReview = parsed.isAddOn && !isReliablyLinkedAddOn
+        if (addOnRequiresManualReview) {
+            reasons.add("Add-on held in manual review until linked to active delivery")
+        }
+
+        // Step 15: Rejection takes priority over Acceptance if both conflict
+        val eligibleForAutoAccept = hardPass && acceptPass && !declineTriggered && !addOnRequiresManualReview
+        val eligibleForAutoDecline = declineTriggered && !addOnRequiresManualReview
+
+        if (eligibleForAutoAccept && reasons.isEmpty()) {
+            reasons.add("Passed Smart Rules & meets Auto Accept threshold (${rating.score} ≥ $autoAcceptThreshold)")
+        }
+
+        // Separate Auto Accept / Auto Decline switches (disabled until explicitly enabled!)
+        val modeAllowsAccept = effectiveMode == AutomationMode.AUTO_ACCEPT || effectiveMode == AutomationMode.FULL_AUTOMATION
+        val modeAllowsDecline = effectiveMode == AutomationMode.AUTO_DECLINE || effectiveMode == AutomationMode.FULL_AUTOMATION
+        val canAutoAccept = modeAllowsAccept && profile.autoAcceptEnabled
+        val canAutoDecline = modeAllowsDecline && profile.autoDeclineEnabled
 
         val action = when {
             effectiveMode == AutomationMode.PAUSED || effectiveMode == AutomationMode.MONITORING_ONLY ->
                 AutomationDecisionAction.NONE
-            hardPass && acceptPass && canAutoAccept ->
-                AutomationDecisionAction.AUTO_ACCEPT
-            declineTriggered && canAutoDecline ->
+            eligibleForAutoDecline && canAutoDecline ->
                 AutomationDecisionAction.AUTO_DECLINE
+            eligibleForAutoAccept && canAutoAccept ->
+                AutomationDecisionAction.AUTO_ACCEPT
             else ->
                 AutomationDecisionAction.NONE
         }
 
+        val decisionLabel = when {
+            addOnRequiresManualReview -> "Manual Review (Add-On)"
+            eligibleForAutoDecline -> if (action == AutomationDecisionAction.AUTO_DECLINE) "Auto Decline" else "Reject"
+            eligibleForAutoAccept -> if (action == AutomationDecisionAction.AUTO_ACCEPT) "Auto Accept" else "Accept"
+            else -> "Manual Review"
+        }
+
         return RuleEvaluationResult(
             passedHardLimits = hardPass,
-            passedAcceptRules = hardPass && acceptPass,
+            passedAcceptRules = eligibleForAutoAccept,
             triggeredDeclineRule = declineTriggered,
             recommendedAction = action,
-            reasons = reasons
+            decisionLabel = decisionLabel,
+            reasons = reasons.distinct()
         )
     }
 }

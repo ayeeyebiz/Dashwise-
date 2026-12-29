@@ -62,10 +62,12 @@ import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.HistorySortOption
 import com.example.dashwise.model.OfferStatus
 import com.example.dashwise.model.StopStatus
+import com.example.dashwise.rating.SmartRatingResult
 import com.example.dashwise.ui.HistoryFilterState
 import com.example.dashwise.ui.components.CompactOfferRow
 import com.example.dashwise.ui.components.MetricPill
 import com.example.dashwise.ui.components.MidnightCard
+import com.example.dashwise.ui.components.OfferProfitabilityBreakdownSection
 import com.example.dashwise.ui.components.SmartRatingBadge
 import com.example.dashwise.ui.components.StatusPill
 import com.example.ui.theme.DashGreen
@@ -321,6 +323,7 @@ fun OfferDetailDialog(
     offer: OfferEntity,
     stops: List<DeliveryStopEntity>,
     events: List<LifecycleEventEntity>,
+    breakdown: SmartRatingResult? = null,
     onDismiss: () -> Unit,
     onSaveChanges: (OfferStatus, Double?, Double?, String) -> Unit,
     onAddTip: (Double) -> Unit,
@@ -387,7 +390,11 @@ fun OfferDetailDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricPill("Offered", String.format(Locale.US, "$%.2f", offer.offeredPayout), modifier = Modifier.weight(1f))
                     MetricPill("Final+Tip", String.format(Locale.US, "$%.2f", offer.effectivePayout), DashGreen, modifier = Modifier.weight(1f))
-                    MetricPill("Est. Profit", String.format(Locale.US, "$%.2f", offer.estimatedProfit), modifier = Modifier.weight(1f))
+                    MetricPill("After Fuel", String.format(Locale.US, "$%.2f", breakdown?.estimatedProfit ?: offer.estimatedProfit), modifier = Modifier.weight(1f))
+                }
+
+                if (breakdown != null) {
+                    OfferProfitabilityBreakdownSection(rating = breakdown)
                 }
 
                 HorizontalDivider(color = MidnightOutline)

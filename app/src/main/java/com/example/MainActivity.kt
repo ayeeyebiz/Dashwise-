@@ -343,6 +343,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             activeStops = activeStops,
                             recentOffers = visibleHistory,
                             isScanningOcr = isScanningOcr,
+                            evaluateBreakdown = { offer -> viewModel.evaluateOfferBreakdown(offer, selectedProfile) },
                             onTogglePause = viewModel::togglePauseAutomation,
                             onScanOfferScreenshot = launchOfferOcrScan,
                             onEraseTodayTotals = viewModel::eraseTodayTotals,
@@ -358,6 +359,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             selectedProfile = selectedProfile,
                             onSelectProfile = viewModel::selectProfile,
                             onSaveProfile = viewModel::saveProfile,
+                            onRestoreDefaults = viewModel::restoreSmartRulesDefaults,
                             onCreateProfile = viewModel::createNewProfile,
                             onDuplicateProfile = viewModel::duplicateProfile,
                             onRenameProfile = viewModel::renameProfile,
@@ -449,10 +451,14 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                 .collectAsStateWithLifecycle(initialValue = emptyList())
             val events by viewModel.observeEventsForOffer(inspectedOffer.id)
                 .collectAsStateWithLifecycle(initialValue = emptyList())
+            val detailBreakdown = remember(inspectedOffer, selectedProfile) {
+                viewModel.evaluateOfferBreakdown(inspectedOffer, selectedProfile)
+            }
             OfferDetailDialog(
                 offer = inspectedOffer,
                 stops = stops,
                 events = events,
+                breakdown = detailBreakdown,
                 onDismiss = { inspectedOfferId = null },
                 onSaveChanges = { status, finalPay, miles, notes ->
                     viewModel.updateOfferDetails(inspectedOffer.id, status, finalPay, miles, notes)

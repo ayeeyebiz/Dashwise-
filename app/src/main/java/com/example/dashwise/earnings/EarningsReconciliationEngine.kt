@@ -201,7 +201,10 @@ class EarningsReconciliationEngine {
         startMillis: Long,
         endMillis: Long,
         vehicleExpensePerMile: Double = 0.35,
-        includeSimulated: Boolean = true
+        includeSimulated: Boolean = true,
+        gasPricePerGallon: Double? = null,
+        vehicleMpg: Double? = null,
+        returnTravelPercent: Double = 0.0
     ): EarningsSummaryReport {
         // Primary ledger excludes linked accepted add-ons (already merged into parent session)
         val inRangeOffers = allOffers.filter { offer ->
@@ -232,7 +235,12 @@ class EarningsReconciliationEngine {
         val grossTotal = completedOfferGross + adjustmentsTotal
 
         val totalMileage = completed.sumOf { it.effectiveMileage }
-        val estimatedExpenses = totalMileage * vehicleExpensePerMile
+        val effectiveMileageWithReturn = totalMileage * (1.0 + returnTravelPercent.coerceAtLeast(0.0) / 100.0)
+        val estimatedExpenses = if (gasPricePerGallon != null && vehicleMpg != null && vehicleMpg > 0.0) {
+            (effectiveMileageWithReturn / vehicleMpg) * gasPricePerGallon.coerceAtLeast(0.0)
+        } else {
+            totalMileage * vehicleExpensePerMile
+        }
         val estimatedNet = grossTotal - estimatedExpenses
 
         val completedDeliveriesCount = completed.sumOf { it.dropoffCount.coerceAtLeast(1) }

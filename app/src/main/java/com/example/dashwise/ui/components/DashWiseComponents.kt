@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +46,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.model.AutomationDecisionAction
+import com.example.dashwise.rating.SmartRatingResult
 import com.example.dashwise.ui.LiveOfferOverlayState
+import com.example.ui.theme.DashCyan
 import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
@@ -90,10 +93,11 @@ fun MidnightCard(
 fun SmartRatingBadge(
     score: Int,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isWithheld: Boolean = false
 ) {
-    val accent = ratingColor(score)
-    val bg = ratingContainerColor(score)
+    val accent = if (isWithheld) DashYellow else ratingColor(score)
+    val bg = if (isWithheld) DashYellow.copy(alpha = 0.14f) else ratingContainerColor(score)
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(if (compact) 10.dp else 14.dp),
@@ -108,19 +112,28 @@ fun SmartRatingBadge(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = score.toString(),
+                text = if (isWithheld) "--" else score.toString(),
                 style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineMedium,
                 color = accent,
                 fontWeight = FontWeight.Bold
             )
             if (!compact) {
                 Text(
-                    text = "SCORE",
+                    text = if (isWithheld) "HOLD" else "SCORE",
                     style = MaterialTheme.typography.labelSmall,
                     color = accent.copy(alpha = 0.85f)
                 )
             }
         }
+    }
+}
+
+fun decisionBadgeColor(decisionLabel: String): Color {
+    val lower = decisionLabel.lowercase(Locale.US)
+    return when {
+        lower.contains("accept") -> DashGreen
+        lower.contains("reject") || lower.contains("decline") -> DashRed
+        else -> DashYellow
     }
 }
 
@@ -175,6 +188,196 @@ fun StatusPill(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             maxLines = 1,
             softWrap = false
+        )
+    }
+}
+
+/**
+ * Expandable real-world profitability breakdown (Step 21).
+ * Displays return mileage/time, effective mileage/duration, fuel cost & after-fuel hourly,
+ * per-component weighted points, applied ceilings, and exact pass/fail reasons.
+ */
+@Composable
+fun OfferProfitabilityBreakdownSection(
+    rating: SmartRatingResult,
+    modifier: Modifier = Modifier,
+    decisionLabel: String? = null,
+    decisionReasons: List<String> = emptyList()
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MidnightCardElevated)
+            .padding(14.dp)
+            .testTag("profitability_breakdown_section"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "PROFITABILITY BREAKDOWN",
+                style = MaterialTheme.typography.labelMedium,
+                color = DashCyan,
+                fontWeight = FontWeight.Bold
+            )
+            if (decisionLabel != null) {
+                StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
+            }
+        }
+
+        if (rating.isRatingWithheld) {
+            Text(
+                text = rating.withheldReason ?: "Rating withheld — missing required offer data.",
+                style = MaterialTheme.typography.bodySmall,
+                color = DashYellow
+            )
+            return@Column
+        }
+
+        // Return & Effective Distance/Duration
+        BreakdownRow(
+            label = "Est. Return Travel",
+            value = String.format(Locale.US, "+%.2f mi  •  +%.0f min", rating.returnMileage, rating.returnMinutes)
+        )
+        BreakdownRow(
+            label = "Total Effective Route",
+            value = String.format(Locale.US, "%.2f mi  •  %.0f min", rating.effectiveMileage, rating.effectiveMinutes)
+        )
+        if (rating.estimatedShoppingMinutes > 0.0) {
+            BreakdownRow(
+                label = "Est. Shopping Labor",
+                value = String.format(Locale.US, "%.1f min", rating.estimatedShoppingMinutes)
+            )
+        }
+        BreakdownRow(
+            label = "Effective $/Mile (Target)",
+            value = String.format(
+                Locale.US,
+                "$%.2f/mi  ($%.2f target)",
+                rating.dollarsPerMile,
+                rating.effectiveMileageTarget
+            )
+        )
+        BreakdownRow(
+            label = "Est. Fuel Cost",
+            value = String.format(Locale.US, "$%.2f  (%.2f gal)", rating.estimatedExpense, rating.estimatedGallonsUsed),
+            valueColor = DashOrange
+        )
+        BreakdownRow(
+            label = "Gross vs After-Fuel / Hr",
+            value = String.format(
+                Locale.US,
+                "$%.2f/hr  •  $%.2f/hr net",
+                rating.estimatedHourly,
+                rating.effectiveHourlyAfterFuel
+            ),
+            valueColor = if (rating.passesSmartRules) DashGreen else MidnightTextPrimary
+        )
+
+        // Component Points
+        if (rating.componentBreakdown.isNotEmpty()) {
+            HorizontalDivider(color = MidnightOutline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "RATING COMPONENTS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MidnightTextSecondary
+                )
+                Text(
+                    text = "Pre-ceiling: ${rating.weightedScoreBeforeCeilings}/100",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MidnightTextSecondary
+                )
+            }
+            rating.componentBreakdown.forEach { comp ->
+                BreakdownRow(
+                    label = comp.label,
+                    value = String.format(Locale.US, "%.1f / %d pts", comp.earnedPoints, comp.maxPoints),
+                    valueColor = if (comp.ratio >= 0.90) DashGreen else MidnightTextPrimary
+                )
+            }
+            if (rating.heavyItemPenaltyApplied > 0) {
+                BreakdownRow(
+                    label = "Heavy-Item Penalty",
+                    value = "-${rating.heavyItemPenaltyApplied} pts",
+                    valueColor = DashRed
+                )
+            }
+        }
+
+        // Applied Ceilings
+        HorizontalDivider(color = MidnightOutline)
+        Text(
+            text = "APPLIED CEILINGS",
+            style = MaterialTheme.typography.labelSmall,
+            color = MidnightTextSecondary
+        )
+        if (rating.appliedCeilings.isEmpty()) {
+            Text(
+                text = "None — no profitability or protection ceiling capped this score.",
+                style = MaterialTheme.typography.bodySmall,
+                color = DashGreen
+            )
+        } else {
+            rating.appliedCeilings.forEach { ceiling ->
+                Text(
+                    text = "• ${ceiling.label} (max ${ceiling.maxAllowedScore}): ${ceiling.reason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DashOrange
+                )
+            }
+        }
+
+        // Pass / Fail Reasons
+        val combinedReasons = (decisionReasons + rating.explanationReasons).distinct()
+        if (combinedReasons.isNotEmpty()) {
+            HorizontalDivider(color = MidnightOutline)
+            Text(
+                text = if (rating.passesSmartRules) "PASS / EVALUATION NOTES" else "WHY IT FAILED / REVIEWED",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (rating.passesSmartRules) DashGreen else DashRed
+            )
+            combinedReasons.forEach { reason ->
+                Text(
+                    text = "• $reason",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MidnightTextPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreakdownRow(
+    label: String,
+    value: String,
+    valueColor: Color = MidnightTextPrimary
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MidnightTextSecondary,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = valueColor,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }
@@ -238,7 +441,7 @@ fun CompactOfferRow(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "%.1f mi • %dm • $%.2f/mi",
+                            "%.1f mi • %dm • $%.2f/eff mi",
                             offer.effectiveMileage,
                             offer.estimatedMinutes,
                             offer.dollarsPerMile
@@ -279,9 +482,9 @@ fun CompactOfferRow(
 }
 
 /**
- * Compact floating in-app Offer Overlay card.
- * Color-coded by Smart Rating score, displays read-only verification hold if payout/mileage
- * is unverified, shows pending automation cancellation banner, and provides large Accept/Decline controls.
+ * Compact floating in-app Offer Overlay card (Step 21).
+ * Color-coded by Smart Rating / decision, displays read-only verification hold if payout/mileage/items
+ * are unverified, shows pending automation cancellation banner, and provides large Accept/Decline controls.
  */
 @Composable
 fun LiveOfferOverlayCard(
@@ -292,7 +495,9 @@ fun LiveOfferOverlayCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = if (state.isCheckingHold) DashYellow else ratingColor(state.rating.score)
+    val isHold = state.isCheckingHold || state.rating.isRatingWithheld
+    val accent = if (isHold) DashYellow else ratingColor(state.rating.score)
+    val decisionColor = decisionBadgeColor(state.ruleEvaluation.decisionLabel)
     val offer = state.offer
 
     Surface(
@@ -328,6 +533,10 @@ fun LiveOfferOverlayCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = accent,
                     modifier = Modifier.weight(1f)
+                )
+                StatusPill(
+                    text = state.ruleEvaluation.decisionLabel,
+                    color = decisionColor
                 )
                 IconButton(
                     onClick = onDismiss,
@@ -376,7 +585,10 @@ fun LiveOfferOverlayCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                SmartRatingBadge(score = state.rating.score)
+                SmartRatingBadge(
+                    score = state.rating.score,
+                    isWithheld = state.rating.isRatingWithheld
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -387,19 +599,19 @@ fun LiveOfferOverlayCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "$/Mile",
-                    value = String.format(Locale.US, "$%.2f", state.rating.dollarsPerMile),
+                    label = "Eff. $/Mi",
+                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f", state.rating.dollarsPerMile),
                     valueColor = accent,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Est. Hourly",
-                    value = String.format(Locale.US, "$%.1f/hr", state.rating.estimatedHourly),
+                    label = "Eff. Hourly",
+                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.1f/hr", state.rating.estimatedHourly),
                     valueColor = accent,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Distance",
+                    label = "Listed Mi",
                     value = if (state.parsed.listedMileage == null) "Hold" else String.format(Locale.US, "%.1f mi", offer.listedMileage),
                     modifier = Modifier.weight(1f)
                 )
@@ -412,27 +624,27 @@ fun LiveOfferOverlayCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "Duration",
+                    label = "Listed Time",
                     value = "${offer.estimatedMinutes} min",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Stops",
-                    value = "${offer.dropoffCount} drop-off${if (offer.dropoffCount > 1) "s" else ""}",
+                    label = "After-Fuel/Hr",
+                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.1f/hr", state.rating.effectiveHourlyAfterFuel),
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = if (offer.isShopping) "Items" else "Est. Profit",
+                    label = if (offer.isShopping) "Items" else "Stops",
                     value = if (offer.isShopping) {
-                        "${offer.shoppingItemCount} (${offer.shoppingUnitCount}u)"
+                        if (offer.shoppingItemCount > 0) "${offer.shoppingItemCount} (${offer.shoppingUnitCount}u)" else "Unlisted"
                     } else {
-                        String.format(Locale.US, "$%.2f", state.rating.estimatedProfit)
+                        "${offer.dropoffCount} drop-off${if (offer.dropoffCount > 1) "s" else ""}"
                     },
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            if (state.isCheckingHold && state.holdReason != null) {
+            if (isHold && (state.holdReason != null || state.rating.withheldReason != null)) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -452,7 +664,7 @@ fun LiveOfferOverlayCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Read-only check: ${state.holdReason}",
+                            text = state.holdReason ?: state.rating.withheldReason.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = DashYellow
                         )

@@ -32,18 +32,18 @@ enum class RatingCategory(val label: String, val minScore: Int) {
     EXCELLENT("Excellent", 90),
     VERY_GOOD("Very good", 80),
     GOOD("Good", 70),
-    AVERAGE("Average", 60),
-    POOR("Poor", 50),
-    VERY_POOR("Very poor", 0);
+    MARGINAL("Marginal", 55),
+    POOR("Poor", 40),
+    REJECT("Reject", 0);
 
     companion object {
         fun fromScore(score: Int): RatingCategory = when {
             score >= 90 -> EXCELLENT
             score >= 80 -> VERY_GOOD
             score >= 70 -> GOOD
-            score >= 60 -> AVERAGE
-            score >= 50 -> POOR
-            else -> VERY_POOR
+            score >= 55 -> MARGINAL
+            score >= 40 -> POOR
+            else -> REJECT
         }
     }
 }
@@ -114,7 +114,8 @@ enum class OrderRequirement(val label: String) {
     ID_VERIFICATION("ID / Age check"),
     RED_CARD("Red Card / Checkout"),
     CATERING_BAG("Catering bag"),
-    PIZZA_BAG("Pizza bag")
+    PIZZA_BAG("Pizza bag"),
+    HEAVY_ITEM("Heavy item")
 }
 
 enum class HistorySortOption(val label: String) {

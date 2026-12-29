@@ -86,6 +86,12 @@ import com.example.ui.theme.offerStatusColor
 import com.example.ui.theme.ratingColor
 import java.util.Locale
 
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import com.example.dashwise.rating.SmartRatingResult
+import com.example.dashwise.ui.components.OfferProfitabilityBreakdownSection
+import com.example.dashwise.ui.components.decisionBadgeColor
+
 @Composable
 fun OffersDashboardScreen(
     todaySummary: EarningsSummaryReport,
@@ -95,6 +101,7 @@ fun OffersDashboardScreen(
     activeStops: List<DeliveryStopEntity>,
     recentOffers: List<OfferEntity>,
     isScanningOcr: Boolean,
+    evaluateBreakdown: (OfferEntity) -> SmartRatingResult,
     onTogglePause: () -> Unit,
     onScanOfferScreenshot: () -> Unit,
     onEraseTodayTotals: () -> Unit,
@@ -128,7 +135,7 @@ fun OffersDashboardScreen(
             AutomationStatusCard(
                 mode = settings.effectiveAutomationMode,
                 profileName = selectedProfile.name,
-                useCustomRules = selectedProfile.useCustomRules,
+                useCustomRules = selectedProfile.customRatingBalanceEnabled,
                 isPaused = settings.isPaused,
                 onTogglePause = onTogglePause
             )
@@ -197,8 +204,14 @@ fun OffersDashboardScreen(
 
         item {
             if (latestOffer != null) {
+                val breakdown = remember(latestOffer, selectedProfile) {
+                    evaluateBreakdown(latestOffer)
+                }
                 LatestOfferLargeCard(
                     offer = latestOffer,
+                    breakdown = breakdown,
+                    autoAcceptMinScore = selectedProfile.autoAcceptMinScore,
+                    autoDeclineBelowScore = selectedProfile.autoDeclineBelowScore,
                     onClick = { onOfferClick(latestOffer) }
                 )
             } else {
@@ -672,10 +685,21 @@ private fun ActiveDeliveryCard(
 @Composable
 private fun LatestOfferLargeCard(
     offer: OfferEntity,
+    breakdown: SmartRatingResult,
+    autoAcceptMinScore: Int,
+    autoDeclineBelowScore: Int,
     onClick: () -> Unit
 ) {
-    val accent = ratingColor(offer.smartRating)
+    var expanded by remember(offer.id) { mutableStateOf(false) }
+    val displayScore = if (breakdown.isRatingWithheld) offer.smartRating else breakdown.score
+    val accent = if (breakdown.isRatingWithheld) DashYellow else ratingColor(displayScore)
     val statusColor = offerStatusColor(offer.status)
+    val decisionLabel = when {
+        breakdown.isRatingWithheld -> "Hold — Verify"
+        breakdown.passesSmartRules && displayScore >= autoAcceptMinScore -> "Accept"
+        displayScore < autoDeclineBelowScore || breakdown.exceededMaxShoppingDuration -> "Reject"
+        else -> "Manual Review"
+    }
 
     MidnightCard(
         modifier = Modifier
@@ -715,7 +739,10 @@ private fun LatestOfferLargeCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
-                SmartRatingBadge(score = offer.smartRating)
+                SmartRatingBadge(
+                    score = displayScore,
+                    isWithheld = breakdown.isRatingWithheld
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -731,7 +758,10 @@ private fun LatestOfferLargeCard(
                     color = accent,
                     fontWeight = FontWeight.Bold
                 )
-                StatusPill(text = offer.status.label, color = statusColor)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
+                    StatusPill(text = offer.status.label, color = statusColor)
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -741,18 +771,18 @@ private fun LatestOfferLargeCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "Mileage",
+                    label = "Listed Mi",
                     value = String.format(Locale.US, "%.1f mi", offer.effectiveMileage),
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Est. Time",
+                    label = "Listed Time",
                     value = "${offer.estimatedMinutes} min",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "$/Mile",
-                    value = String.format(Locale.US, "$%.2f", offer.dollarsPerMile),
+                    label = "Eff. $/Mi",
+                    value = if (breakdown.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f", breakdown.dollarsPerMile),
                     valueColor = accent,
                     modifier = Modifier.weight(1f)
                 )
@@ -765,14 +795,14 @@ private fun LatestOfferLargeCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "Est. Hourly",
-                    value = String.format(Locale.US, "$%.2f/hr", offer.estimatedHourly),
+                    label = "Eff. Hourly",
+                    value = if (breakdown.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f/hr", breakdown.estimatedHourly),
                     valueColor = accent,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Customers",
-                    value = "${offer.dropoffCount}",
+                    label = "After-Fuel",
+                    value = if (breakdown.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f/hr", breakdown.effectiveHourlyAfterFuel),
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
@@ -780,9 +810,40 @@ private fun LatestOfferLargeCard(
                     value = if (offer.isShopping) {
                         if (offer.shoppingItemCount > 0) "${offer.shoppingItemCount} items" else "Unlisted"
                     } else {
-                        offer.ratingCategory.label
+                        breakdown.category.label
                     },
                     modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            TextButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn_toggle_offer_breakdown")
+            ) {
+                Text(
+                    text = if (expanded) "Hide Profitability Breakdown" else "Show Profitability Breakdown",
+                    color = DashCyan,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Hide breakdown" else "Show breakdown",
+                    tint = DashCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            if (expanded) {
+                Spacer(modifier = Modifier.height(4.dp))
+                OfferProfitabilityBreakdownSection(
+                    rating = breakdown,
+                    decisionLabel = decisionLabel
                 )
             }
         }

@@ -610,35 +610,39 @@ class LiveAutomationCoordinator(
                 )
                 addOnEval.incrementalRating
             } else {
-                ratingEngine.evaluate(
-                    input = SmartRatingInput(
-                        offeredPayout = parsed.offeredPayout!!,
-                        listedMileage = parsed.listedMileage!!,
-                        estimatedMinutes = parsed.estimatedMinutes,
-                        pickupCount = parsed.pickupCount,
-                        dropoffCount = parsed.dropoffCount,
-                        isShopping = parsed.isShopping,
-                        shoppingItemCount = parsed.shoppingItemCount,
-                        shoppingUnitCount = parsed.shoppingUnitCount,
-                        isAddOn = parsed.isAddOn,
-                        daiAdjustedMinutesDelta = daiDelta
-                    ),
-                    profile = profile,
-                    applyAdaptiveDelta = canApplyDai
+                    ratingEngine.evaluate(
+                        input = SmartRatingInput(
+                            offeredPayout = parsed.offeredPayout!!,
+                            listedMileage = parsed.listedMileage!!,
+                            estimatedMinutes = parsed.estimatedMinutes,
+                            pickupCount = parsed.pickupCount,
+                            dropoffCount = parsed.dropoffCount,
+                            isShopping = parsed.isShopping,
+                            shoppingItemCount = parsed.shoppingItemCount,
+                            shoppingUnitCount = parsed.shoppingUnitCount,
+                            isAddOn = parsed.isAddOn,
+                            isHeavyItem = parsed.isHeavyItem,
+                            platformDurationIncludesShopping = parsed.hasExplicitDuration,
+                            daiAdjustedMinutesDelta = daiDelta
+                        ),
+                        profile = profile,
+                        applyAdaptiveDelta = canApplyDai
+                    )
+                }
+            } else {
+                SmartRatingResult(
+                    score = 0,
+                    category = RatingCategory.REJECT,
+                    dollarsPerMile = 0.0,
+                    estimatedHourly = 0.0,
+                    effectiveMileage = parsed.listedMileage ?: 0.0,
+                    effectiveMinutes = parsed.estimatedMinutes.toDouble(),
+                    estimatedExpense = 0.0,
+                    estimatedProfit = 0.0,
+                    isRatingWithheld = true,
+                    withheldReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: "Offer economics unverified"
                 )
             }
-        } else {
-            SmartRatingResult(
-                score = 0, category = RatingCategory.VERY_POOR,
-                dollarsPerMile = 0.0, estimatedHourly = 0.0,
-                effectiveMileage = parsed.listedMileage ?: 0.0,
-                effectiveMinutes = parsed.estimatedMinutes.toDouble(),
-                estimatedExpense = 0.0, estimatedProfit = 0.0,
-                hourlySubScore = 0, dollarsPerMileSubScore = 0,
-                distanceSubScore = 0, payoutSubScore = 0, complexitySubScore = 0,
-                appliedDaiDeltaMinutes = 0.0
-            )
-        }
 
         val ruleEval = ruleEvaluator.evaluate(
             parsed = parsed,
@@ -674,17 +678,19 @@ class LiveAutomationCoordinator(
             estimatedHourly = rating.estimatedHourly,
             estimatedExpense = rating.estimatedExpense,
             estimatedProfit = rating.estimatedProfit,
-            status = if (parsed.isEconomicsValid) OfferStatus.OFFER_VERIFIED else OfferStatus.NEEDS_REVIEW,
+            status = if (parsed.isEconomicsValid && !rating.isRatingWithheld) OfferStatus.OFFER_VERIFIED else OfferStatus.NEEDS_REVIEW,
             workflowType = parsed.workflowType,
             requirementsCsv = parsed.requirements.joinToString(",") { it.name },
             potentialAdditionalTip = parsed.potentialAdditionalTip,
+            isHeavyItem = parsed.isHeavyItem,
             isSimulated = false,
             createdAt = now
         )
         repository.upsertOffer(offerEntity)
         repository.recordLifecycleEvent(offerId, anonId, "NEW", "Live offer captured (${platform.displayName})", now)
 
-        if (parsed.isEconomicsValid) {
+        val isReadyForAction = parsed.isEconomicsValid && !rating.isRatingWithheld
+        if (isReadyForAction) {
             performanceMonitor.increment(DiagnosticCounter.RECOGNIZED_OFFER)
             if (isAddOnContext) performanceMonitor.increment(DiagnosticCounter.ADDON_CAPTURE_SUCCESS)
             repository.recordLifecycleEvent(offerId, anonId, "VERIFIED", "Smart Rating ${rating.score}", now + 1)
@@ -697,9 +703,9 @@ class LiveAutomationCoordinator(
             parsed = parsed,
             rating = rating,
             ruleEvaluation = ruleEval,
-            isCheckingHold = !parsed.isEconomicsValid,
-            holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason,
-            isPendingAutomation = parsed.isEconomicsValid && (
+            isCheckingHold = !isReadyForAction,
+            holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: rating.withheldReason,
+            isPendingAutomation = isReadyForAction && (
                 ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
                     ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE
                 ),
