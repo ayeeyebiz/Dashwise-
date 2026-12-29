@@ -17,6 +17,7 @@ import com.example.dashwise.capture.DoorDashAdapter
 import com.example.dashwise.capture.OfferSoundAlertManager
 import com.example.dashwise.capture.PlatformAdapterRegistry
 import com.example.dashwise.capture.ShiptAdapter
+import com.example.dashwise.capture.UberEatsAdapter
 import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.DashWiseDatabase
@@ -28,6 +29,7 @@ import com.example.dashwise.lifecycle.CompletionEvidence
 import com.example.dashwise.lifecycle.CompletionEvidenceKind
 import com.example.dashwise.lifecycle.DeliveryLifecycleEngine
 import com.example.dashwise.model.AutomationDecisionAction
+import com.example.dashwise.model.AutomationMode
 import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.DeliveryWorkflowType
 import com.example.dashwise.model.OfferStatus
@@ -42,6 +44,7 @@ import com.example.dashwise.rating.SmartRatingInput
 import com.example.dashwise.rules.RuleEvaluator
 import com.example.dashwise.services.FloatingOfferOverlayManager
 import com.example.dashwise.services.LiveAutomationCoordinator
+import com.example.dashwise.services.LivePlatformHardwareAccess
 import com.example.dashwise.stacked.StackedOrderManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -1347,5 +1350,596 @@ class DashWiseRegressionTest {
         coordinator.processLiveScreenSnapshot(shiptPass2WithItems.copy(capturedAt = now + 300_000L))
         assertEquals(1, repository.getAllOffersSnapshot().size)
         assertNull("Declined offer must not re-open the floating overlay", coordinator.liveOverlay.value)
+    }
+
+    // 37. DoorDash modern 2-step Decline -> Confirm Decline with animation delay
+    @Test
+    fun test37_doordashTwoStepDeclineWithAnimationDelayAndBottomConfirmButton() = runTest {
+        val offerRaw = """
+            Decline
+            $3.75
+            Guaranteed (incl. tips)
+            Wingstop
+            8.4 mi total
+            Accept
+        """.trimIndent()
+        val parsed = doorDashAdapter.parseOffer(
+            CapturedScreenSnapshot(DeliveryPlatform.DOORDASH.packageName, offerRaw),
+            parser
+        )
+
+        val tappedControlIds = mutableListOf<String>()
+        var readCount = 0
+        var beforeTapCalls = 0
+        val offerSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = offerRaw,
+            controls = listOf(
+                CapturedControlNode("top_decline", "Decline", true, true, boundsLeft = 800, boundsTop = 120, boundsRight = 1020, boundsBottom = 210),
+                CapturedControlNode("bottom_accept", "Accept", true, true, boundsLeft = 60, boundsTop = 2000, boundsRight = 1020, boundsBottom = 2160)
+            )
+        )
+        val confirmModalSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Your Acceptance Rate will drop to 68%
+                Are you sure you want to decline this offer?
+                Decline
+                Go back
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("modal_header_decline", "Decline", true, true, boundsLeft = 40, boundsTop = 900, boundsRight = 400, boundsBottom = 980),
+                CapturedControlNode("modal_go_back", "Go back", true, true, boundsLeft = 60, boundsTop = 1850, boundsRight = 1020, boundsBottom = 1980),
+                CapturedControlNode("modal_confirm_decline", "Decline", true, true, boundsLeft = 60, boundsTop = 2020, boundsRight = 1020, boundsBottom = 2160)
+            )
+        )
+        val lookingForOrders = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Looking for orders • Hotspots nearby",
+            controls = emptyList()
+        )
+
+        val snapshots = listOf(
+            offerSnapshot,        // Pre-tap validation read
+            offerSnapshot,        // Poll 0 after Step 1 tap (modal still animating in)
+            confirmModalSnapshot, // Poll 1: DoorDash 2-step confirmation modal appears!
+            confirmModalSnapshot, // Poll 0 after Step 2 tap (modal dismissing)
+            lookingForOrders,     // Poll 1: exited modal -> ready for dual check
+            lookingForOrders,     // Dual verification check 1
+            lookingForOrders      // Dual verification check 2
+        )
+
+        val bridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                val idx = readCount.coerceAtMost(snapshots.lastIndex)
+                readCount++
+                return snapshots[idx]
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControlIds.add(control.controlId)
+                return true
+            }
+        }
+
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 200L,
+            acceptTransitionWaitMs = 200L
+        )
+        val res = machine.executeDecision(
+            offerId = "dd_2step",
+            expectedFingerprint = parsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = doorDashAdapter,
+            bridge = bridge,
+            requireDeclineConfirmation = true,
+            onBeforeTapDispatch = { beforeTapCalls++ },
+            extractFingerprint = { if (doorDashAdapter.isOfferScreen(it)) doorDashAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+
+        assertEquals(AutomationState.VERIFIED_DECLINED, res.finalState)
+        assertEquals(OfferStatus.DECLINED, res.resultingOfferStatus)
+        assertEquals(2, res.dispatchCount)
+        assertEquals(listOf("top_decline", "modal_confirm_decline"), tappedControlIds)
+        assertTrue("onBeforeTapDispatch must hide overlay before tapping", beforeTapCalls >= 1)
+        assertNotNull(res.confirmationDispatchedAt)
+        assertNotNull(res.outcomeVerifiedAt)
+    }
+
+    // 38. DoorDash Auto Accept excludes "Acceptance Rate" label and handles transition delay
+    @Test
+    fun test38_doordashAutoAcceptExcludesAcceptanceRateAndHandlesTransitionDelay() = runTest {
+        val offerRaw = """
+            Decline
+            $16.25
+            Guaranteed (incl. tips)
+            Acceptance Rate 74%
+            Chipotle Mexican Grill
+            3.1 mi total
+            Accept
+        """.trimIndent()
+        val parsed = doorDashAdapter.parseOffer(
+            CapturedScreenSnapshot(DeliveryPlatform.DOORDASH.packageName, offerRaw),
+            parser
+        )
+
+        val tappedControlIds = mutableListOf<String>()
+        var readCount = 0
+        val offerSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = offerRaw,
+            controls = listOf(
+                CapturedControlNode("ar_badge", "Acceptance Rate 74%", true, true),
+                CapturedControlNode("accept_cta", "Accept", true, true, boundsLeft = 60, boundsTop = 2020, boundsRight = 1020, boundsBottom = 2160)
+            )
+        )
+        val pickupSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Directions • Arrived at store • Chipotle Mexican Grill",
+            controls = emptyList()
+        )
+        val snapshots = listOf(offerSnapshot, offerSnapshot, pickupSnapshot)
+
+        val bridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                val idx = readCount.coerceAtMost(snapshots.lastIndex)
+                readCount++
+                return snapshots[idx]
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControlIds.add(control.controlId)
+                return true
+            }
+        }
+
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            acceptTransitionWaitMs = 200L
+        )
+        val res = machine.executeDecision(
+            offerId = "dd_accept",
+            expectedFingerprint = parsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_ACCEPT,
+            adapter = doorDashAdapter,
+            bridge = bridge,
+            requireAcceptanceVerification = true,
+            extractFingerprint = { if (doorDashAdapter.isOfferScreen(it)) doorDashAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+
+        assertEquals(AutomationState.VERIFIED_ACCEPTED, res.finalState)
+        assertEquals(OfferStatus.ACCEPTED, res.resultingOfferStatus)
+        assertEquals(listOf("accept_cta"), tappedControlIds)
+        assertEquals(1, res.dispatchCount)
+    }
+
+    // 39. Uber Driver Auto Accept (Match / Tap to accept) and Auto Decline (X / Close)
+    @Test
+    fun test39_uberDriverAutoAcceptMatchAndAutoDeclineClose() = runTest {
+        val uberAdapter = UberEatsAdapter()
+        val matchOfferRaw = """
+            Trip Radar
+            Delivery
+            $14.50
+            Includes expected tip
+            18 mins (3.2 mi) total
+            Sweetgreen
+            Match
+        """.trimIndent()
+        val matchSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = matchOfferRaw,
+            controls = listOf(
+                CapturedControlNode("uber_dismiss_x", "✕", true, true, boundsLeft = 920, boundsTop = 120, boundsRight = 1030, boundsBottom = 230),
+                CapturedControlNode("uber_match_btn", "Match", true, true, boundsLeft = 60, boundsTop = 1980, boundsRight = 1020, boundsBottom = 2140)
+            )
+        )
+        val parsedMatch = uberAdapter.parseOffer(matchSnapshot, parser)
+
+        // Verify Accept / Match flow
+        val acceptTaps = mutableListOf<String>()
+        var acceptStep = 0
+        val acceptBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                return if (acceptStep == 0) matchSnapshot else CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.UBER_EATS.packageName,
+                    screenText = "Matching you to this request...",
+                    controls = emptyList()
+                )
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                acceptTaps.add(control.controlId)
+                acceptStep++
+                return true
+            }
+        }
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 50L,
+            acceptTransitionWaitMs = 100L
+        )
+        val acceptRes = machine.executeDecision(
+            offerId = "uber_accept",
+            expectedFingerprint = parsedMatch.fingerprint,
+            action = AutomationDecisionAction.AUTO_ACCEPT,
+            adapter = uberAdapter,
+            bridge = acceptBridge,
+            extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+        assertEquals(AutomationState.VERIFIED_ACCEPTED, acceptRes.finalState)
+        assertEquals(listOf("uber_match_btn"), acceptTaps)
+
+        // Verify Uber Decline via top-right "✕" button
+        val declineTaps = mutableListOf<String>()
+        var declineStep = 0
+        val declineBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                return if (declineStep == 0) matchSnapshot else CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.UBER_EATS.packageName,
+                    screenText = "You're online • Finding trips",
+                    controls = emptyList()
+                )
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                declineTaps.add(control.controlId)
+                declineStep++
+                return true
+            }
+        }
+        val declineRes = machine.executeDecision(
+            offerId = "uber_decline",
+            expectedFingerprint = parsedMatch.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = uberAdapter,
+            bridge = declineBridge,
+            requireDeclineConfirmation = true,
+            extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+        assertEquals(AutomationState.VERIFIED_DECLINED, declineRes.finalState)
+        assertEquals(listOf("uber_dismiss_x"), declineTaps)
+        assertEquals(1, declineRes.dispatchCount)
+    }
+
+    // 40. LiveAutomationCoordinator does NOT cancel in-flight 2-step DoorDash decline when intermediate frames arrive
+    @Test
+    fun test40_liveCoordinatorPreservesInFlightDoorDashTwoStepDecline() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val settingsStore = SettingsDataStore(context)
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = AutomationMode.FULL_AUTOMATION,
+                isPaused = false,
+                autoDeclineConfirmation = true
+            )
+        }
+        val selected = repository.getSelectedProfileOrDefault()
+        repository.saveProfile(selected.copy(autoAcceptEnabled = true, autoDeclineEnabled = true))
+
+        val offerRaw = """
+            Decline
+            $3.25
+            Guaranteed (incl. tips)
+            Popeyes
+            9.5 mi total
+            Accept
+        """.trimIndent()
+        val offerSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = offerRaw,
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true, boundsLeft = 800, boundsTop = 100, boundsRight = 1020, boundsBottom = 200),
+                CapturedControlNode("dd_accept", "Accept", true, true, boundsLeft = 60, boundsTop = 2000, boundsRight = 1020, boundsBottom = 2160)
+            )
+        )
+        val confirmSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Are you sure you want to decline this offer?\nDecline\nGo back",
+            controls = listOf(
+                CapturedControlNode("dd_go_back", "Go back", true, true, boundsLeft = 60, boundsTop = 1850, boundsRight = 1020, boundsBottom = 1960),
+                CapturedControlNode("dd_confirm_decline", "Decline", true, true, boundsLeft = 60, boundsTop = 2020, boundsRight = 1020, boundsBottom = 2160)
+            )
+        )
+        val idleSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Looking for orders...",
+            controls = emptyList()
+        )
+
+        val tappedIds = mutableListOf<String>()
+        var stage = 0
+        val fakeHardware = object : LivePlatformHardwareAccess {
+            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? = null
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = when (stage) {
+                0 -> offerSnap
+                1 -> confirmSnap
+                else -> idleSnap
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedIds.add(control.controlId)
+                stage++
+                return true
+            }
+        }
+
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(
+                cancellationIntervalMs = 20L,
+                declineVerificationIntervalMs = 20L,
+                transitionPollIntervalMs = 15L,
+                confirmDialogWaitMs = 200L
+            ),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        coordinator.onAccessibilityServiceConnected(fakeHardware)
+
+        // 1. Incoming low-scoring DoorDash offer triggers automatic 2-step Decline
+        coordinator.processLiveScreenSnapshot(offerSnap)
+
+        // 2. Simulate a transient DoorDash frame arriving mid-flight (must NOT cancel activeAutomationJob!)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Dasher map",
+                controls = emptyList()
+            )
+        )
+
+        // Wait up to 2.5s for background automation coroutine on Dispatchers.Default to finish both taps + verification
+        val deadline = System.currentTimeMillis() + 2_500L
+        while (System.currentTimeMillis() < deadline) {
+            val saved = repository.getAllOffersSnapshot().firstOrNull()
+            if (saved?.status == OfferStatus.DECLINED) break
+            Thread.sleep(35L)
+        }
+
+        val finalOffer = repository.getAllOffersSnapshot().firstOrNull()
+        assertNotNull(finalOffer)
+        assertEquals(OfferStatus.DECLINED, finalOffer!!.status)
+        assertEquals(listOf("dd_decline", "dd_confirm_decline"), tappedIds)
+    }
+
+    // 41. Exact screenshot scenario: DoorDash "This dash so far / This offer $14.25 / Continue dashing"
+    // must NOT create a bogus $1.00 offer card; it must reconcile the existing Panda Express card in place!
+    @Test
+    fun test41_doordashEarningsSummaryReconcilesExistingCardWithoutCreatingDuplicateOrOneDollarBug() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Incoming DoorDash 2-merchant stack with a background map "+$1.00" Peak Pay pill and "4 stops" (2 pickups + 2 dropoffs)
+        val initialOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                +$1.00
+                Decline
+                $14.25
+                Guaranteed (incl. tips)
+                Panda Express (3058)
+                7.2 mi total • 32 mins
+                2 pickups • 4 stops
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true),
+                CapturedControlNode("dd_accept", "Accept", true, true)
+            ),
+            capturedAt = now
+        )
+        assertTrue(doorDashAdapter.isOfferScreen(initialOfferSnap))
+        assertFalse("Background map +$1.00 peak pay must not trigger add-on mode", doorDashAdapter.isAddOnScreen(initialOfferSnap))
+
+        coordinator.processLiveScreenSnapshot(initialOfferSnap)
+        val capturedOffers = repository.getAllOffersSnapshot()
+        assertEquals(1, capturedOffers.size)
+        val originalCard = capturedOffers.first()
+        assertEquals("Panda Express (3058)", originalCard.merchantName)
+        assertEquals("Actual offer payout must be $14.25, NOT map +$1.00", 14.25, originalCard.offeredPayout, 0.01)
+        assertEquals("2 pickups + 4 stops must be 2 customer dropoffs, NOT 4x stack", 2, originalCard.dropoffCount)
+        assertTrue(originalCard.isStacked)
+
+        // 2. Active customer drop-off screens ("Sara T", "Krystal C") during delivery must NOT create $0.00 duplicate cards!
+        val saraCustomerScreen = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Deliver to
+                Sara T
+                Deliver by 7:25 PM
+                Leave at door
+                Complete delivery steps
+            """.trimIndent(),
+            capturedAt = now + 600_000L
+        )
+        val krystalCustomerScreen = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Deliver to
+                Krystal C
+                Deliver by 7:32 PM
+                Hand it to me
+                Contact customer
+            """.trimIndent(),
+            capturedAt = now + 1_200_000L
+        )
+        assertFalse("Active customer delivery screen (Sara T) must not be classified as an offer", doorDashAdapter.isOfferScreen(saraCustomerScreen))
+        assertFalse("Active customer delivery screen (Krystal C) must not be classified as an offer", doorDashAdapter.isOfferScreen(krystalCustomerScreen))
+
+        coordinator.processLiveScreenSnapshot(saraCustomerScreen)
+        coordinator.processLiveScreenSnapshot(krystalCustomerScreen)
+        assertEquals("Active customer screens must never duplicate or insert $0.00 cards", 1, repository.getAllOffersSnapshot().size)
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById(originalCard.id)!!.status)
+
+        // 3. Post-delivery DoorDash Earnings Summary (collapsed & expanded) with background +$1.00 map pill
+        val summaryCollapsed = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                +$1.00
+                This dash so far
+                $28.50
+                Offers accepted
+                1 out of 6
+                Total online time
+                1 hr 26 min
+                This offer
+                $14.25
+                Contains a priority offer from your Silver status
+                Continue dashing
+            """.trimIndent(),
+            capturedAt = now + 1_620_000L
+        )
+        val summaryExpanded = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                +$1.00
+                Offers accepted
+                1 out of 6
+                Total online time
+                1 hr 26 min
+                This offer ^
+                $14.25
+                DoorDash pay
+                Base pay
+                $4.50
+                Customer tips
+                Panda Express (3058)
+                $5.00
+                Top's China (Chester)
+                $4.75
+                Contains a priority offer from your Silver status
+                Continue dashing
+            """.trimIndent(),
+            capturedAt = now + 1_680_000L
+        )
+
+        assertFalse("Collapsed DoorDash earnings summary must NEVER trigger isOfferScreen", doorDashAdapter.isOfferScreen(summaryCollapsed))
+        assertFalse("Expanded DoorDash earnings summary must NEVER trigger isOfferScreen", doorDashAdapter.isOfferScreen(summaryExpanded))
+        assertTrue(doorDashAdapter.isEarningsSummaryScreen(summaryCollapsed))
+        assertTrue(doorDashAdapter.isEarningsSummaryScreen(summaryExpanded))
+        assertEquals(14.25, doorDashAdapter.extractCompletedOfferPayout(summaryCollapsed)!!, 0.01)
+        assertEquals(14.25, doorDashAdapter.extractCompletedOfferPayout(summaryExpanded)!!, 0.01)
+
+        coordinator.processLiveScreenSnapshot(summaryCollapsed)
+        coordinator.processLiveScreenSnapshot(summaryExpanded)
+
+        val finalOffers = repository.getAllOffersSnapshot()
+        assertEquals("Still exactly 1 offer card — updated in place with zero duplicates", 1, finalOffers.size)
+        val reconciled = finalOffers.first()
+        assertEquals(originalCard.id, reconciled.id)
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, reconciled.status)
+        assertEquals(14.25, reconciled.effectivePayout, 0.01)
+        assertNull("Overlay must be hidden on post-delivery summary", coordinator.liveOverlay.value)
+    }
+
+    // 42. Progressive offer updates (incomplete/hold frame -> accurate payout & mileage frame)
+    // must update the SAME offer card in place instead of creating duplicates
+    @Test
+    fun test42_progressiveOfferRefinementUpdatesSameCardInPlaceWithAccurateAmount() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // Frame 1: Initial partial read before mileage & final offer amount finished rendering
+        val partialFrame = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Decline
+                $6.50
+                Chipotle Mexican Grill
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true),
+                CapturedControlNode("dd_accept", "Accept", true, true)
+            ),
+            capturedAt = now
+        )
+        coordinator.processLiveScreenSnapshot(partialFrame)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        val cardId = repository.getAllOffersSnapshot().first().id
+        assertEquals(OfferStatus.NEEDS_REVIEW, repository.getOfferById(cardId)!!.status)
+
+        // Frame 2 (600ms later): Full offer finishes loading with accurate payout ($11.75) and mileage (3.4 mi)
+        val completeFrame = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                +$1.00
+                Decline
+                $11.75
+                Guaranteed (incl. tips)
+                Chipotle Mexican Grill
+                3.4 mi total • 18 mins
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true),
+                CapturedControlNode("dd_accept", "Accept", true, true)
+            ),
+            capturedAt = now + 600L
+        )
+        coordinator.processLiveScreenSnapshot(completeFrame)
+
+        val allOffers = repository.getAllOffersSnapshot()
+        assertEquals("Offer card must update in place instead of duplicating", 1, allOffers.size)
+        val updated = allOffers.first()
+        assertEquals(cardId, updated.id)
+        assertEquals(11.75, updated.offeredPayout, 0.01)
+        assertEquals(3.4, updated.listedMileage, 0.01)
+        assertEquals(OfferStatus.OFFER_VERIFIED, updated.status)
+        assertTrue("Smart Rating must be recalculated on the updated card", updated.smartRating >= 80)
     }
 }

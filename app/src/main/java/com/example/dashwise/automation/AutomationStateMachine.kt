@@ -34,8 +34,6 @@ data class AutomationExecutionResult(
 
 /**
  * Abstraction for platform UI observation & single-dispatch interaction.
- * In Creator-Program compliant mode, this operates on DashWise's simulated/in-app sandbox
- * without requiring BIND_ACCESSIBILITY_SERVICE.
  */
 interface PlatformActionBridge {
     suspend fun readCurrentSnapshot(): CapturedScreenSnapshot
@@ -47,12 +45,17 @@ interface PlatformActionBridge {
  * - Binds every decision to the exact offer fingerprint (prevents stale accept/decline)
  * - Enforces a user-cancellable interval before dispatching any action
  * - Never dispatches more than once per action (no infinite retry loops)
+ * - Supports DoorDash 2-step Decline -> Confirm Decline (waits for confirmation dialog to animate in)
+ * - Supports Uber Driver Accept / Match and single-tap X / Close / Decline
  * - Uses two fresh readable foreground checks (1.5-2.5s apart) to verify decline exit
  * - Never treats blank screens, lost foreground, errors, or unrelated transitions as proof
  */
 class AutomationStateMachine(
     private val cancellationIntervalMs: Long = 800L,
     private val declineVerificationIntervalMs: Long = 1_800L,
+    private val transitionPollIntervalMs: Long = 250L,
+    private val confirmDialogWaitMs: Long = 2_250L,
+    private val acceptTransitionWaitMs: Long = 2_500L,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     @Volatile
@@ -70,6 +73,7 @@ class AutomationStateMachine(
         bridge: PlatformActionBridge,
         requireDeclineConfirmation: Boolean = true,
         requireAcceptanceVerification: Boolean = true,
+        onBeforeTapDispatch: (suspend () -> Unit)? = null,
         extractFingerprint: (CapturedScreenSnapshot) -> String?
     ): AutomationExecutionResult {
         val timeline = mutableListOf<Pair<String, String>>()
@@ -153,6 +157,7 @@ class AutomationStateMachine(
                 bridge = bridge,
                 requestedAt = requestedAt,
                 requireVerification = requireAcceptanceVerification,
+                onBeforeTapDispatch = onBeforeTapDispatch,
                 timeline = timeline
             )
             AutomationDecisionAction.AUTO_DECLINE -> runAutoDecline(
@@ -162,6 +167,7 @@ class AutomationStateMachine(
                 bridge = bridge,
                 requestedAt = requestedAt,
                 requireDeclineConfirmation = requireDeclineConfirmation,
+                onBeforeTapDispatch = onBeforeTapDispatch,
                 extractFingerprint = extractFingerprint,
                 timeline = timeline
             )
@@ -185,9 +191,10 @@ class AutomationStateMachine(
         bridge: PlatformActionBridge,
         requestedAt: Long,
         requireVerification: Boolean,
+        onBeforeTapDispatch: (suspend () -> Unit)?,
         timeline: MutableList<Pair<String, String>>
     ): AutomationExecutionResult {
-        val acceptControl = preTapSnapshot.findControl("accept", "claim")
+        val acceptControl = adapter.findAcceptControl(preTapSnapshot)
             ?: run {
                 timeline += "CONTROL_MISSING" to "Accept control missing or disabled"
                 return AutomationExecutionResult(
@@ -203,9 +210,12 @@ class AutomationStateMachine(
                 )
             }
 
+        // Hide floating overlay before dispatching tap so it can never intercept touches
+        onBeforeTapDispatch?.invoke()
+
         val tapAt = clock()
         val dispatched = bridge.dispatchTap(acceptControl)
-        timeline += "TAP" to "Dispatched Accept tap once (success=$dispatched)"
+        timeline += "TAP" to "Dispatched Accept tap once ('${acceptControl.label}', success=$dispatched)"
         if (!dispatched) {
             return AutomationExecutionResult(
                 finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
@@ -236,11 +246,18 @@ class AutomationStateMachine(
             )
         }
 
-        val postSnapshot = bridge.readCurrentSnapshot()
-        val isReliable = postSnapshot.isReadableForeground &&
-            !postSnapshot.isBlankOrError &&
-            adapter.matchesPackage(postSnapshot.packageName) &&
-            adapter.isAcceptedPickupTransition(postSnapshot)
+        // Poll briefly for platform transition into pickup/navigation screen (instant exit when already transitioned)
+        var postSnapshot = bridge.readCurrentSnapshot()
+        var isReliable = isReliableAcceptTransition(postSnapshot, adapter)
+        if (!isReliable && transitionPollIntervalMs > 0L && acceptTransitionWaitMs > 0L) {
+            var waited = 0L
+            while (!isReliable && waited < acceptTransitionWaitMs) {
+                delay(transitionPollIntervalMs)
+                waited += transitionPollIntervalMs
+                postSnapshot = bridge.readCurrentSnapshot()
+                isReliable = isReliableAcceptTransition(postSnapshot, adapter)
+            }
+        }
 
         return if (isReliable) {
             val verifiedAt = clock()
@@ -272,6 +289,16 @@ class AutomationStateMachine(
         }
     }
 
+    private fun isReliableAcceptTransition(
+        snapshot: CapturedScreenSnapshot,
+        adapter: PlatformAdapter
+    ): Boolean {
+        return snapshot.isReadableForeground &&
+            !snapshot.isBlankOrError &&
+            adapter.matchesPackage(snapshot.packageName) &&
+            adapter.isAcceptedPickupTransition(snapshot)
+    }
+
     private suspend fun runAutoDecline(
         preTapSnapshot: CapturedScreenSnapshot,
         expectedFingerprint: String,
@@ -279,10 +306,11 @@ class AutomationStateMachine(
         bridge: PlatformActionBridge,
         requestedAt: Long,
         requireDeclineConfirmation: Boolean,
+        onBeforeTapDispatch: (suspend () -> Unit)?,
         extractFingerprint: (CapturedScreenSnapshot) -> String?,
         timeline: MutableList<Pair<String, String>>
     ): AutomationExecutionResult {
-        val declineControl = preTapSnapshot.findControl("decline", "dismiss", "reject")
+        val declineControl = adapter.findDeclineControl(preTapSnapshot)
             ?: run {
                 timeline += "CONTROL_MISSING" to "Decline control missing or disabled"
                 return AutomationExecutionResult(
@@ -298,10 +326,13 @@ class AutomationStateMachine(
                 )
             }
 
+        // Hide floating overlay before tapping so top-right Decline / X buttons are unobstructed
+        onBeforeTapDispatch?.invoke()
+
         val tapAt = clock()
         val dispatched = bridge.dispatchTap(declineControl)
         var dispatchCount = 1
-        timeline += "TAP" to "Dispatched Decline tap once (success=$dispatched)"
+        timeline += "TAP" to "Dispatched Decline tap once ('${declineControl.label}', success=$dispatched)"
         if (!dispatched) {
             return AutomationExecutionResult(
                 finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
@@ -316,10 +347,29 @@ class AutomationStateMachine(
             )
         }
 
-        // Check for decline confirmation dialog
+        // Step 2 (DoorDash 2-step decline): wait briefly for confirmation modal to animate in OR offer to exit (Uber 1-tap)
         var confirmDispatchedAt: Long? = null
-        val afterDeclineSnapshot = bridge.readCurrentSnapshot()
+        var afterDeclineSnapshot = bridge.readCurrentSnapshot()
+        if (!adapter.isDeclineConfirmationDialog(afterDeclineSnapshot) &&
+            !isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint) &&
+            transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L
+        ) {
+            var waited = 0L
+            while (waited < confirmDialogWaitMs) {
+                delay(transitionPollIntervalMs)
+                waited += transitionPollIntervalMs
+                afterDeclineSnapshot = bridge.readCurrentSnapshot()
+                if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot) ||
+                    isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
+                ) {
+                    break
+                }
+            }
+        }
+
+        val usedPreCheckAsCheck1: Boolean
         if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot)) {
+            usedPreCheckAsCheck1 = false
             if (!requireDeclineConfirmation) {
                 timeline += "CONFIRM_HELD" to "Decline confirmation dialog present but auto-confirm is off"
                 return AutomationExecutionResult(
@@ -334,7 +384,7 @@ class AutomationStateMachine(
                     reason = "Awaiting manual confirmation on decline dialog"
                 )
             }
-            val confirmControl = afterDeclineSnapshot.findControl("confirm", "decline order", "decline", "yes")
+            val confirmControl = adapter.findDeclineConfirmControl(afterDeclineSnapshot)
             if (confirmControl == null) {
                 timeline += "CONFIRM_CONTROL_MISSING" to "Confirmation control not found"
                 return AutomationExecutionResult(
@@ -352,7 +402,7 @@ class AutomationStateMachine(
             confirmDispatchedAt = clock()
             val confirmOk = bridge.dispatchTap(confirmControl)
             dispatchCount += 1
-            timeline += "DECLINE_CONFIRM" to "Dispatched decline confirmation once (success=$confirmOk)"
+            timeline += "DECLINE_CONFIRM" to "Dispatched decline confirmation once ('${confirmControl.label}', success=$confirmOk)"
             if (!confirmOk) {
                 return AutomationExecutionResult(
                     finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
@@ -366,11 +416,23 @@ class AutomationStateMachine(
                     reason = "Confirmation tap dispatch failed"
                 )
             }
+        } else {
+            usedPreCheckAsCheck1 = isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
         }
 
         // Two fresh readable foreground checks separated by ~1.5-2.5s to verify confirmed offer exit
-        val check1 = bridge.readCurrentSnapshot()
-        val check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+        var check1 = if (usedPreCheckAsCheck1) afterDeclineSnapshot else bridge.readCurrentSnapshot()
+        var check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+        if (!check1Valid && transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L) {
+            var waited = 0L
+            val maxSettle = 1_500L
+            while (!check1Valid && waited < maxSettle) {
+                delay(transitionPollIntervalMs)
+                waited += transitionPollIntervalMs
+                check1 = bridge.readCurrentSnapshot()
+                check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+            }
+        }
         if (!check1Valid) {
             timeline += "VERIFY_CHECK_1_FAILED" to "First post-decline foreground check did not verify exit"
             return AutomationExecutionResult(

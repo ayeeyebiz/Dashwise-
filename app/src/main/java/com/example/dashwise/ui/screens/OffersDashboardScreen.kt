@@ -136,6 +136,8 @@ fun OffersDashboardScreen(
                 mode = settings.effectiveAutomationMode,
                 profileName = selectedProfile.name,
                 useCustomRules = selectedProfile.customRatingBalanceEnabled,
+                autoAcceptEnabled = selectedProfile.autoAcceptEnabled,
+                autoDeclineEnabled = selectedProfile.autoDeclineEnabled,
                 isPaused = settings.isPaused,
                 onTogglePause = onTogglePause
             )
@@ -407,6 +409,8 @@ private fun AutomationStatusCard(
     mode: AutomationMode,
     profileName: String,
     useCustomRules: Boolean,
+    autoAcceptEnabled: Boolean,
+    autoDeclineEnabled: Boolean,
     isPaused: Boolean,
     onTogglePause: () -> Unit
 ) {
@@ -416,6 +420,18 @@ private fun AutomationStatusCard(
         AutomationMode.AUTO_DECLINE -> DashOrange
         AutomationMode.MONITORING_ONLY -> DashYellow
         AutomationMode.PAUSED -> DashRed
+    }
+    val activeActionsText = when (mode) {
+        AutomationMode.PAUSED -> "Paused"
+        AutomationMode.MONITORING_ONLY -> "Monitor Only"
+        AutomationMode.AUTO_ACCEPT -> if (autoAcceptEnabled) "Accept ON" else "Accept Off in Profile"
+        AutomationMode.AUTO_DECLINE -> if (autoDeclineEnabled) "Decline ON" else "Decline Off in Profile"
+        AutomationMode.FULL_AUTOMATION -> when {
+            autoAcceptEnabled && autoDeclineEnabled -> "Accept & Decline ON"
+            autoAcceptEnabled -> "Accept ON"
+            autoDeclineEnabled -> "Decline ON"
+            else -> "Auto Off in Profile"
+        }
     }
 
     MidnightCard(
@@ -445,7 +461,7 @@ private fun AutomationStatusCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Profile: $profileName • ${if (useCustomRules) "Custom Rules" else "Smart Engine"}",
+                    text = "$profileName • $activeActionsText • ${if (useCustomRules) "Custom" else "Smart"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MidnightTextSecondary,
                     maxLines = 1,

@@ -1,7 +1,10 @@
 package com.example.dashwise.services
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -17,9 +20,12 @@ import kotlin.coroutines.resume
 /**
  * Real Android AccessibilityService scoped strictly to DoorDash, Uber Eats, and Shipt.
  * - Reads live accessibility node trees across ALL interactive windows (including Uber Driver
- *   floating offer overlays and DoorDash modal offer sheets).
+ *   floating offer overlays and DoorDash modal offer/decline confirmation sheets).
+ * - Aggregates descendant text labels on clickable container buttons (Compose / FrameLayout / LinearLayout)
+ *   and records screen bounds for every interactive control.
  * - Captures on-demand API 30+ screenshots strictly inside authorized platform foregrounds for ML Kit OCR fallback.
- * - Dispatches single verified ACTION_CLICK taps for Accept / Decline / Confirm controls.
+ * - Dispatches single verified ACTION_CLICK taps (with gesture-tap fallback on exact button bounds when
+ *   custom DoorDash/Uber buttons ignore ACTION_CLICK).
  * - Never stores customer addresses, PINs, signatures, or screenshots.
  */
 class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwareAccess {
@@ -29,6 +35,9 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         private const val MAX_TREE_DEPTH = 26
         private const val MAX_NODES_PER_WINDOW = 260
         private const val MAX_TOTAL_NODES = 480
+        private val ACTION_TEXT_HINTS = listOf(
+            "accept", "decline", "confirm", "match", "claim", "dismiss", "reject", "close", "no thanks", "yes", "go back", "cancel", "x", "✕", "×"
+        )
     }
 
     private val coordinator: LiveAutomationCoordinator?
@@ -93,16 +102,80 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
         val roots = collectTargetRoots(preferredPackage = null, preferredWindowId = -1, eventSourceRoot = null).second
+        var matchedBoundsRect: Rect? = null
+
         for (root in roots) {
             val target = findMatchingClickableNode(root, control)
             if (target != null) {
+                val rect = Rect()
+                target.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) {
+                    matchedBoundsRect = rect
+                }
+                val clicked = performClickUpTree(target)
+                if (clicked) return true
+            }
+        }
+
+        // Fallback: dispatch a precise single-finger accessibility gesture tap at the control's center bounds
+        // (essential for custom DoorDash / Uber Driver Compose & animated buttons that ignore ACTION_CLICK)
+        val cx: Float
+        val cy: Float
+        if (matchedBoundsRect != null && matchedBoundsRect.width() > 0 && matchedBoundsRect.height() > 0) {
+            cx = matchedBoundsRect.exactCenterX()
+            cy = matchedBoundsRect.exactCenterY()
+        } else if (control.hasValidBounds) {
+            cx = control.centerX
+            cy = control.centerY
+        } else {
+            return false
+        }
+
+        return dispatchSingleTapGesture(cx, cy)
+    }
+
+    private fun performClickUpTree(startNode: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = startNode
+        var hops = 0
+        while (current != null && hops < 4) {
+            if (current.isEnabled && (current.isClickable || hasClickAction(current))) {
                 val ok = runCatching {
-                    target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }.getOrDefault(false)
                 if (ok) return true
             }
+            current = current.parent
+            hops++
         }
         return false
+    }
+
+    private suspend fun dispatchSingleTapGesture(x: Float, y: Float): Boolean {
+        if (x <= 0f || y <= 0f) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        return suspendCancellableCoroutine { cont ->
+            val started = runCatching {
+                dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+            }.getOrDefault(false)
+            if (!started && cont.isActive) {
+                cont.resume(false)
+            }
+        }
     }
 
     override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
@@ -180,7 +253,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     /**
      * Collects all interactive root nodes belonging to the target delivery platform,
      * prioritizing floating offer overlay windows, the event's source window, and highest z-layer
-     * so offer cards are always scanned before underlying map views.
+     * so offer cards and decline confirmation sheets are always scanned before underlying map views.
      */
     private fun collectTargetRoots(
         preferredPackage: String?,
@@ -208,7 +281,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         val roots = mutableListOf<AccessibilityNodeInfo>()
         val seenWindowIds = mutableSetOf<Int>()
 
-        // 1. Scan matching interactive windows sorted: event window first, then overlays, then highest layer
+        // 1. Scan matching interactive windows sorted: event window first, then highest z-layer, then active
         val matchingWindows = allWindows
             .filter { w ->
                 val pkg = w.root?.packageName?.toString()
@@ -266,11 +339,33 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
         val lines = mutableListOf<String>()
         val controls = mutableListOf<CapturedControlNode>()
+        val seenControlKeys = mutableSetOf<String>()
         var totalVisited = 0
 
         for (root in roots) {
             if (totalVisited >= MAX_TOTAL_NODES) break
             var windowVisited = 0
+
+            fun recordControl(node: AccessibilityNodeInfo, label: String, seqId: Int) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val viewId = node.viewIdResourceName ?: "node_$seqId"
+                val key = "$viewId|${label.lowercase()}|${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                if (seenControlKeys.add(key)) {
+                    controls.add(
+                        CapturedControlNode(
+                            controlId = viewId,
+                            label = label,
+                            isClickable = true,
+                            isEnabled = node.isEnabled,
+                            boundsLeft = rect.left,
+                            boundsTop = rect.top,
+                            boundsRight = rect.right,
+                            boundsBottom = rect.bottom
+                        )
+                    )
+                }
+            }
 
             fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
                 if (node == null || depth > MAX_TREE_DEPTH || windowVisited >= MAX_NODES_PER_WINDOW || totalVisited >= MAX_TOTAL_NODES) {
@@ -281,7 +376,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                val label = text.ifEmpty { desc }
+                val ownLabel = text.ifEmpty { desc }
 
                 if (text.isNotEmpty() && lines.lastOrNull() != text) {
                     lines.add(text)
@@ -290,15 +385,22 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     lines.add(desc)
                 }
 
-                if (node.isClickable && node.isEnabled && (label.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty())) {
-                    controls.add(
-                        CapturedControlNode(
-                            controlId = node.viewIdResourceName ?: "node_$totalVisited",
-                            label = label,
-                            isClickable = true,
-                            isEnabled = node.isEnabled
-                        )
-                    )
+                val isNodeClickable = node.isClickable || hasClickAction(node)
+                if (isNodeClickable && node.isEnabled) {
+                    // Aggregate descendant labels for wrapper buttons (DoorDash / Uber Compose & FrameLayout buttons!)
+                    val effectiveLabel = ownLabel.ifEmpty { collectDescendantLabel(node, maxDepth = 4) }
+                    if (effectiveLabel.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty()) {
+                        recordControl(node, effectiveLabel, totalVisited)
+                    }
+                } else if (ownLabel.isNotEmpty() && isLikelyActionLabel(ownLabel)) {
+                    // Non-clickable TextView inside a clickable parent button -> capture clickable parent or self bounds
+                    val clickableParent = findClickableSelfOrParent(node)
+                    if (clickableParent != null && clickableParent.isEnabled) {
+                        recordControl(clickableParent, ownLabel, totalVisited)
+                    } else if (node.isEnabled) {
+                        // Even if custom view doesn't report isClickable, capture its screen bounds for gesture tap fallback
+                        recordControl(node, ownLabel, totalVisited)
+                    }
                 }
 
                 for (i in 0 until node.childCount) {
@@ -320,23 +422,80 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         )
     }
 
+    private fun hasClickAction(node: AccessibilityNodeInfo): Boolean {
+        return runCatching {
+            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+        }.getOrDefault(false)
+    }
+
+    private fun isLikelyActionLabel(label: String): Boolean {
+        if (label.length > 36) return false
+        val lower = label.lowercase().trim()
+        return ACTION_TEXT_HINTS.any { hint ->
+            lower == hint || lower.contains(hint)
+        }
+    }
+
+    private fun collectDescendantLabel(root: AccessibilityNodeInfo, maxDepth: Int): String {
+        val parts = mutableListOf<String>()
+        fun walk(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > maxDepth || parts.size >= 4) return
+            val t = n.text?.toString()?.trim().orEmpty()
+            val c = n.contentDescription?.toString()?.trim().orEmpty()
+            val best = t.ifEmpty { c }
+            if (best.isNotEmpty() && parts.none { it.equals(best, ignoreCase = true) }) {
+                parts.add(best)
+            }
+            for (i in 0 until n.childCount) {
+                walk(n.getChild(i), d + 1)
+            }
+        }
+        for (i in 0 until root.childCount) {
+            walk(root.getChild(i), 1)
+        }
+        return parts.joinToString(" ").trim()
+    }
+
     private fun findMatchingClickableNode(
         root: AccessibilityNodeInfo,
         target: CapturedControlNode
     ): AccessibilityNodeInfo? {
         var visited = 0
+        val targetBounds = Rect(target.boundsLeft, target.boundsTop, target.boundsRight, target.boundsBottom)
+
         fun search(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
             if (node == null || depth > MAX_TREE_DEPTH || visited >= MAX_TOTAL_NODES) return null
             visited++
 
             val viewId = node.viewIdResourceName.orEmpty()
-            val label = (node.text?.toString()?.trim().orEmpty())
+            val ownLabel = (node.text?.toString()?.trim().orEmpty())
                 .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+            val descendantLabel = if (ownLabel.isEmpty() && (node.isClickable || hasClickAction(node))) {
+                collectDescendantLabel(node, maxDepth = 4)
+            } else {
+                ""
+            }
+            val effectiveLabel = ownLabel.ifEmpty { descendantLabel }
 
-            val idMatches = target.controlId.isNotEmpty() && !target.controlId.startsWith("node_") && viewId == target.controlId
-            val labelMatches = target.label.isNotEmpty() && label.equals(target.label, ignoreCase = true)
+            val idMatches = target.controlId.isNotEmpty() &&
+                !target.controlId.startsWith("node_") &&
+                viewId == target.controlId
+            val labelMatches = target.label.isNotEmpty() &&
+                (effectiveLabel.equals(target.label, ignoreCase = true) ||
+                    (effectiveLabel.length <= 36 && effectiveLabel.contains(target.label, ignoreCase = true)))
 
-            if (idMatches || labelMatches) {
+            val boundsMatch = if (target.hasValidBounds) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                kotlin.math.abs(rect.left - targetBounds.left) <= 24 &&
+                    kotlin.math.abs(rect.top - targetBounds.top) <= 24 &&
+                    kotlin.math.abs(rect.right - targetBounds.right) <= 24 &&
+                    kotlin.math.abs(rect.bottom - targetBounds.bottom) <= 24
+            } else {
+                false
+            }
+
+            if ((idMatches && (labelMatches || target.label.isEmpty() || boundsMatch)) || labelMatches || (boundsMatch && (node.isClickable || hasClickAction(node)))) {
                 val clickable = findClickableSelfOrParent(node)
                 if (clickable != null && clickable.isEnabled) return clickable
             }
@@ -353,8 +512,8 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     private fun findClickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = node
         var hops = 0
-        while (current != null && hops < 4) {
-            if (current.isClickable && current.isEnabled) return current
+        while (current != null && hops < 5) {
+            if ((current.isClickable || hasClickAction(current)) && current.isEnabled) return current
             current = current.parent
             hops++
         }

@@ -6,14 +6,28 @@ import com.example.dashwise.parser.ParsedOffer
 
 /**
  * Structured representation of UI controls and text nodes from a platform offer screen.
- * Keeps platform adapters decoupled from Android framework services and 100% unit-testable.
+ * Includes optional screen bounds so AccessibilityService can dispatch a gesture tap fallback
+ * if a custom DoorDash/Uber button ignores ACTION_CLICK.
  */
 data class CapturedControlNode(
     val controlId: String,
     val label: String,
     val isClickable: Boolean,
-    val isEnabled: Boolean
-)
+    val isEnabled: Boolean,
+    val boundsLeft: Int = 0,
+    val boundsTop: Int = 0,
+    val boundsRight: Int = 0,
+    val boundsBottom: Int = 0
+) {
+    val hasValidBounds: Boolean
+        get() = boundsRight > boundsLeft && boundsBottom > boundsTop
+
+    val centerX: Float
+        get() = (boundsLeft + boundsRight) / 2f
+
+    val centerY: Float
+        get() = (boundsTop + boundsBottom) / 2f
+}
 
 data class CapturedScreenSnapshot(
     val packageName: String,
@@ -24,12 +38,32 @@ data class CapturedScreenSnapshot(
     val capturedAt: Long = System.currentTimeMillis()
 ) {
     fun findControl(vararg keywords: String): CapturedControlNode? {
-        return controls.firstOrNull { node ->
-            node.isClickable && node.isEnabled && keywords.any { kw ->
+        return findControlExcluding(keywords = keywords.toList(), excludeKeywords = emptyList())
+    }
+
+    fun findControlExcluding(
+        keywords: List<String>,
+        excludeKeywords: List<String> = emptyList()
+    ): CapturedControlNode? {
+        val eligible = controls.filter { node ->
+            node.isClickable && node.isEnabled && excludeKeywords.none { ex ->
+                node.label.contains(ex, ignoreCase = true) ||
+                    node.controlId.contains(ex, ignoreCase = true)
+            }
+        }
+        // Prefer exact label match first, then substring/viewId match
+        for (kw in keywords) {
+            val exact = eligible.firstOrNull { it.label.trim().equals(kw, ignoreCase = true) }
+            if (exact != null) return exact
+        }
+        for (kw in keywords) {
+            val partial = eligible.firstOrNull { node ->
                 node.label.contains(kw, ignoreCase = true) ||
                     node.controlId.contains(kw, ignoreCase = true)
             }
+            if (partial != null) return partial
         }
+        return null
     }
 }
 
@@ -41,6 +75,23 @@ interface PlatformAdapter {
     fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean
     fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean
+    fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean = false
+    fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? = null
+    fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
+        snapshot.findControlExcluding(
+            keywords = listOf("accept", "claim"),
+            excludeKeywords = listOf("acceptance rate", "offers accepted", "decline", "cancel", "reject", "dismiss")
+        )
+    fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
+        snapshot.findControlExcluding(
+            keywords = listOf("decline", "dismiss", "reject", "close"),
+            excludeKeywords = listOf("accept", "claim", "match")
+        )
+    fun findDeclineConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
+        snapshot.findControlExcluding(
+            keywords = listOf("decline offer", "decline order", "confirm decline", "yes, decline", "confirm_decline", "confirm", "decline", "yes"),
+            excludeKeywords = listOf("go back", "cancel", "keep", "resume", "accept", "acceptance rate", "no, ")
+        )
     fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer
 }
 
@@ -48,58 +99,161 @@ class DoorDashAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.DOORDASH
     override val packageName: String = DeliveryPlatform.DOORDASH.packageName
 
+    companion object {
+        private val STANDALONE_ACCEPT_WORD = Regex("""\baccept\b""", RegexOption.IGNORE_CASE)
+        private val STANDALONE_DECLINE_WORD = Regex("""\bdecline\b""", RegexOption.IGNORE_CASE)
+        private val ADDON_PLUS_MILES = Regex("""\+\s*\d{1,2}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val THIS_OFFER_PAYOUT_REGEX = Regex(
+            """this\s+offer[\s\^v⌄⌃•:\-]*\$\s*(\d{1,4}(?:\.\d{1,2})?)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val BASE_PAY_REGEX = Regex("""base\s+pay\D{0,16}\$\s*(\d{1,4}(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+        private val TIPS_SECTION_MONEY_REGEX = Regex("""\$\s*(\d{1,4}(?:\.\d{1,2})?)""")
+    }
+
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
         if (isDeclineConfirmationDialog(snapshot)) return false
-        if (isNonOfferDasherScreen(lower) && snapshot.findControl("accept") == null) return false
+        if (isEarningsSummaryScreen(snapshot)) return false
+
+        val hasAcceptControl = findAcceptControl(snapshot) != null
+        val hasDeclineControl = findDeclineControl(snapshot) != null
+        if (isNonOfferDasherScreen(lower) && !hasAcceptControl) return false
 
         val hasMoney = lower.contains("$")
         val hasMiles = lower.contains(" mi") || lower.contains("mile")
-        val hasAcceptControl = snapshot.findControl("accept") != null
-        val hasDeclineControl = snapshot.findControl("decline") != null
-        val hasOfferCue = hasAcceptControl ||
+        val hasAcceptWord = STANDALONE_ACCEPT_WORD.containsMatchIn(lower)
+        val hasDeclineWord = STANDALONE_DECLINE_WORD.containsMatchIn(lower)
+        val hasStrongOfferCue = hasAcceptControl ||
             hasDeclineControl ||
-            lower.contains("accept") ||
-            lower.contains("decline") ||
+            hasAcceptWord ||
+            hasDeclineWord ||
             lower.contains("new order") ||
             lower.contains("add to your route") ||
             lower.contains("on your route") ||
             lower.contains("guaranteed") ||
             lower.contains("incl. tips") ||
             lower.contains("total will be higher") ||
-            lower.contains("high paying offer") ||
-            lower.contains("deliver by")
+            lower.contains("total may be higher") ||
+            lower.contains("high paying offer")
 
-        // Allow OCR fallback if Accept + Decline or Accept + mileage are present even when $ isn't in Accessibility text
-        return (hasMoney && hasOfferCue) ||
+        // Require money + a real offer cue (never trigger on active delivery "Deliver by" or "Offers accepted" alone).
+        // Allow OCR fallback only when genuine Accept + (Decline or mileage) controls are present.
+        return (hasMoney && hasStrongOfferCue) ||
             (hasAcceptControl && (hasDeclineControl || hasMiles)) ||
-            (lower.contains("accept") && lower.contains("decline") && hasMiles)
+            (hasAcceptWord && hasDeclineWord && hasMiles)
+    }
+
+    override fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        val lower = snapshot.screenText.lowercase()
+        val hasContinueDashing = lower.contains("continue dashing")
+        val hasThisDashSoFar = lower.contains("this dash so far")
+        val hasOffersAccepted = lower.contains("offers accepted")
+        val hasTotalOnlineTime = lower.contains("total online time")
+        val hasPayBreakdown = (lower.contains("doordash pay") && lower.contains("base pay")) ||
+            (lower.contains("base pay") && lower.contains("customer tips"))
+        val hasThisOfferTotal = lower.contains("this offer") && (hasContinueDashing || hasThisDashSoFar || hasPayBreakdown || hasOffersAccepted)
+
+        return hasContinueDashing ||
+            hasThisDashSoFar ||
+            hasThisOfferTotal ||
+            hasPayBreakdown ||
+            (hasOffersAccepted && hasTotalOnlineTime)
+    }
+
+    override fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? {
+        // 1. Prefer the exact "This offer $XX.XX" figure (never "This dash so far" cumulative total or map +$1.00 peak pay)
+        THIS_OFFER_PAYOUT_REGEX.find(snapshot.screenText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { payout ->
+            if (payout in 1.0..350.0) return payout
+        }
+
+        // 2. Fallback: sum "Base pay" + individual amounts under "Customer tips" if expanded
+        val basePay = BASE_PAY_REGEX.find(snapshot.screenText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        val tipsIdx = snapshot.screenText.indexOf("customer tips", ignoreCase = true)
+        if (basePay != null && basePay > 0.0 && tipsIdx >= 0) {
+            val tipsSection = snapshot.screenText.substring(tipsIdx)
+            val tipSum = TIPS_SECTION_MONEY_REGEX.findAll(tipsSection)
+                .mapNotNull { it.groupValues.getOrNull(1)?.toDoubleOrNull() }
+                .filter { it in 0.0..200.0 }
+                .sum()
+            val total = basePay + tipSum
+            if (total in 1.0..350.0) return total
+        }
+        return null
     }
 
     private fun isNonOfferDasherScreen(lower: String): Boolean {
         return lower.contains("dash ended") ||
+            lower.contains("end dash") ||
+            lower.contains("continue dashing") ||
+            lower.contains("this dash so far") ||
+            lower.contains("offers accepted") ||
+            lower.contains("total online time") ||
+            lower.contains("doordash pay") ||
+            lower.contains("customer tips") ||
             lower.contains("confirm pickup") ||
             lower.contains("arrived at store") ||
+            lower.contains("arrived at customer") ||
             lower.contains("complete delivery steps") ||
+            lower.contains("complete delivery") ||
             lower.contains("take photo of receipt") ||
-            lower.contains("end dash")
+            lower.contains("take drop-off photo") ||
+            lower.contains("take photo") ||
+            lower.contains("drop-off instructions") ||
+            lower.contains("dropoff instructions") ||
+            lower.contains("contact customer") ||
+            lower.contains("call customer") ||
+            lower.contains("text customer") ||
+            lower.contains("jump to this task") ||
+            lower.contains("current task") ||
+            lower.contains("looking for orders") ||
+            lower.contains("hotspots nearby") ||
+            lower.contains("pause orders") ||
+            (lower.contains("deliver to") && !lower.contains("guaranteed") && !lower.contains("incl. tips")) ||
+            ((lower.contains("leave at door") || lower.contains("hand it to me")) && !lower.contains("$"))
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("add to your route") ||
+        if (lower.contains("add to your route") ||
             lower.contains("on your route") ||
             lower.contains("add-on") ||
-            lower.contains("+$")
+            lower.contains("additional order") ||
+            lower.contains("additional delivery")
+        ) {
+            return true
+        }
+        // Only treat "+$" as an add-on when paired with "+X mi" or "+X stop", never a standalone map "+$1.00" Peak Pay chip!
+        return lower.contains("+$") &&
+            (ADDON_PLUS_MILES.containsMatchIn(lower) || lower.contains("+1 stop") || lower.contains("+1 order"))
     }
 
     override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("are you sure you want to decline") ||
+        val hasExplicitPrompt = lower.contains("are you sure you want to decline") ||
             lower.contains("decline this order") ||
+            lower.contains("decline this offer") ||
             lower.contains("confirm decline") ||
-            snapshot.findControl("confirm_decline", "decline order") != null
+            lower.contains("acceptance rate will drop") ||
+            lower.contains("your acceptance rate") ||
+            lower.contains("why are you declining") ||
+            lower.contains("reason for declining") ||
+            lower.contains("if you decline") ||
+            snapshot.findControl("confirm_decline", "decline_confirm", "decline order", "decline offer", "yes, decline") != null
+
+        if (hasExplicitPrompt) return true
+
+        // Modern DoorDash Dasher bottom sheet: shows a "Decline" button paired with "Go back" / "Keep" / "Cancel" and NO "Accept" button
+        val hasDeclineBtn = findDeclineConfirmControl(snapshot) != null
+        val hasBackOrCancel = lower.contains("go back") ||
+            lower.contains("keep offer") ||
+            lower.contains("keep order") ||
+            lower.contains("keep dashing") ||
+            snapshot.findControl("go back", "cancel") != null
+        val hasAcceptOfferBtn = findAcceptControl(snapshot) != null
+        return hasDeclineBtn && hasBackOrCancel && !hasAcceptOfferBtn
     }
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
@@ -108,7 +262,59 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("arrived at store") ||
             lower.contains("head to") ||
             lower.contains("pickup by") ||
-            lower.contains("start shopping")
+            lower.contains("pick up by") ||
+            lower.contains("start shopping") ||
+            lower.contains("navigate") ||
+            (lower.contains("deliver by") && !isOfferScreen(snapshot))
+    }
+
+    override fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        return snapshot.findControlExcluding(
+            keywords = listOf("accept", "accept_button", "accept_order", "accept_offer", "btn_accept"),
+            excludeKeywords = listOf("acceptance rate", "offers accepted", "accepted", "decline", "cancel", "reject", "go back")
+        )
+    }
+
+    override fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        return snapshot.findControlExcluding(
+            keywords = listOf("decline", "decline_button", "decline_order", "decline_offer", "btn_decline", "reject", "dismiss"),
+            excludeKeywords = listOf("accept", "go back", "keep")
+        )
+    }
+
+    override fun findDeclineConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        // Priority order: explicit confirm/decline-offer buttons, then standalone "Decline", then "Yes"/"Submit"
+        val explicit = snapshot.findControlExcluding(
+            keywords = listOf(
+                "decline offer",
+                "decline order",
+                "confirm decline",
+                "yes, decline",
+                "confirm_decline",
+                "decline_confirm",
+                "confirm_button",
+                "btn_confirm"
+            ),
+            excludeKeywords = listOf("go back", "cancel", "keep", "resume", "accept", "acceptance rate")
+        )
+        if (explicit != null) return explicit
+
+        // On DoorDash's bottom confirmation sheet, the confirm button is often labeled simply "Decline"
+        // and positioned lower on screen than the top-right Decline text; prefer the bottom-most matching control when bounds exist.
+        val matchingDeclines = snapshot.controls.filter { node ->
+            node.isClickable && node.isEnabled &&
+                (node.label.trim().equals("decline", ignoreCase = true) ||
+                    node.label.contains("decline", ignoreCase = true) ||
+                    node.label.trim().equals("confirm", ignoreCase = true) ||
+                    node.label.trim().equals("yes", ignoreCase = true) ||
+                    node.controlId.contains("decline", ignoreCase = true) ||
+                    node.controlId.contains("confirm", ignoreCase = true)) &&
+                !node.label.contains("go back", ignoreCase = true) &&
+                !node.label.contains("cancel", ignoreCase = true) &&
+                !node.label.contains("keep", ignoreCase = true) &&
+                !node.label.contains("accept", ignoreCase = true)
+        }
+        return matchingDeclines.maxByOrNull { it.boundsTop } ?: matchingDeclines.firstOrNull()
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {
@@ -124,33 +330,48 @@ class UberEatsAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.UBER_EATS
     override val packageName: String = DeliveryPlatform.UBER_EATS.packageName
 
+    companion object {
+        private val UBER_ADDON_PLUS_MILES = Regex("""\+\s*\d{1,2}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val STANDALONE_ACCEPT_WORD = Regex("""\baccept\b""", RegexOption.IGNORE_CASE)
+    }
+
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
+        if (isEarningsSummaryScreen(snapshot)) return false
 
-        val hasActionControl = snapshot.findControl("accept", "match", "tap to accept", "confirm_offer") != null
+        val hasActionControl = findAcceptControl(snapshot) != null
         if (isNonOfferUberScreen(lower) && !hasActionControl) return false
 
         val hasMoney = lower.contains("$")
         val hasMiles = lower.contains(" mi") || lower.contains("mile")
         val hasMinutes = lower.contains(" min") || lower.contains("mins")
         val hasOfferCue = hasActionControl ||
-            lower.contains("delivery") ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
             lower.contains("match") ||
-            lower.contains("accept") ||
+            STANDALONE_ACCEPT_WORD.containsMatchIn(lower) ||
             lower.contains("shop & pay") ||
             lower.contains("shop and pay") ||
-            lower.contains("package") ||
             lower.contains("includes expected tip") ||
             lower.contains("expected tip") ||
             lower.contains("est. tip") ||
+            (lower.contains("delivery") && (hasMiles || hasMinutes)) ||
+            (lower.contains("package") && (hasMiles || hasMinutes)) ||
             (hasMiles && hasMinutes)
 
         // Allow OCR fallback if Uber Driver's Accept / Match button + distance/cue appear even without $ in accessibility nodes
         return (hasMoney && hasOfferCue) ||
             (hasActionControl && (hasMiles || hasMinutes || lower.contains("exclusive") || lower.contains("delivery") || lower.contains("shop & pay")))
+    }
+
+    override fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        val lower = snapshot.screenText.lowercase()
+        return lower.contains("trip complete") ||
+            lower.contains("delivery complete") ||
+            lower.contains("today's earnings") ||
+            lower.contains("last trip")
     }
 
     private fun isNonOfferUberScreen(lower: String): Boolean {
@@ -162,27 +383,98 @@ class UberEatsAdapter : PlatformAdapter {
             lower.contains("start delivery") ||
             lower.contains("complete delivery") ||
             lower.contains("confirm pickup") ||
-            lower.contains("picked up")
+            lower.contains("picked up") ||
+            lower.contains("leave at door") ||
+            lower.contains("meet at door") ||
+            lower.contains("take photo") ||
+            lower.contains("contact customer") ||
+            lower.contains("waybill")
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("+$") ||
-            lower.contains("add delivery") ||
+        if (lower.contains("add delivery") ||
             lower.contains("add to route") ||
             lower.contains("additional delivery") ||
             lower.contains("add-on")
+        ) {
+            return true
+        }
+        return lower.contains("+$") && UBER_ADDON_PLUS_MILES.containsMatchIn(lower)
     }
 
-    override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean = false
+    override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean {
+        val lower = snapshot.screenText.lowercase()
+        return lower.contains("are you sure you want to decline") ||
+            lower.contains("decline this request") ||
+            lower.contains("decline this delivery")
+    }
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
         return lower.contains("navigate") ||
             lower.contains("pick up") ||
+            lower.contains("pickup") ||
             lower.contains("head to") ||
             lower.contains("start shopping") ||
-            lower.contains("confirm pickup")
+            lower.contains("confirm pickup") ||
+            lower.contains("matching") ||
+            lower.contains("matching you to") ||
+            lower.contains("arrived")
+    }
+
+    override fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        return snapshot.findControlExcluding(
+            keywords = listOf(
+                "accept",
+                "tap to accept",
+                "match",
+                "accept_button",
+                "offer_accept",
+                "confirm_offer",
+                "accept_offer",
+                "trip_radar_match"
+            ),
+            excludeKeywords = listOf("acceptance rate", "decline", "reject", "dismiss", "close", "cancel")
+        )
+    }
+
+    override fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        // Uber Driver uses an "X" / "Close" / "Dismiss" / "Decline" / "No thanks" button on offer cards
+        val explicit = snapshot.findControlExcluding(
+            keywords = listOf(
+                "decline",
+                "reject",
+                "dismiss",
+                "no thanks",
+                "skip",
+                "pass",
+                "close",
+                "x",
+                "✕",
+                "×",
+                "decline_button",
+                "reject_button",
+                "dismiss_button",
+                "close_button",
+                "offer_reject",
+                "offer_decline"
+            ),
+            excludeKeywords = listOf("accept", "match", "claim", "confirm_offer")
+        )
+        if (explicit != null) return explicit
+
+        // Fallback: small clickable icon in top-right quadrant of the offer card with empty/symbol label
+        return snapshot.controls.firstOrNull { node ->
+            node.isClickable && node.isEnabled &&
+                node.hasValidBounds &&
+                (node.label.isBlank() || node.label.length <= 2) &&
+                (node.controlId.contains("close", ignoreCase = true) ||
+                    node.controlId.contains("cancel", ignoreCase = true) ||
+                    node.controlId.contains("reject", ignoreCase = true) ||
+                    node.controlId.contains("decline", ignoreCase = true) ||
+                    node.controlId.contains("dismiss", ignoreCase = true))
+        }
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {
@@ -206,7 +498,7 @@ class ShiptAdapter : PlatformAdapter {
             return false
         }
         val hasMoney = lower.contains("$")
-        val hasOfferCue = snapshot.findControl("claim", "accept") != null ||
+        val hasOfferCue = findAcceptControl(snapshot) != null ||
             lower.contains("claim") ||
             lower.contains("est. pay") ||
             lower.contains("est pay") ||
@@ -229,6 +521,13 @@ class ShiptAdapter : PlatformAdapter {
             lower.contains("head to store") ||
             lower.contains("shopping list") ||
             lower.contains("shopped items")
+    }
+
+    override fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        return snapshot.findControlExcluding(
+            keywords = listOf("claim", "accept"),
+            excludeKeywords = listOf("decline", "dismiss", "cancel")
+        )
     }
 
     fun isMarkAsDeliveredScreen(snapshot: CapturedScreenSnapshot): Boolean {

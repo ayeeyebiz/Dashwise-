@@ -798,6 +798,18 @@ class DashWiseViewModel(
                     it.copy(automationMode = mode, isPaused = false)
                 }
             }
+            // Keep the active profile's Auto Accept / Auto Decline switches in sync when driver
+            // explicitly enables Auto Accept, Auto Decline, or Full Automation in Live Setup
+            val active = repository.getSelectedProfileOrDefault()
+            val syncedProfile = when (mode) {
+                AutomationMode.AUTO_ACCEPT -> active.copy(autoAcceptEnabled = true)
+                AutomationMode.AUTO_DECLINE -> active.copy(autoDeclineEnabled = true)
+                AutomationMode.FULL_AUTOMATION -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = true)
+                else -> active
+            }
+            if (syncedProfile != active) {
+                repository.saveProfile(syncedProfile)
+            }
         }
     }
 
@@ -813,7 +825,28 @@ class DashWiseViewModel(
     }
 
     fun saveProfile(profile: RuleProfileEntity) {
-        viewModelScope.launch { repository.saveProfile(profile) }
+        viewModelScope.launch {
+            val previous = selectedProfile.value
+            repository.saveProfile(profile)
+
+            // If driver turns ON Auto Accept or Auto Decline inside My Rules while global mode is Monitoring Only,
+            // automatically promote global automation mode so the switch takes effect immediately
+            val turnedOnAccept = profile.autoAcceptEnabled && !previous.autoAcceptEnabled
+            val turnedOnDecline = profile.autoDeclineEnabled && !previous.autoDeclineEnabled
+            if (turnedOnAccept || turnedOnDecline) {
+                settingsStore.updateSettings { cur ->
+                    val nextMode = when {
+                        profile.autoAcceptEnabled && profile.autoDeclineEnabled -> AutomationMode.FULL_AUTOMATION
+                        profile.autoAcceptEnabled && cur.automationMode == AutomationMode.AUTO_DECLINE -> AutomationMode.FULL_AUTOMATION
+                        profile.autoDeclineEnabled && cur.automationMode == AutomationMode.AUTO_ACCEPT -> AutomationMode.FULL_AUTOMATION
+                        profile.autoAcceptEnabled -> AutomationMode.AUTO_ACCEPT
+                        profile.autoDeclineEnabled -> AutomationMode.AUTO_DECLINE
+                        else -> cur.automationMode
+                    }
+                    cur.copy(automationMode = nextMode, isPaused = false)
+                }
+            }
+        }
     }
 
     fun createNewProfile(name: String) {

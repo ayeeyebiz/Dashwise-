@@ -86,14 +86,18 @@ class OfferParser {
         )
         private val UNITS_ONLY_REGEX = Regex("""(\d{1,3})\s*units?\b""", RegexOption.IGNORE_CASE)
         private val STACK_COUNT_REGEX = Regex(
-            """(\d)\s*(?:orders?|deliveries|stops?|customers?)\b""",
+            """\b(\d)\s*(?:orders?|deliveries|drop-?offs?|customers?)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val STOPS_COUNT_REGEX = Regex(
+            """\b(\d)\s*stops?\b""",
             RegexOption.IGNORE_CASE
         )
         private val UBER_PAREN_STACK_REGEX = Regex(
             """(?:delivery|deliveries|shop\s*&\s*pay|package)\s*\(\s*(\d)\s*\)""",
             RegexOption.IGNORE_CASE
         )
-        private val PICKUP_COUNT_REGEX = Regex("""(\d)\s*pickups?\b""", RegexOption.IGNORE_CASE)
+        private val PICKUP_COUNT_REGEX = Regex("""\b(\d)\s*pickups?\b""", RegexOption.IGNORE_CASE)
         private val TOTAL_MILES_REGEX = Regex(
             """(?:total\D{0,10})?(\d{1,3}(?:\.\d{1,2})?)\s*(?:mi|miles|mile)\b(?:\)?\s*total)""",
             RegexOption.IGNORE_CASE
@@ -154,12 +158,17 @@ class OfferParser {
         val lower = normalized.lowercase(Locale.US)
 
         val platform = detectPlatform(lower, platformHint)
+        val hasAddonPay = ADDON_PAY_REGEX.containsMatchIn(normalized)
+        val hasAddonMiles = ADDON_MILES_REGEX.containsMatchIn(normalized)
+        // Guard against DoorDash/Uber map "+$1.00" Peak Pay / Surge badges falsely triggering add-on mode!
         val isAddOn = explicitAddOnHint ||
             lower.contains("add to your route") ||
             lower.contains("add-on") ||
             lower.contains("on your route") ||
-            ADDON_PAY_REGEX.containsMatchIn(normalized) ||
-            ADDON_MILES_REGEX.containsMatchIn(normalized)
+            lower.contains("additional delivery") ||
+            lower.contains("additional order") ||
+            (hasAddonPay && hasAddonMiles) ||
+            (hasAddonMiles && !lower.contains("peak pay") && !lower.contains("promo"))
 
         // 1. Payout extraction + Missing Decimal Recovery (never invents if absent)
         val payoutExtraction = extractPayout(normalized, isAddOn)
@@ -200,16 +209,29 @@ class OfferParser {
         val merchantLocationId = buildMerchantLocationId(platform, primaryMerchant)
 
         val stackMatch = STACK_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val stopsMatch = STOPS_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val uberParenStackMatch = UBER_PAREN_STACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val explicitCustomers = extractCustomerLabels(cleanedLines)
+        val explicitPickups = PICKUP_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        // DoorDash counts pickups + drop-offs together in "X stops" (e.g. "4 stops" = 2 pickups + 2 drop-offs).
+        // Never inflate a 2-customer stack into "4x STACK" from total stops!
+        val stopsDerivedDropoffs = when {
+            stopsMatch == null -> 1
+            stackMatch != null -> stackMatch
+            explicitPickups != null && stopsMatch > explicitPickups -> (stopsMatch - explicitPickups).coerceAtLeast(1)
+            stopsMatch >= 4 && stopsMatch % 2 == 0 -> stopsMatch / 2
+            else -> stopsMatch.coerceAtMost(3)
+        }
+
         val inferredDropoffs = maxOf(
             1,
             stackMatch ?: 1,
+            stopsDerivedDropoffs,
             uberParenStackMatch ?: 1,
             explicitCustomers.size,
             if (lower.contains("stacked") || lower.contains("batch") || lower.contains("bundle")) 2 else 1
         )
-        val explicitPickups = PICKUP_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val pickupCount = maxOf(
             1,
             explicitPickups ?: extractedMerchants.distinct().size
@@ -337,6 +359,15 @@ class OfferParser {
         val holdReason: String?
     )
 
+    private data class ScoredMoneyCandidate(
+        val parsedValue: Double,
+        val recoveredDecimal: Boolean,
+        val hasLeadingPlus: Boolean,
+        val hasTrailingPlus: Boolean,
+        val priorityScore: Int,
+        val index: Int
+    )
+
     private fun extractPayout(text: String, isAddOn: Boolean): PayoutParseResult {
         // Shipt format: "$8.65 pay plus $0 est tip" or "$12.40 pay + $5.00 est. tip"
         if (!isAddOn) {
@@ -370,48 +401,101 @@ class OfferParser {
             )
         }
 
-        // Prefer "+$X.XX" match if add-on; otherwise prefer non-promo payout
-        val chosen = if (isAddOn) {
-            matches.firstOrNull { it.groupValues[1] == "+" } ?: matches.first()
-        } else {
-            matches.firstOrNull { m ->
-                val lineCtx = text.substring(
-                    (m.range.first - 16).coerceAtLeast(0),
-                    (m.range.last + 20).coerceAtMost(text.length)
-                ).lowercase(Locale.US)
-                !lineCtx.contains("peak pay") && !lineCtx.contains("promo") && !lineCtx.contains("surge")
-            } ?: matches.first()
-        }
+        val candidates = matches.mapIndexedNotNull { idx, m ->
+            val wholePart = m.groupValues[2]
+            val centsPart = m.groupValues[3]
+            val hasLeadingPlus = m.groupValues[1] == "+"
+            val hasTrailingPlus = m.groupValues[4] == "+"
 
-        val wholePart = chosen.groupValues[2]
-        val centsPart = chosen.groupValues[3]
-        val hasTrailingPlus = chosen.groupValues[4] == "+"
-
-        if (centsPart.isNotEmpty()) {
-            val normalizedCents = if (centsPart.length == 1) "${centsPart}0" else centsPart
-            val value = "$wholePart.$normalizedCents".toDoubleOrNull()
-            return validatePayoutValue(value, recoveredDecimal = false, hasTrailingPlus = hasTrailingPlus)
-        }
-
-        // Missing decimal recovery heuristic:
-        // e.g., OCR reads "$1250" instead of "$12.50" or "$875" instead of "$8.75"
-        val rawInt = wholePart.toIntOrNull()
-        if (rawInt != null && wholePart.length in 3..4 && rawInt >= 250) {
-            val recovered = rawInt / 100.0
-            if (recovered in 2.50..99.99) {
-                return PayoutParseResult(
-                    payout = recovered,
-                    recoveredDecimal = true,
-                    hasPlusIndicator = hasTrailingPlus,
-                    holdReason = null
-                )
+            val (value, recovered) = if (centsPart.isNotEmpty()) {
+                val normalizedCents = if (centsPart.length == 1) "${centsPart}0" else centsPart
+                ("$wholePart.$normalizedCents".toDoubleOrNull() ?: return@mapIndexedNotNull null) to false
+            } else {
+                val rawInt = wholePart.toIntOrNull() ?: return@mapIndexedNotNull null
+                if (wholePart.length in 3..4 && rawInt >= 250 && (rawInt / 100.0) in 2.50..99.99) {
+                    (rawInt / 100.0) to true
+                } else {
+                    rawInt.toDouble() to false
+                }
             }
+            if (value <= 0.0) return@mapIndexedNotNull null
+
+            val beforeCtx = text.substring((m.range.first - 48).coerceAtLeast(0), m.range.first).lowercase(Locale.US)
+            val afterCtx = text.substring((m.range.last + 1).coerceAtMost(text.length), (m.range.last + 48).coerceAtMost(text.length)).lowercase(Locale.US)
+            val nearCtx = "$beforeCtx $afterCtx"
+
+            var score = 0
+            // Strong positive offer-payout anchors (DoorDash, Uber Driver, Shipt)
+            if (afterCtx.contains("guaranteed") || beforeCtx.contains("guaranteed") ||
+                afterCtx.contains("incl. tips") || afterCtx.contains("includes expected tip") ||
+                afterCtx.contains("total will be higher") || afterCtx.contains("total may be higher") ||
+                beforeCtx.contains("this offer") || afterCtx.contains("est. pay") || afterCtx.contains("est pay") ||
+                beforeCtx.contains("new order") || beforeCtx.contains("exclusive") || beforeCtx.contains("trip radar")
+            ) {
+                score += 60
+            }
+            if (isAddOn) {
+                if (hasLeadingPlus && value >= 2.0) score += 50
+            } else {
+                // On non-add-on screens, a leading "+$1.00" or "+$2.00" is almost always a background map Peak Pay / Surge badge!
+                if (hasLeadingPlus && value <= 5.0) score -= 90
+            }
+            // Penalize promo / peak pay / surge / per-order pills
+            if (nearCtx.contains("peak pay") || nearCtx.contains("promo") || nearCtx.contains("surge") ||
+                nearCtx.contains("bonus") || afterCtx.contains("/order") || afterCtx.contains("per order") ||
+                afterCtx.contains("extra")
+            ) {
+                score -= 80
+            }
+            // Penalize cumulative dash/day earnings totals & sub-line breakdowns when a main offer amount exists
+            if (beforeCtx.contains("this dash") || beforeCtx.contains("dash total") ||
+                beforeCtx.contains("today") || beforeCtx.contains("so far") ||
+                beforeCtx.contains("wallet") || beforeCtx.contains("balance")
+            ) {
+                score -= 70
+            }
+            if (beforeCtx.contains("base pay") || beforeCtx.contains("customer tip") || beforeCtx.contains("doordash pay")) {
+                score -= 35
+            }
+            // Deprioritize tiny map promo chips (< $2.00) when realistic order payouts (>= $2.00) exist
+            if (value < 2.0) {
+                score -= 55
+            } else if (value in 2.0..250.0) {
+                score += 15
+            }
+            // Prefer explicit cents ($14.25) over bare integer badges ($1)
+            if (centsPart.isNotEmpty() || recovered) {
+                score += 10
+            }
+
+            ScoredMoneyCandidate(
+                parsedValue = value,
+                recoveredDecimal = recovered,
+                hasLeadingPlus = hasLeadingPlus,
+                hasTrailingPlus = hasTrailingPlus,
+                priorityScore = score,
+                index = idx
+            )
         }
+
+        if (candidates.isEmpty()) {
+            return PayoutParseResult(
+                payout = null,
+                recoveredDecimal = false,
+                hasPlusIndicator = false,
+                holdReason = "Invalid payout amount"
+            )
+        }
+
+        val best = candidates.sortedWith(
+            compareByDescending<ScoredMoneyCandidate> { it.priorityScore }
+                .thenBy { it.index }
+        ).first()
 
         return validatePayoutValue(
-            rawInt?.toDouble(),
-            recoveredDecimal = false,
-            hasTrailingPlus = hasTrailingPlus
+            value = best.parsedValue,
+            recoveredDecimal = best.recoveredDecimal,
+            hasTrailingPlus = best.hasTrailingPlus
         )
     }
 
@@ -597,7 +681,9 @@ class OfferParser {
             "deliver order", "order details", "special requests", "early ok",
             "drop off", "drop-off", "dropoff", "navigate", "back", "close", "done",
             "today", "tomorrow", "est. pay", "estimated pay", "deliver by", "pickup by",
-            "delivery window", "items", "unique", "units", "total", "you're online", "finding trips"
+            "delivery window", "items", "unique", "units", "total", "you're online", "finding trips",
+            "this dash so far", "continue dashing", "offers accepted", "total online time",
+            "this offer", "doordash pay", "base pay", "customer tips", "contains a priority offer"
         )
 
         val candidates = lines.filter { line ->
@@ -609,6 +695,7 @@ class OfferParser {
                 !SHOPPING_ITEMS_UNITS_REGEX.containsMatchIn(line) &&
                 !SHOPPING_UNIQUE_TOTAL_REGEX.containsMatchIn(line) &&
                 !STACK_COUNT_REGEX.containsMatchIn(line) &&
+                !STOPS_COUNT_REGEX.containsMatchIn(line) &&
                 !TIME_WINDOW_LINE_REGEX.matches(line) &&
                 !STREET_ADDRESS_REGEX.containsMatchIn(line) &&
                 !CITY_STATE_ZIP_REGEX.matches(line) &&

@@ -155,24 +155,49 @@ class DashWiseRepository(
         val recentSamePlatform = offerDao.getRecentOffersByPlatform(platform, now - windowMs)
         return recentSamePlatform.firstOrNull { existing ->
             if (existing.isAddOn != isAddOn) return@firstOrNull false
-            if (existing.dropoffCount != dropoffCount) return@firstOrNull false
 
             val samePayout = offeredPayout != null &&
+                offeredPayout > 0.0 &&
                 existing.offeredPayout > 0.0 &&
                 abs(existing.offeredPayout - offeredPayout) <= 0.01
-
-            if (!samePayout) return@firstOrNull false
 
             val bothHaveMiles = listedMileage != null && listedMileage > 0.0 && existing.listedMileage > 0.0
             val sameMiles = bothHaveMiles && abs(existing.listedMileage - listedMileage!!) <= 0.15
             val eitherMissingMiles = !bothHaveMiles
+            val hasRealMerchant = merchantName != "Unknown Merchant" && existing.merchantName != "Unknown Merchant"
             val merchantCompatible = existing.merchantName.equals(merchantName, ignoreCase = true) ||
                 existing.merchantName == "Unknown Merchant" ||
                 merchantName == "Unknown Merchant" ||
                 existing.merchantName.contains(merchantName, ignoreCase = true) ||
                 merchantName.contains(existing.merchantName, ignoreCase = true)
 
-            sameMiles || (eitherMissingMiles && merchantCompatible)
+            // 1. Standard duplicate guard (same payout + same miles or compatible merchant across full window)
+            if (samePayout && (sameMiles || (eitherMissingMiles && merchantCompatible))) {
+                return@firstOrNull true
+            }
+
+            // 2. Active offer-card refinement guard (within 30s while offer is still open/held):
+            // Update the SAME card in place when payout, mileage, merchant, or stack count finishes loading!
+            val isOpenOffer = existing.status in setOf(
+                OfferStatus.OFFER_RECEIVED,
+                OfferStatus.OFFER_VERIFIED,
+                OfferStatus.NEEDS_REVIEW
+            )
+            val isFreshCapture = (now - existing.createdAt) <= 30_000L
+            if (isOpenOffer && isFreshCapture) {
+                val exactMerchantMatch = hasRealMerchant && (
+                    existing.merchantName.equals(merchantName, ignoreCase = true) ||
+                        existing.merchantName.contains(merchantName, ignoreCase = true) ||
+                        merchantName.contains(existing.merchantName, ignoreCase = true)
+                    )
+                if (exactMerchantMatch && (sameMiles || eitherMissingMiles || existing.status == OfferStatus.NEEDS_REVIEW)) {
+                    return@firstOrNull true
+                }
+                if (sameMiles && merchantCompatible && (existing.status == OfferStatus.NEEDS_REVIEW || existing.offeredPayout <= 0.0)) {
+                    return@firstOrNull true
+                }
+            }
+            false
         }
     }
 
