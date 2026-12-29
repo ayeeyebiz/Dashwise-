@@ -347,29 +347,59 @@ class AutomationStateMachine(
             )
         }
 
-        // Step 2 (DoorDash 2-step decline): wait briefly for confirmation modal to animate in OR offer to exit (Uber 1-tap)
+        // Step 2 (DoorDash 2-step decline): wait for confirmation modal to animate in OR verified offer exit.
+        // CRITICAL: On platforms with 2-step decline (DoorDash), tapping Decline briefly dismisses the offer card
+        // into an intermediate map/transition frame BEFORE "Are you sure you want to decline this offer?" animates in.
+        // Never short-circuit the confirmation wait on a single transient frame!
         var confirmDispatchedAt: Long? = null
         var afterDeclineSnapshot = bridge.readCurrentSnapshot()
+        var settledTwoStepWithoutModal = false
+
+        val waitForTwoStepModal = adapter.expectsTwoStepDecline && requireDeclineConfirmation
         if (!adapter.isDeclineConfirmationDialog(afterDeclineSnapshot) &&
-            !isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint) &&
             transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L
         ) {
-            var waited = 0L
-            while (waited < confirmDialogWaitMs) {
-                delay(transitionPollIntervalMs)
-                waited += transitionPollIntervalMs
-                afterDeclineSnapshot = bridge.readCurrentSnapshot()
-                if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot) ||
-                    isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
-                ) {
-                    break
+            if (waitForTwoStepModal) {
+                var waited = 0L
+                val minSettleForExitWithoutModal = minOf(confirmDialogWaitMs, 1_000L)
+                var consecutiveExitFrames = 0
+                while (waited < confirmDialogWaitMs) {
+                    delay(transitionPollIntervalMs)
+                    waited += transitionPollIntervalMs
+                    afterDeclineSnapshot = bridge.readCurrentSnapshot()
+                    if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot)) {
+                        break
+                    }
+                    if (isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)) {
+                        consecutiveExitFrames++
+                        if (waited >= minSettleForExitWithoutModal && consecutiveExitFrames >= 2) {
+                            settledTwoStepWithoutModal = true
+                            break
+                        }
+                    } else {
+                        consecutiveExitFrames = 0
+                    }
+                }
+            } else if (!isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)) {
+                var waited = 0L
+                while (waited < confirmDialogWaitMs) {
+                    delay(transitionPollIntervalMs)
+                    waited += transitionPollIntervalMs
+                    afterDeclineSnapshot = bridge.readCurrentSnapshot()
+                    if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot) ||
+                        isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
+                    ) {
+                        break
+                    }
                 }
             }
         }
 
-        val usedPreCheckAsCheck1: Boolean
-        if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot)) {
-            usedPreCheckAsCheck1 = false
+        // Strict single-dispatch helper for the 2nd-step confirmation dialog (can fire at most once).
+        suspend fun dispatchDeclineConfirmationOnce(
+            confirmSnapshot: CapturedScreenSnapshot
+        ): AutomationExecutionResult? {
+            if (confirmDispatchedAt != null) return null
             if (!requireDeclineConfirmation) {
                 timeline += "CONFIRM_HELD" to "Decline confirmation dialog present but auto-confirm is off"
                 return AutomationExecutionResult(
@@ -384,7 +414,7 @@ class AutomationStateMachine(
                     reason = "Awaiting manual confirmation on decline dialog"
                 )
             }
-            val confirmControl = adapter.findDeclineConfirmControl(afterDeclineSnapshot)
+            val confirmControl = adapter.findDeclineConfirmControl(confirmSnapshot)
             if (confirmControl == null) {
                 timeline += "CONFIRM_CONTROL_MISSING" to "Confirmation control not found"
                 return AutomationExecutionResult(
@@ -416,71 +446,126 @@ class AutomationStateMachine(
                     reason = "Confirmation tap dispatch failed"
                 )
             }
+            return null
+        }
+
+        var usedPreCheckAsCheck1 = false
+        if (adapter.isDeclineConfirmationDialog(afterDeclineSnapshot)) {
+            dispatchDeclineConfirmationOnce(afterDeclineSnapshot)?.let { return it }
         } else {
-            usedPreCheckAsCheck1 = isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
+            usedPreCheckAsCheck1 = (!waitForTwoStepModal || settledTwoStepWithoutModal) &&
+                isVerifiedOfferExit(afterDeclineSnapshot, expectedFingerprint, adapter, extractFingerprint)
         }
 
-        // Two fresh readable foreground checks separated by ~1.5-2.5s to verify confirmed offer exit
-        var check1 = if (usedPreCheckAsCheck1) afterDeclineSnapshot else bridge.readCurrentSnapshot()
-        var check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
-        if (!check1Valid && transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L) {
-            var waited = 0L
-            val maxSettle = 1_500L
-            while (!check1Valid && waited < maxSettle) {
-                delay(transitionPollIntervalMs)
-                waited += transitionPollIntervalMs
-                check1 = bridge.readCurrentSnapshot()
-                check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+        // Two fresh readable foreground checks separated by ~1.5-2.5s to verify confirmed offer exit.
+        // If DoorDash's confirmation sheet animates in late during Check 1 or Check 2 (and confirm hasn't been
+        // dispatched yet), dispatch the single confirmation tap once and restart the dual post-confirm check.
+        var verificationPass = 0
+        while (verificationPass < 2) {
+            var check1 = if (verificationPass == 0 && usedPreCheckAsCheck1) {
+                afterDeclineSnapshot
+            } else {
+                bridge.readCurrentSnapshot()
             }
-        }
-        if (!check1Valid) {
-            timeline += "VERIFY_CHECK_1_FAILED" to "First post-decline foreground check did not verify exit"
+
+            if (confirmDispatchedAt == null && adapter.isDeclineConfirmationDialog(check1)) {
+                dispatchDeclineConfirmationOnce(check1)?.let { return it }
+                usedPreCheckAsCheck1 = false
+                verificationPass++
+                continue
+            }
+
+            var check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+            var lateConfirmHandled = false
+            if (!check1Valid && transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L) {
+                var waited = 0L
+                val maxSettle = 1_500L
+                while (!check1Valid && waited < maxSettle) {
+                    delay(transitionPollIntervalMs)
+                    waited += transitionPollIntervalMs
+                    check1 = bridge.readCurrentSnapshot()
+                    if (confirmDispatchedAt == null && adapter.isDeclineConfirmationDialog(check1)) {
+                        dispatchDeclineConfirmationOnce(check1)?.let { return it }
+                        usedPreCheckAsCheck1 = false
+                        lateConfirmHandled = true
+                        break
+                    }
+                    check1Valid = isVerifiedOfferExit(check1, expectedFingerprint, adapter, extractFingerprint)
+                }
+            }
+            if (lateConfirmHandled) {
+                verificationPass++
+                continue
+            }
+            if (!check1Valid) {
+                timeline += "VERIFY_CHECK_1_FAILED" to "First post-decline foreground check did not verify exit"
+                return AutomationExecutionResult(
+                    finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                    resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                    decisionRequestedAt = requestedAt,
+                    nativeTapDispatchedAt = tapAt,
+                    confirmationDispatchedAt = confirmDispatchedAt,
+                    outcomeVerifiedAt = null,
+                    dispatchCount = dispatchCount,
+                    timelineEvents = timeline,
+                    reason = "Offer exit not reliably verified on first foreground check"
+                )
+            }
+
+            if (declineVerificationIntervalMs > 0) {
+                delay(declineVerificationIntervalMs)
+            }
+
+            val check2 = bridge.readCurrentSnapshot()
+            if (confirmDispatchedAt == null && adapter.isDeclineConfirmationDialog(check2)) {
+                dispatchDeclineConfirmationOnce(check2)?.let { return it }
+                usedPreCheckAsCheck1 = false
+                verificationPass++
+                continue
+            }
+
+            val check2Valid = isVerifiedOfferExit(check2, expectedFingerprint, adapter, extractFingerprint)
+            if (!check2Valid) {
+                timeline += "VERIFY_CHECK_2_FAILED" to "Second post-decline foreground check failed verification"
+                return AutomationExecutionResult(
+                    finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                    resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                    decisionRequestedAt = requestedAt,
+                    nativeTapDispatchedAt = tapAt,
+                    confirmationDispatchedAt = confirmDispatchedAt,
+                    outcomeVerifiedAt = null,
+                    dispatchCount = dispatchCount,
+                    timelineEvents = timeline,
+                    reason = "Offer exit not reliably verified on second foreground check"
+                )
+            }
+
+            val verifiedAt = clock()
+            timeline += "DECLINED" to "Confirmed offer exit across two readable foreground checks"
             return AutomationExecutionResult(
-                finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
-                resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                finalState = AutomationState.VERIFIED_DECLINED,
+                resultingOfferStatus = OfferStatus.DECLINED,
                 decisionRequestedAt = requestedAt,
                 nativeTapDispatchedAt = tapAt,
                 confirmationDispatchedAt = confirmDispatchedAt,
-                outcomeVerifiedAt = null,
+                outcomeVerifiedAt = verifiedAt,
                 dispatchCount = dispatchCount,
                 timelineEvents = timeline,
-                reason = "Offer exit not reliably verified on first foreground check"
+                reason = "Verified decline after dual foreground checks"
             )
         }
 
-        if (declineVerificationIntervalMs > 0) {
-            delay(declineVerificationIntervalMs)
-        }
-
-        val check2 = bridge.readCurrentSnapshot()
-        val check2Valid = isVerifiedOfferExit(check2, expectedFingerprint, adapter, extractFingerprint)
-        if (!check2Valid) {
-            timeline += "VERIFY_CHECK_2_FAILED" to "Second post-decline foreground check failed verification"
-            return AutomationExecutionResult(
-                finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
-                resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
-                decisionRequestedAt = requestedAt,
-                nativeTapDispatchedAt = tapAt,
-                confirmationDispatchedAt = confirmDispatchedAt,
-                outcomeVerifiedAt = null,
-                dispatchCount = dispatchCount,
-                timelineEvents = timeline,
-                reason = "Offer exit not reliably verified on second foreground check"
-            )
-        }
-
-        val verifiedAt = clock()
-        timeline += "DECLINED" to "Confirmed offer exit across two readable foreground checks"
+        timeline += "VERIFY_CHECK_2_FAILED" to "Post-confirmation exit verification exhausted"
         return AutomationExecutionResult(
-            finalState = AutomationState.VERIFIED_DECLINED,
-            resultingOfferStatus = OfferStatus.DECLINED,
+            finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+            resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
             decisionRequestedAt = requestedAt,
             nativeTapDispatchedAt = tapAt,
             confirmationDispatchedAt = confirmDispatchedAt,
-            outcomeVerifiedAt = verifiedAt,
+            outcomeVerifiedAt = null,
             dispatchCount = dispatchCount,
             timelineEvents = timeline,
-            reason = "Verified decline after dual foreground checks"
+            reason = "Offer exit not reliably verified after confirmation"
         )
     }
 

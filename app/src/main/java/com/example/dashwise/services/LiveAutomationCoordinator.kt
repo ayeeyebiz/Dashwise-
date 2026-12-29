@@ -921,7 +921,9 @@ class LiveAutomationCoordinator(
                 _statusEvent.value = "Automated decision cancelled by driver"
             }
             else -> {
-                performanceMonitor.increment(DiagnosticCounter.PRE_TAP_TIMEOUT)
+                if (result.dispatchCount == 0) {
+                    performanceMonitor.increment(DiagnosticCounter.PRE_TAP_TIMEOUT)
+                }
                 repository.updateOffer(
                     overlay.offer.copy(
                         status = result.resultingOfferStatus,

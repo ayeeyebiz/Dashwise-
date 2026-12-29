@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import com.example.dashwise.data.DashWiseRepository
@@ -33,7 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
 class RulesScreenInteractionTest {
 
     @get:Rule
@@ -196,19 +197,19 @@ class RulesScreenInteractionTest {
         composeRule.onNodeWithTag("switch_profile_auto_decline").assertIsOff()
 
         // Turn Auto Decline ON
-        composeRule.onNodeWithTag("switch_profile_auto_decline").performClick()
+        composeRule.onNodeWithTag("switch_profile_auto_decline").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("switch_profile_auto_accept").assertIsOn()
         composeRule.onNodeWithTag("switch_profile_auto_decline").assertIsOn()
 
         // Turn Auto Accept OFF
-        composeRule.onNodeWithTag("switch_profile_auto_accept").performClick()
+        composeRule.onNodeWithTag("switch_profile_auto_accept").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("switch_profile_auto_accept").assertIsOff()
         composeRule.onNodeWithTag("switch_profile_auto_decline").assertIsOn()
 
         // Turn Auto Decline OFF
-        composeRule.onNodeWithTag("switch_profile_auto_decline").performClick()
+        composeRule.onNodeWithTag("switch_profile_auto_decline").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("switch_profile_auto_decline").assertIsOff()
 
@@ -237,8 +238,8 @@ class RulesScreenInteractionTest {
         composeRule.onNodeWithText("Review 64–87").assertExists()
 
         // Stepper buttons fine-adjust by 1 point
-        composeRule.onNodeWithTag("btn_auto_accept_minus").performClick()
-        composeRule.onNodeWithTag("btn_auto_decline_plus").performClick()
+        composeRule.onNodeWithTag("btn_auto_accept_minus").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_auto_decline_plus").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("87–100").assertExists()

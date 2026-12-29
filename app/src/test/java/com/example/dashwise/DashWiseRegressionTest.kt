@@ -22,6 +22,7 @@ import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.DashWiseDatabase
 import com.example.dashwise.data.db.OfferEntity
+import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.diagnostics.PerformanceMonitor
 import com.example.dashwise.earnings.EarningsReconciliationEngine
 import com.example.dashwise.intelligence.AdaptiveIntelligenceEngine
@@ -33,6 +34,7 @@ import com.example.dashwise.model.AutomationMode
 import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.DeliveryWorkflowType
 import com.example.dashwise.model.OfferStatus
+import com.example.dashwise.model.OrderRequirement
 import com.example.dashwise.model.RatingCategory
 import com.example.dashwise.model.StopStatus
 import com.example.dashwise.ocr.MlKitOcrEngine
@@ -1941,5 +1943,262 @@ class DashWiseRegressionTest {
         assertEquals(3.4, updated.listedMileage, 0.01)
         assertEquals(OfferStatus.OFFER_VERIFIED, updated.status)
         assertTrue("Smart Rating must be recalculated on the updated card", updated.smartRating >= 80)
+    }
+
+    // 43. DoorDash 2-step decline survives transient map transition frame and taps "Decline offer 0:14" (never "View offer details")
+    @Test
+    fun test43_doordashTwoStepDeclineSurvivesTransientMapFrameAndTapsDeclineOfferTimer() = runTest {
+        val offerRaw = """
+            Decline
+            $6.00 incl. tips
+            2 stops (4.4 mi) • 21 min
+            Red Card
+            Raising Cane's
+            12721 Jefferson Davis Hwy, Chester, VA
+            Customer dropoff
+            Accept 0:20
+        """.trimIndent()
+        val offerSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = offerRaw,
+            controls = listOf(
+                CapturedControlNode("dd_decline", "Decline", true, true, 840, 120, 1020, 210),
+                CapturedControlNode("dd_accept", "Accept 0:20", true, true, 60, 2060, 1020, 2200)
+            )
+        )
+        val parsed = doorDashAdapter.parseOffer(offerSnapshot, parser)
+
+        // Exact Pixel 10a sequence: after tapping Decline, DoorDash briefly renders an intermediate map frame
+        // BEFORE "Are you sure you want to decline this offer?" animates in with "Decline offer 0:14" & "View offer details".
+        val transientMapFrame = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Chester\nBellwood\nMeadowbrook\nBensley",
+            controls = emptyList()
+        )
+        val confirmModalSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Are you sure you want to decline this offer?
+                Does not lower acceptance rate
+                19%
+                Maintaining a high acceptance rate helps you qualify for Dasher Rewards.
+                Decline offer 0:14
+                View offer details
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_decline_offer_confirm", "Decline offer 0:14", true, true, 60, 1980, 1020, 2110),
+                CapturedControlNode("dd_view_offer_details", "View offer details", true, true, 60, 2140, 1020, 2260)
+            )
+        )
+        val exitedSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Looking for orders...",
+            controls = emptyList()
+        )
+
+        assertTrue(doorDashAdapter.isDeclineConfirmationDialog(confirmModalSnapshot))
+        assertFalse(doorDashAdapter.isOfferScreen(confirmModalSnapshot))
+        assertEquals("dd_decline_offer_confirm", doorDashAdapter.findDeclineConfirmControl(confirmModalSnapshot)?.controlId)
+
+        val tappedControlIds = mutableListOf<String>()
+        var readIdx = 0
+        val snapshots = listOf(
+            offerSnapshot,        // Pre-tap identity check
+            transientMapFrame,    // Immediate post-tap transient map frame (MUST NOT skip confirmation wait!)
+            transientMapFrame,    // Still animating in
+            confirmModalSnapshot, // Confirmation bottom sheet appears -> single tap "Decline offer 0:14"
+            exitedSnapshot,       // Post-confirm check 1
+            exitedSnapshot        // Post-confirm check 2
+        )
+        val bridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                val idx = readIdx.coerceAtMost(snapshots.lastIndex)
+                readIdx++
+                return snapshots[idx]
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControlIds.add(control.controlId)
+                return true
+            }
+        }
+
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 200L,
+            acceptTransitionWaitMs = 200L
+        )
+        val res = machine.executeDecision(
+            offerId = "dd_pixel10a_decline",
+            expectedFingerprint = parsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = doorDashAdapter,
+            bridge = bridge,
+            requireDeclineConfirmation = true,
+            extractFingerprint = { if (doorDashAdapter.isOfferScreen(it)) doorDashAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+
+        assertEquals(AutomationState.VERIFIED_DECLINED, res.finalState)
+        assertEquals(OfferStatus.DECLINED, res.resultingOfferStatus)
+        assertEquals(2, res.dispatchCount)
+        assertEquals(listOf("dd_decline", "dd_decline_offer_confirm"), tappedControlIds)
+        assertNotNull(res.confirmationDispatchedAt)
+        assertNotNull(res.outcomeVerifiedAt)
+    }
+
+    // 44. DoorDash Red Card restaurant ("Raising Cane's" + "2 stops (4.4 mi) • 21 min") must NOT be misclassified
+    // as a 2x stack or shopping order, must extract "Raising Cane's", and must receive a deterministic Smart Score
+    @Test
+    fun test44_doordashRedCardRestaurantNotMisclassifiedAsShopOrStackAndGetsSmartScore() {
+        val raw = """
+            Decline
+            $6.00 incl. tips
+            2 stops (4.4 mi) • 21 min
+            Red Card
+            Raising Cane's
+            12721 Jefferson Davis Hwy, Chester, ...
+            Customer dropoff
+            Accept 0:20
+        """.trimIndent()
+
+        val parsed = doorDashAdapter.parseOffer(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = raw,
+                controls = listOf(
+                    CapturedControlNode("dd_decline", "Decline", true, true),
+                    CapturedControlNode("dd_accept", "Accept 0:20", true, true)
+                )
+            ),
+            parser
+        )
+
+        assertEquals("Raising Cane's", parsed.merchantName)
+        assertFalse("Red Card fast-food restaurant must NOT be classified as a shopping order", parsed.isShopping)
+        assertTrue("Red Card badge must still be tracked in requirements", OrderRequirement.RED_CARD in parsed.requirements)
+        assertFalse("2 stops (1 pickup + 1 customer dropoff) is a single delivery, NOT a 2x stack", parsed.isStacked)
+        assertEquals(1, parsed.pickupCount)
+        assertEquals(1, parsed.dropoffCount)
+        assertEquals(6.00, parsed.offeredPayout!!, 0.001)
+        assertEquals(4.4, parsed.listedMileage!!, 0.001)
+        assertEquals(21, parsed.estimatedMinutes)
+        assertTrue(parsed.isEconomicsValid)
+
+        val rating = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = parsed.offeredPayout!!,
+                listedMileage = parsed.listedMileage!!,
+                estimatedMinutes = parsed.estimatedMinutes,
+                pickupCount = parsed.pickupCount,
+                dropoffCount = parsed.dropoffCount,
+                isShopping = parsed.isShopping,
+                shoppingItemCount = parsed.shoppingItemCount,
+                shoppingUnitCount = parsed.shoppingUnitCount,
+                platformDurationIncludesShopping = parsed.hasExplicitDuration
+            )
+        )
+        assertFalse("Smart Rating must NOT be withheld for Red Card restaurant orders", rating.isRatingWithheld)
+        assertTrue("Smart Rating must be calculated (expected low score < 70 for $6/4.4mi/21m)", rating.score in 1..69)
+
+        val profile = RuleProfileEntity(
+            id = "weekday_auto",
+            name = "Weekday",
+            isSelected = true,
+            autoAcceptEnabled = true,
+            autoDeclineEnabled = true
+        )
+        val ruleEval = RuleEvaluator().evaluate(
+            parsed = parsed,
+            rating = rating,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION
+        )
+        assertEquals(AutomationDecisionAction.AUTO_DECLINE, ruleEval.recommendedAction)
+    }
+
+    // 45. Genuine DoorDash stacked offers (3 stops single-merchant, 4 stops dual-merchant, 3 stops DoubleDash)
+    // are accurately recognized as stacked with multi-merchant extraction and valid Smart Rating
+    @Test
+    fun test45_doordashGenuineStackedOrdersRecognizedWithSmartScore() {
+        // Case A: 3 stops (1 merchant + 2 customer dropoffs)
+        val singleMerchantStackRaw = """
+            Decline
+            $14.50 incl. tips
+            3 stops (5.2 mi) • 28 min
+            Chipotle
+            12300 Jefferson Davis Hwy, Chester, ...
+            Customer dropoff
+            Customer dropoff
+            Accept 0:26
+        """.trimIndent()
+        val parsedA = parser.parse(singleMerchantStackRaw, DeliveryPlatform.DOORDASH)
+        assertEquals("Chipotle", parsedA.merchantName)
+        assertTrue(parsedA.isStacked)
+        assertEquals(1, parsedA.pickupCount)
+        assertEquals(2, parsedA.dropoffCount)
+        assertFalse(parsedA.isShopping)
+        val ratingA = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = parsedA.offeredPayout!!,
+                listedMileage = parsedA.listedMileage!!,
+                estimatedMinutes = parsedA.estimatedMinutes,
+                pickupCount = parsedA.pickupCount,
+                dropoffCount = parsedA.dropoffCount,
+                isShopping = parsedA.isShopping
+            )
+        )
+        assertFalse(ratingA.isRatingWithheld)
+        assertTrue(ratingA.score > 0)
+
+        // Case B: 4 stops (2 merchants + 2 customer dropoffs)
+        val twoMerchantStackRaw = """
+            Decline
+            $16.75 incl. tips
+            4 stops (6.0 mi) • 33 min
+            Panda Express (3058)
+            12500 Jefferson Davis Hwy, Chester, ...
+            Top's China (Chester)
+            12610 Jefferson Davis Hwy, Chester, ...
+            Customer dropoff
+            Customer dropoff
+            Accept 0:24
+        """.trimIndent()
+        val parsedB = parser.parse(twoMerchantStackRaw, DeliveryPlatform.DOORDASH)
+        assertTrue(parsedB.isStacked)
+        assertEquals(2, parsedB.pickupCount)
+        assertEquals(2, parsedB.dropoffCount)
+        assertEquals(2, parsedB.stopMerchants.size)
+        assertEquals("Panda Express (3058)", parsedB.stopMerchants[0])
+        assertEquals("Top's China (Chester)", parsedB.stopMerchants[1])
+        assertFalse(parsedB.isShopping)
+        val ratingB = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = parsedB.offeredPayout!!,
+                listedMileage = parsedB.listedMileage!!,
+                estimatedMinutes = parsedB.estimatedMinutes,
+                pickupCount = parsedB.pickupCount,
+                dropoffCount = parsedB.dropoffCount,
+                isShopping = parsedB.isShopping
+            )
+        )
+        assertFalse(ratingB.isRatingWithheld)
+        assertTrue(ratingB.score > 0)
+
+        // Case C: 3 stops DoubleDash (2 merchants + 1 customer dropoff)
+        val doubleDashRaw = """
+            Decline
+            $11.25 incl. tips
+            3 stops (3.4 mi) • 22 min
+            Chipotle
+            7-Eleven
+            Customer dropoff
+            Accept 0:25
+        """.trimIndent()
+        val parsedC = parser.parse(doubleDashRaw, DeliveryPlatform.DOORDASH)
+        assertTrue(parsedC.isStacked)
+        assertEquals(2, parsedC.pickupCount)
+        assertEquals(1, parsedC.dropoffCount)
+        assertFalse(parsedC.isShopping)
     }
 }

@@ -70,6 +70,7 @@ data class CapturedScreenSnapshot(
 interface PlatformAdapter {
     val platform: DeliveryPlatform
     val packageName: String
+    val expectsTwoStepDecline: Boolean get() = false
     fun matchesPackage(packageName: String): Boolean = platform.matchesPackage(packageName)
     fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean
@@ -90,7 +91,7 @@ interface PlatformAdapter {
     fun findDeclineConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
         snapshot.findControlExcluding(
             keywords = listOf("decline offer", "decline order", "confirm decline", "yes, decline", "confirm_decline", "confirm", "decline", "yes"),
-            excludeKeywords = listOf("go back", "cancel", "keep", "resume", "accept", "acceptance rate", "no, ")
+            excludeKeywords = listOf("view offer details", "offer details", "go back", "cancel", "keep", "resume", "accept", "acceptance rate", "no, ")
         )
     fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer
 }
@@ -98,6 +99,7 @@ interface PlatformAdapter {
 class DoorDashAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.DOORDASH
     override val packageName: String = DeliveryPlatform.DOORDASH.packageName
+    override val expectsTwoStepDecline: Boolean = true
 
     companion object {
         private val STANDALONE_ACCEPT_WORD = Regex("""\baccept\b""", RegexOption.IGNORE_CASE)
@@ -237,7 +239,10 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("decline this offer") ||
             lower.contains("confirm decline") ||
             lower.contains("acceptance rate will drop") ||
+            lower.contains("does not lower acceptance rate") ||
+            lower.contains("lowers acceptance rate") ||
             lower.contains("your acceptance rate") ||
+            lower.contains("qualify for dasher rewards") ||
             lower.contains("why are you declining") ||
             lower.contains("reason for declining") ||
             lower.contains("if you decline") ||
@@ -245,13 +250,15 @@ class DoorDashAdapter : PlatformAdapter {
 
         if (hasExplicitPrompt) return true
 
-        // Modern DoorDash Dasher bottom sheet: shows a "Decline" button paired with "Go back" / "Keep" / "Cancel" and NO "Accept" button
+        // Modern DoorDash Dasher bottom sheet: shows a "Decline" / "Decline offer 0:14" button paired with
+        // "View offer details" / "Go back" / "Keep" / "Cancel" and NO "Accept" button
         val hasDeclineBtn = findDeclineConfirmControl(snapshot) != null
-        val hasBackOrCancel = lower.contains("go back") ||
+        val hasBackOrCancel = lower.contains("view offer details") ||
+            lower.contains("go back") ||
             lower.contains("keep offer") ||
             lower.contains("keep order") ||
             lower.contains("keep dashing") ||
-            snapshot.findControl("go back", "cancel") != null
+            snapshot.findControl("view offer details", "go back", "cancel") != null
         val hasAcceptOfferBtn = findAcceptControl(snapshot) != null
         return hasDeclineBtn && hasBackOrCancel && !hasAcceptOfferBtn
     }
@@ -283,7 +290,7 @@ class DoorDashAdapter : PlatformAdapter {
     }
 
     override fun findDeclineConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
-        // Priority order: explicit confirm/decline-offer buttons, then standalone "Decline", then "Yes"/"Submit"
+        // Priority order: explicit confirm/decline-offer buttons (including "Decline offer 0:14"), then standalone "Decline", then "Yes"
         val explicit = snapshot.findControlExcluding(
             keywords = listOf(
                 "decline offer",
@@ -295,11 +302,21 @@ class DoorDashAdapter : PlatformAdapter {
                 "confirm_button",
                 "btn_confirm"
             ),
-            excludeKeywords = listOf("go back", "cancel", "keep", "resume", "accept", "acceptance rate")
+            excludeKeywords = listOf(
+                "view offer details",
+                "offer details",
+                "go back",
+                "cancel",
+                "keep",
+                "resume",
+                "accept",
+                "acceptance rate",
+                "dasher rewards"
+            )
         )
         if (explicit != null) return explicit
 
-        // On DoorDash's bottom confirmation sheet, the confirm button is often labeled simply "Decline"
+        // On DoorDash's bottom confirmation sheet, the confirm button is often labeled "Decline" or "Decline offer 0:14"
         // and positioned lower on screen than the top-right Decline text; prefer the bottom-most matching control when bounds exist.
         val matchingDeclines = snapshot.controls.filter { node ->
             node.isClickable && node.isEnabled &&
@@ -309,10 +326,13 @@ class DoorDashAdapter : PlatformAdapter {
                     node.label.trim().equals("yes", ignoreCase = true) ||
                     node.controlId.contains("decline", ignoreCase = true) ||
                     node.controlId.contains("confirm", ignoreCase = true)) &&
+                !node.label.contains("view offer", ignoreCase = true) &&
+                !node.label.contains("offer details", ignoreCase = true) &&
                 !node.label.contains("go back", ignoreCase = true) &&
                 !node.label.contains("cancel", ignoreCase = true) &&
                 !node.label.contains("keep", ignoreCase = true) &&
-                !node.label.contains("accept", ignoreCase = true)
+                !node.label.contains("accept", ignoreCase = true) &&
+                !node.label.contains("dasher rewards", ignoreCase = true)
         }
         return matchingDeclines.maxByOrNull { it.boundsTop } ?: matchingDeclines.firstOrNull()
     }

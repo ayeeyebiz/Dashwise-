@@ -120,31 +120,43 @@ class OfferParser {
             RegexOption.IGNORE_CASE
         )
         private val STREET_ADDRESS_REGEX = Regex(
-            """^\d{2,6}\s+[A-Za-z0-9.\s]+\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl)\b""",
+            """^\d{2,6}\s+[A-Za-z0-9.\s]+\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl|hwy|highway|rte|route|tpke|turnpike|pike|expy|loop|sq|ter|terrace|plz|plaza|ste|suite)\b""",
             RegexOption.IGNORE_CASE
         )
         private val CITY_STATE_ZIP_REGEX = Regex("""^[A-Za-z.\s]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$""")
+        private val GENERIC_CUSTOMER_DROPOFF_REGEX = Regex(
+            """^(?:customer\s+drop-?off|customer\s+drop\s+off|drop-?off\s*#?\d*)$""",
+            RegexOption.IGNORE_CASE
+        )
 
-        private val SHOPPING_KEYWORDS = listOf(
+        // Explicit shopping workflow phrases (NOTE: "red card" is NOT a shopping phrase — fast-food
+        // restaurants like Raising Cane's require Red Card payment at the counter without grocery shopping!)
+        private val SHOPPING_EXPLICIT_PHRASES = listOf(
             "shop & deliver", "shop and deliver", "shop & pay", "shop and pay",
-            "red card", "shopping",
-            "items", "grocery", "target", "safeway", "walgreens", "cvs",
-            "aldi", "meijer", "kroger", "shipt", "publix", "wegmans", "h-e-b",
-            "costco", "best buy", "petco", "petsmart", "lowe's", "walmart"
+            "shopping", "grocery"
+        )
+        private val SHOPPING_MERCHANT_BRANDS = listOf(
+            "target", "safeway", "walgreens", "cvs", "aldi", "meijer", "kroger",
+            "shipt", "publix", "wegmans", "h-e-b", "costco", "best buy",
+            "petco", "petsmart", "lowe's", "walmart", "dollar general",
+            "family dollar", "total wine", "sephora", "ulta", "office depot",
+            "staples", "whole foods", "trader joe", "food lion", "giant",
+            "harris teeter", "sprouts", "lidl"
         )
         private val RESTAURANT_KEYWORDS = listOf(
             "chipotle", "wingstop", "mcdonald", "chick-fil-a", "panera",
-            "taco bell", "wendy", "sweetgreen", "panda express", "sushi",
-            "pizza", "burger", "thai", "cafe", "bistro", "kitchen", "grill"
-        )
-        private val KNOWN_MERCHANT_HINTS = SHOPPING_KEYWORDS + RESTAURANT_KEYWORDS + listOf(
+            "taco bell", "wendy", "sweetgreen", "panda express", "raising cane",
             "starbucks", "dunkin", "subway", "popeyes", "kfc", "five guys",
-            "shake shack", "jersey mike", "firehouse", "zaxby", "raising cane",
-            "wawa", "sheetz", "7-eleven", "dollar general", "family dollar",
-            "total wine", "sephora", "ulta", "office depot", "staples", "whole foods",
-            "trader joe", "food lion", "giant", "harris teeter", "sprouts", "lidl",
-            "crumbl", "chilis", "chili's", "applebee", "outback", "olive garden",
-            "red lobster", "buffalo wild", "denny", "ihop", "waffle house"
+            "shake shack", "jersey mike", "firehouse", "zaxby", "crumbl",
+            "chilis", "chili's", "applebee", "outback", "olive garden",
+            "red lobster", "buffalo wild", "denny", "ihop", "waffle house",
+            "top's china", "sushi", "pizza", "burger", "thai", "cafe",
+            "bistro", "kitchen", "grill", "chicken", "taco", "bbq",
+            "noodle", "ramen", "bakery", "deli", "donut", "coffee", "china"
+        )
+        // Strictly store/restaurant brand names — NEVER generic UI badges like "Red Card" or "Shop & Deliver"
+        private val KNOWN_MERCHANT_HINTS = SHOPPING_MERCHANT_BRANDS + RESTAURANT_KEYWORDS + listOf(
+            "wawa", "sheetz", "7-eleven"
         )
     }
 
@@ -178,9 +190,15 @@ class OfferParser {
 
         // 3. Shopping item & unit counts (parsed before duration fallback so items inform shopping time)
         val (itemCount, unitCount) = extractShoppingItemsAndUnits(normalized)
-        val hasShoppingKeywords = SHOPPING_KEYWORDS.any { lower.contains(it) }
+        val hasExplicitShoppingPhrase = SHOPPING_EXPLICIT_PHRASES.any { lower.contains(it) }
+        val hasShoppingMerchant = SHOPPING_MERCHANT_BRANDS.any { lower.contains(it) }
         val hasRestaurantKeywords = RESTAURANT_KEYWORDS.any { lower.contains(it) }
-        val isShopping = platform == DeliveryPlatform.SHIPT || itemCount > 0 || hasShoppingKeywords
+        val hasShoppingEvidence = itemCount > 0 || hasExplicitShoppingPhrase || hasShoppingMerchant
+        // Red Card alone on a restaurant order (e.g. Raising Cane's) is NOT a shopping order!
+        val isShopping = platform == DeliveryPlatform.SHIPT ||
+            itemCount > 0 ||
+            hasExplicitShoppingPhrase ||
+            (hasShoppingMerchant && !hasRestaurantKeywords)
 
         // 4. Duration extraction (accounts for shopping item workload when duration is not explicitly listed)
         val extractedMinutes = extractMinutes(normalized)
@@ -204,24 +222,38 @@ class OfferParser {
         }
 
         // 5. Merchant names & stacked detection
-        val extractedMerchants = extractMerchants(cleanedLines)
-        val primaryMerchant = extractedMerchants.firstOrNull() ?: "Unknown Merchant"
-        val merchantLocationId = buildMerchantLocationId(platform, primaryMerchant)
-
         val stackMatch = STACK_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val stopsMatch = STOPS_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val uberParenStackMatch = UBER_PAREN_STACK_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val explicitCustomers = extractCustomerLabels(cleanedLines)
+        val genericDropoffCount = countGenericCustomerDropoffs(cleanedLines)
         val explicitPickups = PICKUP_COUNT_REGEX.find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-        // DoorDash counts pickups + drop-offs together in "X stops" (e.g. "4 stops" = 2 pickups + 2 drop-offs).
-        // Never inflate a 2-customer stack into "4x STACK" from total stops!
+        val expectedPickupsHint = when {
+            explicitPickups != null -> explicitPickups.coerceAtLeast(1)
+            stopsMatch != null && stopsMatch >= 4 -> (stopsMatch - maxOf(genericDropoffCount, 2)).coerceIn(1, 3)
+            stopsMatch == 3 && genericDropoffCount == 1 -> 2
+            else -> 1
+        }
+        val extractedMerchants = extractMerchants(cleanedLines, expectedPickupsHint)
+        val primaryMerchant = extractedMerchants.firstOrNull() ?: "Unknown Merchant"
+        val merchantLocationId = buildMerchantLocationId(platform, primaryMerchant)
+        val distinctMerchantCount = extractedMerchants.distinctBy { it.lowercase(Locale.US) }.size
+
+        // DoorDash counts pickups + customer drop-offs together in "X stops":
+        // - "2 stops" = 1 pickup + 1 customer drop-off (SINGLE delivery, NOT 2x stack!)
+        // - "3 stops" = 1 pickup + 2 drop-offs (2x stack) OR 2 pickups + 1 drop-off (DoubleDash)
+        // - "4 stops" = 2 pickups + 2 drop-offs (2x stack) unless explicit 1 pickup or 3 drop-off lines
         val stopsDerivedDropoffs = when {
             stopsMatch == null -> 1
             stackMatch != null -> stackMatch
+            genericDropoffCount >= 2 -> genericDropoffCount
             explicitPickups != null && stopsMatch > explicitPickups -> (stopsMatch - explicitPickups).coerceAtLeast(1)
-            stopsMatch >= 4 && stopsMatch % 2 == 0 -> stopsMatch / 2
-            else -> stopsMatch.coerceAtMost(3)
+            stopsMatch <= 2 -> if (isAddOn && stopsMatch == 2) 2 else 1
+            stopsMatch == 3 -> if (distinctMerchantCount >= 2 && genericDropoffCount == 1) 1 else 2
+            stopsMatch == 4 -> if (genericDropoffCount == 3) 3 else 2
+            stopsMatch % 2 == 0 -> (stopsMatch / 2).coerceAtMost(4)
+            else -> (stopsMatch - maxOf(distinctMerchantCount, 2)).coerceIn(2, 4)
         }
 
         val inferredDropoffs = maxOf(
@@ -230,15 +262,21 @@ class OfferParser {
             stopsDerivedDropoffs,
             uberParenStackMatch ?: 1,
             explicitCustomers.size,
+            genericDropoffCount,
             if (lower.contains("stacked") || lower.contains("batch") || lower.contains("bundle")) 2 else 1
         )
+        val stopsDerivedPickups = if (stopsMatch != null && stopsMatch > inferredDropoffs) {
+            (stopsMatch - inferredDropoffs).coerceIn(1, 4)
+        } else {
+            1
+        }
         val pickupCount = maxOf(
             1,
-            explicitPickups ?: extractedMerchants.distinct().size
-        ).coerceAtMost(inferredDropoffs.coerceAtLeast(extractedMerchants.size))
+            explicitPickups ?: maxOf(distinctMerchantCount, stopsDerivedPickups)
+        ).coerceAtMost(maxOf(inferredDropoffs, distinctMerchantCount, explicitPickups ?: 1))
 
         val isStacked = !isAddOn && (inferredDropoffs > 1 || pickupCount > 1)
-        val isMixedStack = isStacked && hasShoppingKeywords && hasRestaurantKeywords
+        val isMixedStack = isStacked && hasShoppingEvidence && hasRestaurantKeywords
 
         // Ensure every drop-off has a safe anonymous label (never leaves missing drop-off labels)
         val finalCustomerLabels = (1..inferredDropoffs).map { idx ->
@@ -649,7 +687,10 @@ class OfferParser {
         return minMatches.firstOrNull()?.groupValues?.getOrNull(2)?.toIntOrNull()
     }
 
-    private fun extractMerchants(lines: List<String>): List<String> {
+    private fun extractMerchants(
+        lines: List<String>,
+        expectedPickupsHint: Int = 1
+    ): List<String> {
         val explicit = mutableListOf<String>()
         for (line in lines) {
             val match = MERCHANT_EXPLICIT_REGEX.find(line)
@@ -664,11 +705,15 @@ class OfferParser {
         }
         if (explicit.isNotEmpty()) return explicit.distinct()
 
-        // Filter out map watermarks, UI chrome, navigation labels, prompts, and addresses
+        // Filter out map watermarks, UI chrome, badges (Red Card, Pizza Bag), dropoff labels, prompts, and addresses
         val ignoredExactOrPrefix = listOf(
             "accept", "decline", "doordash", "dasher", "uber eats", "uber driver", "shipt",
             "new order", "new delivery", "add to your route", "shop & deliver", "shop and deliver",
-            "shop & pay", "shop and pay", "guaranteed", "incl. tips", "includes expected tip",
+            "shop & pay", "shop and pay", "red card", "red card required",
+            "pizza bag", "pizza bag required", "catering bag", "catering bag required",
+            "id check", "id verification", "signature required", "pin required", "cash on delivery",
+            "alcohol", "heavy item", "heavy order", "heavy pay",
+            "guaranteed", "incl. tips", "includes expected tip",
             "expected tip", "est. tip", "total will be higher", "leave at door", "hand it to me",
             "exclusive", "trip radar", "match", "tap to accept", "package", "delivery", "connect",
             "opportunity", "high paying offer", "priority access", "top dasher", "platinum", "gold", "silver",
@@ -678,12 +723,15 @@ class OfferParser {
             "delivery address", "time estimates", "add note", "save a note",
             "shopping details", "for items not found", "contact member", "shopped items",
             "mark as delivered", "start shop", "head to store", "process order",
-            "deliver order", "order details", "special requests", "early ok",
-            "drop off", "drop-off", "dropoff", "navigate", "back", "close", "done",
+            "deliver order", "order details", "view offer details", "special requests", "early ok",
+            "customer dropoff", "customer drop-off", "customer drop off", "customer",
+            "drop off", "drop-off", "dropoff", "pickup", "pick up", "navigate", "back", "close", "done",
             "today", "tomorrow", "est. pay", "estimated pay", "deliver by", "pickup by",
             "delivery window", "items", "unique", "units", "total", "you're online", "finding trips",
             "this dash so far", "continue dashing", "offers accepted", "total online time",
-            "this offer", "doordash pay", "base pay", "customer tips", "contains a priority offer"
+            "this offer", "doordash pay", "base pay", "customer tips", "contains a priority offer",
+            "does not lower acceptance rate", "are you sure you want to decline", "dasher rewards",
+            "accept offer", "decline offer"
         )
 
         val candidates = lines.filter { line ->
@@ -699,6 +747,7 @@ class OfferParser {
                 !TIME_WINDOW_LINE_REGEX.matches(line) &&
                 !STREET_ADDRESS_REGEX.containsMatchIn(line) &&
                 !CITY_STATE_ZIP_REGEX.matches(line) &&
+                !GENERIC_CUSTOMER_DROPOFF_REGEX.matches(line) &&
                 !line.all { it.isDigit() || it == ':' || it == '.' || it == '%' || it == ' ' } &&
                 ignoredExactOrPrefix.none { tok ->
                     lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
@@ -706,15 +755,37 @@ class OfferParser {
                 line.length in 2..48
         }
 
-        // Prefer recognized store / restaurant names first (e.g., "Target - Chester", "Chipotle")
-        val knownMatch = candidates.firstOrNull { cand ->
-            val l = cand.lowercase(Locale.US)
-            KNOWN_MERCHANT_HINTS.any { hint -> l.contains(hint) }
-        }
-        if (knownMatch != null) return listOf(knownMatch)
+        // Prefer recognized store / restaurant names first (e.g., "Raising Cane's", "Panda Express (3058)")
+        val knownMatches = candidates
+            .filter { cand ->
+                val l = cand.lowercase(Locale.US)
+                KNOWN_MERCHANT_HINTS.any { hint -> l.contains(hint) }
+            }
+            .distinctBy { it.lowercase(Locale.US) }
 
-        // Return single primary merchant candidate to avoid false multi-pickup "1x STACK" flags
-        return candidates.take(1)
+        if (knownMatches.size >= 2) {
+            return knownMatches
+        }
+        if (knownMatches.size == 1) {
+            return if (expectedPickupsHint > 1) {
+                (knownMatches + candidates.filterNot { it.equals(knownMatches.first(), ignoreCase = true) })
+                    .distinctBy { it.lowercase(Locale.US) }
+                    .take(expectedPickupsHint)
+            } else {
+                knownMatches
+            }
+        }
+
+        // Return single primary merchant candidate for single-pickup offers to avoid false multi-pickup stack flags
+        return candidates
+            .distinctBy { it.lowercase(Locale.US) }
+            .take(expectedPickupsHint.coerceAtLeast(1))
+    }
+
+    private fun countGenericCustomerDropoffs(lines: List<String>): Int {
+        return lines.count { line ->
+            GENERIC_CUSTOMER_DROPOFF_REGEX.matches(line.trim())
+        }
     }
 
     private fun extractCustomerLabels(lines: List<String>): List<String> {

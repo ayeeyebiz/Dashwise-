@@ -38,6 +38,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         private val ACTION_TEXT_HINTS = listOf(
             "accept", "decline", "confirm", "match", "claim", "dismiss", "reject", "close", "no thanks", "yes", "go back", "cancel", "x", "✕", "×"
         )
+        private val COUNTDOWN_TIMER_REGEX = Regex("""\s*\b\d{1,2}:\d{2}\b\s*""")
     }
 
     private val coordinator: LiveAutomationCoordinator?
@@ -477,20 +478,25 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             }
             val effectiveLabel = ownLabel.ifEmpty { descendantLabel }
 
+            val normalizedEffective = stripCountdownTimer(effectiveLabel)
+            val normalizedTarget = stripCountdownTimer(target.label)
+
             val idMatches = target.controlId.isNotEmpty() &&
                 !target.controlId.startsWith("node_") &&
                 viewId == target.controlId
             val labelMatches = target.label.isNotEmpty() &&
                 (effectiveLabel.equals(target.label, ignoreCase = true) ||
-                    (effectiveLabel.length <= 36 && effectiveLabel.contains(target.label, ignoreCase = true)))
+                    (normalizedTarget.isNotEmpty() && normalizedEffective.equals(normalizedTarget, ignoreCase = true)) ||
+                    (effectiveLabel.length <= 36 && effectiveLabel.contains(target.label, ignoreCase = true)) ||
+                    (normalizedTarget.length >= 4 && normalizedEffective.length <= 36 && normalizedEffective.contains(normalizedTarget, ignoreCase = true)))
 
             val boundsMatch = if (target.hasValidBounds) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                kotlin.math.abs(rect.left - targetBounds.left) <= 24 &&
-                    kotlin.math.abs(rect.top - targetBounds.top) <= 24 &&
-                    kotlin.math.abs(rect.right - targetBounds.right) <= 24 &&
-                    kotlin.math.abs(rect.bottom - targetBounds.bottom) <= 24
+                kotlin.math.abs(rect.left - targetBounds.left) <= 48 &&
+                    kotlin.math.abs(rect.top - targetBounds.top) <= 48 &&
+                    kotlin.math.abs(rect.right - targetBounds.right) <= 48 &&
+                    kotlin.math.abs(rect.bottom - targetBounds.bottom) <= 48
             } else {
                 false
             }
@@ -507,6 +513,10 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             return null
         }
         return search(root, 0)
+    }
+
+    private fun stripCountdownTimer(label: String): String {
+        return label.replace(COUNTDOWN_TIMER_REGEX, " ").replace(Regex("""\s+"""), " ").trim()
     }
 
     private fun findClickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
