@@ -8,6 +8,11 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val baseVersionCode = 3
+val baseVersionName = "1.1.1"
+val ciVersionCode = (project.findProperty("dashwiseVersionCode") as String?)?.toIntOrNull()
+val ciVersionName = (project.findProperty("dashwiseVersionName") as String?)?.takeIf { it.isNotBlank() }
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -16,8 +21,8 @@ android {
     applicationId = "com.aistudio.dashwise.kxmrqz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "1.1.0"
+    versionCode = maxOf(baseVersionCode, ciVersionCode ?: baseVersionCode)
+    versionName = ciVersionName ?: baseVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

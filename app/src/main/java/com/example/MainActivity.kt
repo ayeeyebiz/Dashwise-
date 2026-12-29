@@ -276,7 +276,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "DashWise",
                                 style = MaterialTheme.typography.titleLarge,
@@ -289,6 +289,12 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                                 color = DashGreen
                             )
                         }
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MidnightTextSecondary,
+                            modifier = Modifier.testTag("app_version_label")
+                        )
                     }
                 },
                 bottomBar = {
