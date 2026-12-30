@@ -109,6 +109,7 @@ fun OffersDashboardScreen(
     onVerifyStopCompleted: (String, CompletionEvidenceKind, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onCancelStop: (String) -> Unit,
     onResetStaleDelivery: () -> Unit,
+    onMergeIntoActiveStack: (String) -> Unit = {},
     onOfferClick: (OfferEntity) -> Unit
 ) {
     val latestOffer = recentOffers.firstOrNull()
@@ -209,11 +210,18 @@ fun OffersDashboardScreen(
                 val breakdown = remember(latestOffer, selectedProfile) {
                     evaluateBreakdown(latestOffer)
                 }
+                val canMergeIntoActive = activeSession != null &&
+                    latestOffer.id != activeSession.id &&
+                    latestOffer.platform == activeSession.platform &&
+                    latestOffer.parentSessionId == null &&
+                    latestOffer.status in setOf(OfferStatus.OFFER_RECEIVED, OfferStatus.OFFER_VERIFIED, OfferStatus.NEEDS_REVIEW)
                 LatestOfferLargeCard(
                     offer = latestOffer,
                     breakdown = breakdown,
                     autoAcceptMinScore = selectedProfile.autoAcceptMinScore,
                     autoDeclineBelowScore = selectedProfile.autoDeclineBelowScore,
+                    canMergeIntoActiveStack = canMergeIntoActive,
+                    onMergeIntoActiveStack = { onMergeIntoActiveStack(latestOffer.id) },
                     onClick = { onOfferClick(latestOffer) }
                 )
             } else {
@@ -641,73 +649,97 @@ private fun ActiveDeliveryCard(
                         StopStatus.PENDING -> MidnightTextSecondary
                     }
                     val isAddOnStop = stop.sourceOfferId != null && stop.sourceOfferId != session.id
-                    Row(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MidnightCardElevated,
+                        border = BorderStroke(1.dp, stopColor.copy(alpha = 0.25f))
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "${stop.customerLabel} • ${stop.merchantName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MidnightTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (isAddOnStop) {
-                                    StatusPill(text = "ADD-ON", color = DashCyan)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${stop.customerLabel} • ${stop.merchantName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MidnightTextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isAddOnStop) {
+                                            StatusPill(text = "ADD-ON", color = DashCyan)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${stop.workflowType.label} • ${stop.status.label}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = stopColor
+                                    )
+                                }
+                                if (stop.status.isTerminal()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    StatusPill(text = stop.status.label, color = stopColor)
                                 }
                             }
-                            Text(
-                                text = "${stop.workflowType.label} • ${stop.status.label}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = stopColor
-                            )
-                        }
-                        if (!stop.status.isTerminal()) {
-                            val evidenceKind = when (stop.workflowType) {
-                                DeliveryWorkflowType.PHOTO_DELIVERY -> CompletionEvidenceKind.DROPOFF_PHOTO_CORROBORATED
-                                DeliveryWorkflowType.HANDOFF_DELIVERY -> CompletionEvidenceKind.HANDOFF_CONFIRMED
-                                DeliveryWorkflowType.PIN_DELIVERY -> CompletionEvidenceKind.CUSTOMER_PIN_VERIFIED
-                                DeliveryWorkflowType.SIGNATURE_DELIVERY -> CompletionEvidenceKind.CUSTOMER_SIGNATURE_VERIFIED
-                                else -> CompletionEvidenceKind.EARNINGS_RECEIPT_CONFIRMED
+                            if (!stop.status.isTerminal()) {
+                                val evidenceKind = when (stop.workflowType) {
+                                    DeliveryWorkflowType.PHOTO_DELIVERY -> CompletionEvidenceKind.DROPOFF_PHOTO_CORROBORATED
+                                    DeliveryWorkflowType.HANDOFF_DELIVERY -> CompletionEvidenceKind.HANDOFF_CONFIRMED
+                                    DeliveryWorkflowType.PIN_DELIVERY -> CompletionEvidenceKind.CUSTOMER_PIN_VERIFIED
+                                    DeliveryWorkflowType.SIGNATURE_DELIVERY -> CompletionEvidenceKind.CUSTOMER_SIGNATURE_VERIFIED
+                                    else -> CompletionEvidenceKind.EARNINGS_RECEIPT_CONFIRMED
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onVerifyStop(
+                                                stop.id,
+                                                evidenceKind,
+                                                true,
+                                                stop.workflowType == DeliveryWorkflowType.PIN_DELIVERY,
+                                                stop.workflowType == DeliveryWorkflowType.SIGNATURE_DELIVERY,
+                                                stop.workflowType == DeliveryWorkflowType.SIGNATURE_DELIVERY
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("btn_complete_stop_${stop.stopIndex}"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                                    ) {
+                                        Text("Complete Stop", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onCancelStop(stop.id) },
+                                        modifier = Modifier.height(48.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
+                                    ) {
+                                        Text("Cancel", color = DashRed)
+                                    }
+                                }
                             }
-                            Button(
-                                onClick = {
-                                    onVerifyStop(
-                                        stop.id,
-                                        evidenceKind,
-                                        true,
-                                        stop.workflowType == DeliveryWorkflowType.PIN_DELIVERY,
-                                        stop.workflowType == DeliveryWorkflowType.SIGNATURE_DELIVERY,
-                                        stop.workflowType == DeliveryWorkflowType.SIGNATURE_DELIVERY
-                                    )
-                                },
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("btn_complete_stop_${stop.stopIndex}"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
-                            ) {
-                                Text("Complete", fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            OutlinedButton(
-                                onClick = { onCancelStop(stop.id) },
-                                modifier = Modifier.height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
-                            ) {
-                                Text("Cancel", color = DashRed)
-                            }
-                        } else {
-                            StatusPill(text = stop.status.label, color = stopColor)
                         }
                     }
                 }
@@ -722,6 +754,8 @@ private fun LatestOfferLargeCard(
     breakdown: SmartRatingResult,
     autoAcceptMinScore: Int,
     autoDeclineBelowScore: Int,
+    canMergeIntoActiveStack: Boolean = false,
+    onMergeIntoActiveStack: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var expanded by remember(offer.id) { mutableStateOf(false) }
@@ -855,6 +889,25 @@ private fun LatestOfferLargeCard(
                     },
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (canMergeIntoActiveStack) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onMergeIntoActiveStack,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_merge_into_active_stack"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, DashCyan)
+                ) {
+                    Text(
+                        text = "Add to Active Stack",
+                        color = DashCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))

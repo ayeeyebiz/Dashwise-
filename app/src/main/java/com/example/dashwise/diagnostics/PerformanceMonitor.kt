@@ -240,13 +240,25 @@ class PerformanceMonitor(
         }.getOrDefault(1.2)
     }
 
+    @Volatile
+    private var cachedBatteryPercent: Int = 100
+    @Volatile
+    private var lastBatterySampleMs: Long = 0L
+
     private fun sampleBatteryPercent(): Int {
         val ctx = context ?: return 100
-        return runCatching {
+        val now = System.currentTimeMillis()
+        if (lastBatterySampleMs != 0L && (now - lastBatterySampleMs) < 30_000L) {
+            return cachedBatteryPercent
+        }
+        val sampled = runCatching {
             val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
             if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else 100
-        }.getOrDefault(100)
+        }.getOrDefault(cachedBatteryPercent)
+        cachedBatteryPercent = sampled
+        lastBatterySampleMs = now
+        return sampled
     }
 }

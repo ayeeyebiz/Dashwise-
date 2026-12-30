@@ -1,6 +1,9 @@
 package com.example.dashwise.ui
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -33,6 +36,7 @@ import com.example.dashwise.parser.ParsedOffer
 import com.example.dashwise.rating.SmartRatingInput
 import com.example.dashwise.rating.SmartRatingResult
 import com.example.dashwise.rules.RuleEvaluationResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,12 +44,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -110,7 +116,9 @@ class DashWiseViewModel(
         combine(activeDeliverySession, allStops) { session, stops ->
             if (session == null) emptyList()
             else stops.filter { it.sessionId == session.id }.sortedBy { it.stopIndex }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val profilePersistMutex = Mutex()
     private val pendingProfileMutations = AtomicInteger(0)
@@ -155,11 +163,13 @@ class DashWiseViewModel(
             observations = observations,
             predictiveEnabled = currentSettings.daiPredictiveInsightsEnabled
         )
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        daiEngine.analyze(emptyList())
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            daiEngine.analyze(emptyList())
+        )
 
     private val _liveOverlay = MutableStateFlow<LiveOfferOverlayState?>(null)
     val liveOverlay: StateFlow<LiveOfferOverlayState?> = _liveOverlay.asStateFlow()
@@ -196,11 +206,13 @@ class DashWiseViewModel(
             vehicleMpg = profile.vehicleMpg,
             returnTravelPercent = profile.returnTravelAdjustmentPercent
         )
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
+        )
 
     val selectedPeriodReport: StateFlow<EarningsSummaryReport> = combine(
         allOffers,
@@ -225,11 +237,13 @@ class DashWiseViewModel(
             vehicleMpg = profile.vehicleMpg,
             returnTravelPercent = profile.returnTravelAdjustmentPercent
         )
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            earningsEngine.calculateReport(emptyList(), emptyList(), 0L, Long.MAX_VALUE)
+        )
 
     val filteredHistoryOffers: StateFlow<List<OfferEntity>> = combine(
         visibleHistoryOffers,
@@ -261,7 +275,9 @@ class DashWiseViewModel(
             HistorySortOption.HIGHEST_HOURLY -> filtered.sortedByDescending { it.estimatedHourly }
             HistorySortOption.HIGHEST_PER_MILE -> filtered.sortedByDescending { it.dollarsPerMile }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -287,7 +303,9 @@ class DashWiseViewModel(
     }
 
     fun refreshLiveServiceStatus() {
-        liveCoordinator.refreshPermissionStatus()
+        viewModelScope.launch(Dispatchers.Default) {
+            liveCoordinator.refreshPermissionStatus()
+        }
     }
 
     fun observeEventsForOffer(offerId: String): Flow<List<LifecycleEventEntity>> =
@@ -299,37 +317,72 @@ class DashWiseViewModel(
     fun observeLinkedAddOns(parentId: String): Flow<List<OfferEntity>> =
         repository.observeLinkedAddOns(parentId)
 
+    fun ingestOfferFromUri(
+        context: Context,
+        uri: Uri,
+        platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH
+    ) {
+        viewModelScope.launch {
+            _isScanningOcr.value = true
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }.getOrNull()
+            }
+            if (decoded == null) {
+                _isScanningOcr.value = false
+                _statusBannerMessage.value = "Could not read selected screenshot."
+                return@launch
+            }
+            try {
+                ingestOfferFromBitmapInternal(decoded, platformHint)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+                _isScanningOcr.value = false
+            }
+        }
+    }
+
     fun ingestOfferFromBitmap(
         bitmap: Bitmap,
         platformHint: DeliveryPlatform = DeliveryPlatform.DOORDASH
     ) {
         viewModelScope.launch {
             _isScanningOcr.value = true
-            val bitmapStart = System.currentTimeMillis()
             try {
-                performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
-                performanceMonitor.recordLatency(LatencyStage.BITMAP, (System.currentTimeMillis() - bitmapStart).coerceAtLeast(1L))
-                when (val result = ocrEngine.recognizeBitmap(bitmap)) {
-                    is OcrResult.Success -> {
-                        performanceMonitor.recordLatency(LatencyStage.OCR, result.latencyMs)
-                        ingestOfferTextInternal(
-                            rawText = result.text,
-                            platformHint = platformHint,
-                            explicitAddOn = false
-                        )
-                    }
-                    is OcrResult.TimedOut -> {
-                        performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
-                        performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
-                        _statusBannerMessage.value = "OCR timed out after ${result.timeoutMs}ms and recovered safely."
-                    }
-                    is OcrResult.Failure -> {
-                        performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
-                        _statusBannerMessage.value = "OCR failed: ${result.reason}"
-                    }
-                }
+                ingestOfferFromBitmapInternal(bitmap, platformHint)
             } finally {
                 _isScanningOcr.value = false
+            }
+        }
+    }
+
+    private suspend fun ingestOfferFromBitmapInternal(
+        bitmap: Bitmap,
+        platformHint: DeliveryPlatform
+    ) {
+        val bitmapStart = System.currentTimeMillis()
+        performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
+        performanceMonitor.recordLatency(LatencyStage.BITMAP, (System.currentTimeMillis() - bitmapStart).coerceAtLeast(1L))
+        when (val result = ocrEngine.recognizeBitmap(bitmap)) {
+            is OcrResult.Success -> {
+                performanceMonitor.recordLatency(LatencyStage.OCR, result.latencyMs)
+                ingestOfferTextInternal(
+                    rawText = result.text,
+                    platformHint = platformHint,
+                    explicitAddOn = false
+                )
+            }
+            is OcrResult.TimedOut -> {
+                performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
+                _statusBannerMessage.value = "OCR timed out after ${result.timeoutMs}ms and recovered safely."
+            }
+            is OcrResult.Failure -> {
+                performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                _statusBannerMessage.value = "OCR failed: ${result.reason}"
             }
         }
     }
@@ -763,6 +816,34 @@ class DashWiseViewModel(
         }
     }
 
+    fun mergeOfferIntoActiveStack(offerId: String) {
+        viewModelScope.launch {
+            val active = repository.getActiveDeliverySession() ?: return@launch
+            val candidate = repository.getOfferById(offerId) ?: return@launch
+            if (candidate.id == active.id || candidate.parentSessionId != null) return@launch
+            val now = System.currentTimeMillis()
+            val existingStops = repository.getStopsForSession(active.id)
+            val result = addonManager.acceptAddOn(
+                activeParent = active,
+                existingStops = existingStops,
+                addOnOffer = candidate.copy(isAddOn = true),
+                profile = selectedProfile.value,
+                now = now
+            )
+            repository.updateOffer(result.updatedParentSession)
+            repository.updateOffer(result.linkedAddOnRecord)
+            repository.upsertStops(result.allStops)
+            repository.recordLifecycleEvent(
+                active.id,
+                active.anonymousOrderId,
+                "ADDON_LINKED",
+                "Manually merged ${candidate.merchantName} (+$${"%.2f".format(candidate.offeredPayout)}) into ${result.allStops.size}x stack",
+                now
+            )
+            _statusBannerMessage.value = "Added ${candidate.merchantName} to current stack (${result.allStops.size} stops)"
+        }
+    }
+
     // Manual corrections in Offer Detail view
     fun updateOfferDetails(
         offerId: String,
@@ -922,6 +1003,22 @@ class DashWiseViewModel(
         viewModelScope.launch {
             settingsStore.updateSettings(transform)
         }
+    }
+
+    fun previewAutoAcceptSound() {
+        soundManager.playAutoAcceptCashRegister(
+            offerId = "preview_accept_${System.currentTimeMillis()}",
+            settings = settings.value,
+            bypassDedup = true
+        )
+    }
+
+    fun previewAutoDeclineSound() {
+        soundManager.playAutoDeclineFailure(
+            offerId = "preview_decline_${System.currentTimeMillis()}",
+            settings = settings.value,
+            bypassDedup = true
+        )
     }
 
     private fun currentSelectedProfile(): RuleProfileEntity {

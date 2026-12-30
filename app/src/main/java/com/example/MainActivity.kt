@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -157,13 +156,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun decodeUriAndScan(uri: Uri) {
-        runCatching {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
-            }
-        }.getOrNull()?.let { bitmap ->
-            viewModel.ingestOfferFromBitmap(bitmap, DeliveryPlatform.DOORDASH)
-        }
+        viewModel.ingestOfferFromUri(this, uri, DeliveryPlatform.DOORDASH)
     }
 }
 
@@ -201,13 +194,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()?.let { bmp ->
-                viewModel.ingestOfferFromBitmap(bmp, DeliveryPlatform.DOORDASH)
-            }
+            viewModel.ingestOfferFromUri(context, uri, DeliveryPlatform.DOORDASH)
         }
     }
 
@@ -357,6 +344,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onVerifyStopCompleted = viewModel::verifyStopCompleted,
                             onCancelStop = viewModel::cancelStop,
                             onResetStaleDelivery = viewModel::resetStaleActiveDelivery,
+                            onMergeIntoActiveStack = viewModel::mergeOfferIntoActiveStack,
                             onOfferClick = { inspectedOfferId = it.id }
                         )
 
@@ -388,7 +376,9 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onCopyDiagnosticReport = { session ->
                                 val reportText = viewModel.formatDiagnosticReport(session)
                                 copyToClipboard(context, "DashWise Diagnostic Report", reportText)
-                            }
+                            },
+                            onPreviewAutoAcceptSound = viewModel::previewAutoAcceptSound,
+                            onPreviewAutoDeclineSound = viewModel::previewAutoDeclineSound
                         )
 
                         DashWiseTab.HISTORY -> HistoryScreen(
@@ -454,12 +444,12 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
         val inspectedOffer: OfferEntity? = visibleHistory.firstOrNull { it.id == activeInspectId }
             ?: activeSession?.takeIf { it.id == activeInspectId }
         if (inspectedOffer != null) {
-            val stops by viewModel.observeStopsForSession(inspectedOffer.id)
-                .collectAsStateWithLifecycle(initialValue = emptyList())
-            val events by viewModel.observeEventsForOffer(inspectedOffer.id)
-                .collectAsStateWithLifecycle(initialValue = emptyList())
-            val linkedAddOns by viewModel.observeLinkedAddOns(inspectedOffer.id)
-                .collectAsStateWithLifecycle(initialValue = emptyList())
+            val stopsFlow = remember(inspectedOffer.id) { viewModel.observeStopsForSession(inspectedOffer.id) }
+            val eventsFlow = remember(inspectedOffer.id) { viewModel.observeEventsForOffer(inspectedOffer.id) }
+            val linkedAddOnsFlow = remember(inspectedOffer.id) { viewModel.observeLinkedAddOns(inspectedOffer.id) }
+            val stops by stopsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+            val events by eventsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+            val linkedAddOns by linkedAddOnsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
             val detailBreakdown = remember(inspectedOffer, selectedProfile) {
                 viewModel.evaluateOfferBreakdown(inspectedOffer, selectedProfile)
             }

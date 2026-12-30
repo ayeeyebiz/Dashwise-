@@ -19,12 +19,14 @@ import android.widget.TextView
 import com.example.dashwise.model.AutomationDecisionAction
 import com.example.dashwise.ui.LiveOfferOverlayState
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Real system-level floating offer overlay over DoorDash / Uber Eats / Shipt using WindowManager.
  * - Positioned near the top so it never blocks bottom Accept / navigation controls.
  * - Color-coded by Smart Rating (Green / Yellow / Orange / Red).
  * - Deduplicates by fingerprint & state so repeated OCR reads never spawn duplicate windows.
+ * - Uses a generation token and non-blocking removeView so stale show calls never race with hide().
  */
 class FloatingOfferOverlayManager(private val context: Context) {
 
@@ -32,12 +34,16 @@ class FloatingOfferOverlayManager(private val context: Context) {
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val overlayGeneration = AtomicLong(0L)
 
     @Volatile
     private var attachedView: View? = null
 
     @Volatile
     private var lastRenderedKey: String? = null
+
+    val isShowing: Boolean
+        get() = attachedView != null
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
@@ -55,8 +61,10 @@ class FloatingOfferOverlayManager(private val context: Context) {
             return
         }
         lastRenderedKey = renderKey
+        val token = overlayGeneration.incrementAndGet()
 
         mainHandler.post {
+            if (overlayGeneration.get() != token) return@post
             removeAttachedViewLocked()
             val cardView = buildOverlayCardView(
                 state = state,
@@ -98,7 +106,10 @@ class FloatingOfferOverlayManager(private val context: Context) {
     }
 
     fun hide() {
+        val hadPendingOrAttached = attachedView != null || lastRenderedKey != null
+        overlayGeneration.incrementAndGet()
         lastRenderedKey = null
+        if (!hadPendingOrAttached) return
         mainHandler.post {
             removeAttachedViewLocked()
         }
@@ -106,10 +117,12 @@ class FloatingOfferOverlayManager(private val context: Context) {
 
     private fun removeAttachedViewLocked() {
         val current = attachedView ?: return
-        runCatching {
-            windowManager.removeViewImmediate(current)
-        }
         attachedView = null
+        runCatching {
+            windowManager.removeView(current)
+        }.onFailure {
+            runCatching { windowManager.removeViewImmediate(current) }
+        }
     }
 
     private fun buildOverlayCardView(

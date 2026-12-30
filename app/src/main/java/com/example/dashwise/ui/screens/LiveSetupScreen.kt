@@ -102,7 +102,9 @@ fun LiveSetupScreen(
     onScanOfferScreenshot: () -> Unit,
     onStartDiagnosticSession: () -> Unit,
     onEndDiagnosticSession: () -> Unit,
-    onCopyDiagnosticReport: (DiagnosticSessionEntity) -> Unit
+    onCopyDiagnosticReport: (DiagnosticSessionEntity) -> Unit,
+    onPreviewAutoAcceptSound: () -> Unit = {},
+    onPreviewAutoDeclineSound: () -> Unit = {}
 ) {
     var showPerformanceMonitor by remember { mutableStateOf(false) }
 
@@ -357,14 +359,14 @@ fun LiveSetupScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(addOnRecognition = v) } }
                     )
                     SetupToggleRow(
-                        title = "Offer sounds (high rating)",
-                        subtitle = "Play short positive chime for 80+ offers (no duplicate repeats)",
+                        title = "Offer & Auto-Accept sounds",
+                        subtitle = "Cash register ka-ching on Auto Accept & positive chime for 80+ offers",
                         checked = settings.offerSoundsEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(offerSoundsEnabled = v) } }
                     )
                     SetupToggleRow(
-                        title = "Warning sounds (poor rating)",
-                        subtitle = "Play alert tone for offers rated below 60",
+                        title = "Warning & Auto-Decline sounds",
+                        subtitle = "Negative failure sound on Auto Decline & warning tone below 60",
                         checked = settings.warningSoundsEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(warningSoundsEnabled = v) } }
                     )
@@ -401,6 +403,35 @@ fun LiveSetupScreen(
                                 inactiveTrackColor = MidnightCardElevated
                             )
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onPreviewAutoAcceptSound,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("btn_preview_accept_sound"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.6f))
+                            ) {
+                                Text("Test Ka-Ching", color = DashGreen, style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = onPreviewAutoDeclineSound,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("btn_preview_decline_sound"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
+                            ) {
+                                Text("Test Decline", color = DashRed, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                     }
                     SetupToggleRow(
                         title = "Diagnostic recording",
@@ -470,6 +501,10 @@ private fun PerformanceMonitorSubScreen(
         mutableStateOf(activeSession?.id ?: sessions.firstOrNull()?.id)
     }
     val inspected = sessions.firstOrNull { it.id == selectedSessionId } ?: activeSession ?: sessions.firstOrNull()
+    val groupedEvents = remember(recentEvents) {
+        recentEvents.groupBy { it.anonymousOrderId }.entries.take(10).toList()
+    }
+    val sessionDateFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
 
     LazyColumn(
         modifier = Modifier
@@ -583,18 +618,20 @@ private fun PerformanceMonitorSubScreen(
         }
 
         // Anonymous Offer Event Timelines
-        if (recentEvents.isNotEmpty()) {
+        if (groupedEvents.isNotEmpty()) {
             item {
                 Text("ANONYMOUS OFFER EVENT TIMELINES", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
             }
-            val grouped = recentEvents.groupBy { it.anonymousOrderId }.entries.take(10).toList()
-            items(grouped, key = { it.key }) { (anonId, evs) ->
+            items(groupedEvents, key = { it.key }) { (anonId, evs) ->
+                val chain = remember(evs) {
+                    evs.sortedBy { it.timestamp }.joinToString(" → ") { it.eventType }
+                }
                 MidnightCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(anonId, style = MaterialTheme.typography.labelMedium, color = DashGreen, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = evs.sortedBy { it.timestamp }.joinToString(" → ") { it.eventType },
+                            text = chain,
                             style = MaterialTheme.typography.bodySmall,
                             color = MidnightTextPrimary
                         )
@@ -609,7 +646,6 @@ private fun PerformanceMonitorSubScreen(
                 Text("PREVIOUS SESSIONS", style = MaterialTheme.typography.labelMedium, color = MidnightTextSecondary)
             }
             items(sessions, key = { it.id }) { s ->
-                val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.US)
                 MidnightCard(
                     modifier = Modifier.fillMaxWidth(),
                     borderColor = if (s.id == inspected?.id) DashCyan else MidnightOutline,
@@ -622,7 +658,7 @@ private fun PerformanceMonitorSubScreen(
                     ) {
                         Column {
                             Text(s.id, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary)
-                            Text(fmt.format(Date(s.startedAt)), style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
+                            Text(sessionDateFmt.format(Date(s.startedAt)), style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
                         }
                         StatusPill(
                             text = if (s.endedAt == null) "ACTIVE" else "${s.recognizedOffers} offers",

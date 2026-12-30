@@ -210,6 +210,8 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("text customer") ||
             lower.contains("jump to this task") ||
             lower.contains("current task") ||
+            lower.contains("pick up by") ||
+            lower.contains("pickup by") ||
             lower.contains("looking for orders") ||
             lower.contains("hotspots nearby") ||
             lower.contains("pause orders") ||

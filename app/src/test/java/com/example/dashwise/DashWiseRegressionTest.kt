@@ -2850,4 +2850,608 @@ class DashWiseRegressionTest {
         assertEquals(4.50, withTip.additionalTip, 0.01)
         assertEquals(14.70, withTip.effectivePayout, 0.01)
     }
+
+    // 53. Real DoorDash screenshot bug: map edge noise ("sterfield", "Mountclair Rd", "$34.60 This dash"),
+    // comma mileage OCR, and NEEDS_REVIEW $14.15 add-on auto-merging & repairing merchant on "Pick up by / Navigate" screen
+    @Test
+    fun test53_doordashNeedsReviewAddOnWithMapNoiseMergesAndRepairsMerchantOnPickupByNavigateScreen() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val ddAdapter = DoorDashAdapter()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // A. Parser regression: must reject clipped lowercase map fragment ("sterfield"), road labels,
+        // and "$34.60 This dash", while extracting Saffron Indian Cuisine and comma decimal mileage "2,4 mi".
+        val noisyOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                sterfield
+                $34.60
+                This dash
+                Mountclair Rd
+                W Hundred Rd
+                Rock Hill Rd
+                Calgary Dr
+                Route 1
+                Southland Dr
+                Blithe Dr
+                +$14.15 (incl. tips)
+                +2,4 mi total
+                Saffron Indian Cuisine (Bermuda Crossroad Ln)
+                12114 Bermuda Crossroad Lane
+                Chester, VA 23831
+                Accept
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("dd_accept", "Accept", true, true)),
+            capturedAt = now
+        )
+        val noisyOfferParsed = ddAdapter.parseOffer(noisyOfferSnap, parser)
+        assertEquals("Saffron Indian Cuisine (Bermuda Crossroad Ln)", noisyOfferParsed.merchantName)
+        assertEquals(14.15, noisyOfferParsed.offeredPayout ?: 0.0, 0.01)
+        assertEquals(2.4, noisyOfferParsed.listedMileage ?: 0.0, 0.01)
+        assertTrue(noisyOfferParsed.isAddOn)
+
+        // B. Reproduce exact live session from screenshots:
+        // Active 2-stop DoorDash stack (0/2 completed), followed by a NEEDS_REVIEW $14.15 add-on
+        // whose OCR missed mileage (0.0 mi) and captured clipped map text ("sterfield").
+        val initialStackSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                2 orders
+                $18.50 (incl. tips)
+                6.2 mi total
+                32 min
+                Shop & Deliver • 4 items
+                Target
+                Total Wine
+                Accept
+                Decline
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_accept_stack", "Accept", true, true),
+                CapturedControlNode("dd_decline_stack", "Decline", true, true)
+            ),
+            capturedAt = now - 300_000L
+        )
+        coordinator.processLiveScreenSnapshot(initialStackSnap)
+        val initialOverlay = coordinator.liveOverlay.value!!
+        coordinator.dispatchManualOverlayAction(initialOverlay, accept = true)
+        val waitActive = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < waitActive && repository.getActiveDeliverySession() == null) {
+            Thread.sleep(20L)
+        }
+        val activeStack = repository.getActiveDeliverySession()!!
+        assertEquals(2, repository.getStopsForSession(activeStack.id).size)
+
+        // Simulate incoming DoorDash add-on that failed mileage extraction -> NEEDS_REVIEW + clipped map text
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "sterfield\n$14.15\nGuaranteed (incl. tips)\nAccept\nDecline",
+                controls = listOf(
+                    CapturedControlNode("dd_accept", "Accept", true, true),
+                    CapturedControlNode("dd_decline", "Decline", true, true)
+                ),
+                capturedAt = now - 15_000L
+            )
+        )
+        val pendingAddOn = repository.getAllOffersSnapshot().first { it.id != activeStack.id }
+        assertEquals(OfferStatus.NEEDS_REVIEW, pendingAddOn.status)
+        assertEquals(14.15, pendingAddOn.offeredPayout, 0.01)
+
+        // C. Driver taps Accept directly in DoorDash -> lands on Screenshot 2's exact "Pick up by 9:28 PM" screen
+        val pickupSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                $34.60
+                This dash
+                Mountclair Rd
+                W Hundred Rd
+                Rock Hill Rd
+                Calgary Dr
+                Route 1
+                Southland Dr
+                Blithe Dr
+                Pick up by 9:28 PM
+                Saffron Indian Cuisine (Bermuda Crossroad Ln)
+                12114 Bermuda Crossroad Lane
+                Chester, VA 23831
+                Navigate
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("dd_nav", "Navigate", true, true)),
+            capturedAt = now
+        )
+        assertFalse("Pick up by / Navigate screen must never be misclassified as an offer screen", ddAdapter.isOfferScreen(pickupSnap))
+
+        coordinator.processLiveScreenSnapshot(pickupSnap)
+
+        val waitMerge = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < waitMerge && repository.getStopsForSession(activeStack.id).size < 3) {
+            Thread.sleep(20L)
+        }
+
+        // Must be merged into the SINGLE active stack card — NOT left as a separate second card
+        val visible = repository.visibleHistoryOffers.first()
+        assertEquals("Accepted NEEDS_REVIEW add-on must merge into the single active live card", 1, visible.size)
+        val merged = visible.first()
+        assertEquals(activeStack.id, merged.id)
+        assertTrue(merged.isStacked)
+        assertEquals(32.65, merged.offeredPayout, 0.01)
+        assertEquals(3, merged.dropoffCount)
+
+        val stops = repository.getStopsForSession(merged.id)
+        assertEquals(3, stops.size)
+        assertEquals(
+            "Clipped/unknown merchant name must be repaired from live Pick up by screen",
+            "Saffron Indian Cuisine (Bermuda Crossroad Ln)",
+            stops.last().merchantName
+        )
+    }
+
+    // 54. Freeze-prevention hardening: OfferSoundAlertManager reuses/releases ToneGenerator safely across shifts,
+    // FloatingOfferOverlayManager.hide() is idempotent when unattached, and onPlatformLeftForeground() short-circuits when idle
+    @Test
+    fun test54_freezePreventionSoundReuseOverlayHideAndIdleLeftForegroundSafety() = runTest {
+        val sound = OfferSoundAlertManager()
+        val settings = com.example.dashwise.model.DashWiseSettings(offerSoundsEnabled = true, warningSoundsEnabled = true, soundVolume = 0.8f)
+        // Repeated alerts across 40 distinct offers + volume changes must not throw or leak handles
+        repeat(40) { idx ->
+            val volSettings = settings.copy(soundVolume = if (idx % 10 == 0) 0.5f else 0.8f)
+            assertTrue(sound.playForOffer("fp_$idx", smartRating = if (idx % 2 == 0) 90 else 40, settings = volSettings))
+            // Same fingerprint must deduplicate cleanly
+            assertFalse(sound.playForOffer("fp_$idx", smartRating = 90, settings = volSettings))
+        }
+        sound.release()
+
+        val overlayMgr = FloatingOfferOverlayManager(context)
+        assertFalse(overlayMgr.isShowing)
+        repeat(25) { overlayMgr.hide() }
+        assertFalse(overlayMgr.isShowing)
+
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = sound,
+            floatingOverlay = overlayMgr
+        )
+        // Calling onPlatformLeftForeground repeatedly while idle must remain null & non-blocking
+        repeat(25) { coordinator.onPlatformLeftForeground() }
+        assertNull(coordinator.serviceStatus.value.activePlatform)
+        assertNull(coordinator.liveOverlay.value)
+    }
+
+    // 55. DoorDash "Side Menu" accessibility chrome is never selected over "Sonic Drive-In (5625)",
+    // existing active orders with UI-chrome merchant names auto-repair on the Pick up screen,
+    // and Auto Accept cash-register / Auto Decline negative-failure PCM sounds synthesize & deduplicate properly.
+    @Test
+    fun test55_sideMenuChromeFilteredForSonicAndAutoActionSoundsSynthesizedAndDeduplicated() = runTest {
+        assertTrue(OfferParser.isUiChromeLabel("Side Menu"))
+        assertTrue(OfferParser.isUiChromeLabel("Open menu"))
+        assertTrue(OfferParser.isUiChromeLabel("Store notes"))
+        assertFalse(OfferParser.isUiChromeLabel("Sonic Drive-In (5625)"))
+
+        val ddAdapter = PlatformAdapterRegistry().resolveByPlatform(DeliveryPlatform.DOORDASH)
+        val now = System.currentTimeMillis()
+
+        // A. Incoming DoorDash offer containing top-bar Accessibility contentDescriptions ("Side Menu", "Help", "Safety")
+        val offerSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Side Menu
+                Help
+                Safety
+                $69.15
+                This dash
+                $9.70 (incl. tips)
+                3.8 mi total
+                18 min
+                Sonic Drive-In (5625)
+                12201 Bermuda Crossroad Lane
+                Chester, VA 23831
+                Accept
+                Decline
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_accept", "Accept", true, true),
+                CapturedControlNode("dd_decline", "Decline", true, true)
+            ),
+            capturedAt = now
+        )
+        val parsed = ddAdapter.parseOffer(offerSnap, parser)
+        assertEquals("Sonic Drive-In (5625)", parsed.merchantName)
+        assertEquals(9.70, parsed.offeredPayout ?: 0.0, 0.01)
+        assertEquals(3.8, parsed.listedMileage ?: 0.0, 0.01)
+
+        // B. Seed an active DoorDash delivery mistakenly named "Side Menu" and verify live Pick up screen repairs it
+        val badActive = OfferEntity(
+            id = "ord_sonic_repair",
+            anonymousOrderId = "ANON-SONIC-55",
+            fingerprint = "fp_sonic_repair_55",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Side Menu",
+            merchantLocationId = "loc_side_menu",
+            offeredPayout = 9.70,
+            listedMileage = 3.8,
+            estimatedMinutes = 18,
+            pickupCount = 1,
+            dropoffCount = 1,
+            smartRating = 96,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 2.55,
+            estimatedHourly = 32.33,
+            estimatedExpense = 2.28,
+            estimatedProfit = 7.42,
+            status = OfferStatus.ACCEPTED,
+            workflowType = DeliveryWorkflowType.STANDARD,
+            createdAt = now - 20_000L
+        )
+        repository.upsertOffer(badActive)
+        repository.upsertStops(
+            listOf(
+                com.example.dashwise.data.db.DeliveryStopEntity(
+                    id = "stop_sonic_1",
+                    sessionId = badActive.id,
+                    stopIndex = 1,
+                    merchantName = "Side Menu",
+                    customerLabel = "Customer 1",
+                    status = StopStatus.IN_PROGRESS,
+                    workflowType = DeliveryWorkflowType.STANDARD,
+                    sourceOfferId = badActive.id
+                )
+            )
+        )
+
+        val sound = OfferSoundAlertManager()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = sound,
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        val sonicPickupSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                Side Menu
+                $69.15
+                This dash
+                Rock Hill Rd
+                Calgary Dr
+                Route 1
+                Southland Dr
+                Pick up by 11:00 PM
+                Sonic Drive-In (5625)
+                12201 Bermuda Crossroad Lane
+                Chester, VA 23831
+                Store notes
+                Arrived
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("dd_arrived", "Arrived", true, true)),
+            capturedAt = now + 500L
+        )
+        coordinator.processLiveScreenSnapshot(sonicPickupSnap)
+
+        val waitRepair = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < waitRepair &&
+            repository.getOfferById(badActive.id)?.merchantName == "Side Menu"
+        ) {
+            Thread.sleep(20L)
+        }
+
+        val repairedOffer = repository.getOfferById(badActive.id)
+        assertNotNull(repairedOffer)
+        assertEquals("Sonic Drive-In (5625)", repairedOffer!!.merchantName)
+        val repairedStops = repository.getStopsForSession(badActive.id)
+        assertEquals("Sonic Drive-In (5625)", repairedStops.first().merchantName)
+
+        // C. Synthesized Cash Register (Auto Accept) & Negative Failure (Auto Decline) sounds
+        val cashPcm = sound.buildCashRegisterPcm()
+        val failPcm = sound.buildNegativeFailurePcm()
+        assertTrue("Cash register PCM must contain synthesized samples", cashPcm.size > 4000)
+        assertTrue("Negative failure PCM must contain synthesized samples", failPcm.size > 4000)
+        assertTrue("Cash register PCM must have non-zero audio energy", cashPcm.any { it.toInt() != 0 })
+        assertTrue("Negative failure PCM must have non-zero audio energy", failPcm.any { it.toInt() != 0 })
+
+        val enabledSettings = com.example.dashwise.model.DashWiseSettings(
+            offerSoundsEnabled = true,
+            warningSoundsEnabled = true,
+            soundVolume = 0.85f
+        )
+        assertTrue(sound.playAutoAcceptCashRegister("ord_auto_acc_1", enabledSettings))
+        assertFalse("Duplicate auto-accept chime for same offer must be suppressed", sound.playAutoAcceptCashRegister("ord_auto_acc_1", enabledSettings))
+        assertTrue("Manual preview with bypassDedup must always play", sound.playAutoAcceptCashRegister("ord_auto_acc_1", enabledSettings, bypassDedup = true))
+        assertFalse(
+            "Auto-accept sound respects offerSoundsEnabled=false",
+            sound.playAutoAcceptCashRegister("ord_auto_acc_2", enabledSettings.copy(offerSoundsEnabled = false))
+        )
+
+        assertTrue(sound.playAutoDeclineFailure("ord_auto_dec_1", enabledSettings))
+        assertFalse("Duplicate auto-decline failure sound for same offer must be suppressed", sound.playAutoDeclineFailure("ord_auto_dec_1", enabledSettings))
+        assertTrue("Manual preview with bypassDedup must always play", sound.playAutoDeclineFailure("ord_auto_dec_1", enabledSettings, bypassDedup = true))
+        assertFalse(
+            "Auto-decline sound respects warningSoundsEnabled=false",
+            sound.playAutoDeclineFailure("ord_auto_dec_2", enabledSettings.copy(warningSoundsEnabled = false))
+        )
+
+        sound.release()
+    }
+
+    // 56. Diagnostic-report regressions (Pixel 10a):
+    // (A) Repeated Earnings Summary frames only reconcile the real active delivery — NEVER an auto-declined
+    //     OUTCOME_UNKNOWN order or an unaccepted OFFER_VERIFIED order.
+    // (B) Same-offer merchant rendering refinement ("Sonic Drive-In" -> "Sonic Drive-In (5625)") does not
+    //     cause a false STALE_ABORT pre-tap timeout, and the recorded decline timeline has exact chronological
+    //     order with a single terminal DECLINED event (no premature duplicate DECLINED before AUTO_DECLINE).
+    @Test
+    fun test56_diagnosticReportFixesNoPhantomReconciliationCleanTimelineAndNoFalseStaleAbort() = runTest {
+        val now = System.currentTimeMillis()
+        val activeOrder = OfferEntity(
+            id = "ord_real_active_56",
+            anonymousOrderId = "ORD-56-A",
+            fingerprint = "fp_real_active_56",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Chipotle",
+            merchantLocationId = "loc_chipotle_56",
+            offeredPayout = 14.25,
+            listedMileage = 4.1,
+            estimatedMinutes = 20,
+            smartRating = 92,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 3.48,
+            estimatedHourly = 42.75,
+            estimatedExpense = 2.46,
+            estimatedProfit = 11.79,
+            status = OfferStatus.ACCEPTED,
+            createdAt = now - 600_000L
+        )
+        val failedDeclineOrder = OfferEntity(
+            id = "ord_failed_decline_56",
+            anonymousOrderId = "ORD-56-B",
+            fingerprint = "fp_failed_decline_56",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "McDonald's",
+            merchantLocationId = "loc_mcd_56",
+            offeredPayout = 5.25,
+            listedMileage = 7.4,
+            estimatedMinutes = 24,
+            smartRating = 34,
+            ratingCategory = RatingCategory.REJECT,
+            dollarsPerMile = 0.71,
+            estimatedHourly = 13.13,
+            estimatedExpense = 4.44,
+            estimatedProfit = 0.81,
+            status = OfferStatus.OUTCOME_UNKNOWN,
+            createdAt = now - 120_000L,
+            decisionRequestedAt = now - 119_000L,
+            nativeTapDispatchedAt = now - 118_000L,
+            confirmationDispatchedAt = now - 117_000L
+        )
+        val unacceptedOrder = OfferEntity(
+            id = "ord_unaccepted_56",
+            anonymousOrderId = "ORD-56-C",
+            fingerprint = "fp_unaccepted_56",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Wendy's",
+            merchantLocationId = "loc_wendys_56",
+            offeredPayout = 4.00,
+            listedMileage = 5.2,
+            estimatedMinutes = 19,
+            smartRating = 31,
+            ratingCategory = RatingCategory.REJECT,
+            dollarsPerMile = 0.77,
+            estimatedHourly = 12.63,
+            estimatedExpense = 3.12,
+            estimatedProfit = 0.88,
+            status = OfferStatus.OFFER_VERIFIED,
+            createdAt = now - 60_000L
+        )
+        repository.upsertOffer(activeOrder)
+        repository.upsertOffer(failedDeclineOrder)
+        repository.upsertOffer(unacceptedOrder)
+
+        val settingsStore = SettingsDataStore(context)
+        val sound = OfferSoundAlertManager()
+        val fastMachine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 0L,
+            confirmDialogWaitMs = 0L,
+            transitionPollIntervalMs = 0L
+        )
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = fastMachine,
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = sound,
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // A. Linger on DoorDash Earnings Summary screen across 3 consecutive accessibility frames
+        val summarySnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                This dash so far
+                $69.15
+                This offer
+                $14.25
+                Base pay $4.25
+                Customer tip $10.00
+                Continue dashing
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("dd_continue", "Continue dashing", true, true)),
+            capturedAt = now
+        )
+        repeat(3) { idx ->
+            coordinator.processLiveScreenSnapshot(summarySnap.copy(capturedAt = now + idx * 400L))
+        }
+
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, repository.getOfferById(activeOrder.id)?.status)
+        assertEquals(
+            "Auto-declined OUTCOME_UNKNOWN order must NEVER be phantom-reconciled",
+            OfferStatus.OUTCOME_UNKNOWN,
+            repository.getOfferById(failedDeclineOrder.id)?.status
+        )
+        assertEquals(
+            "Unaccepted OFFER_VERIFIED order must NEVER be phantom-reconciled",
+            OfferStatus.OFFER_VERIFIED,
+            repository.getOfferById(unacceptedOrder.id)?.status
+        )
+
+        // B. Same-offer merchant refinement ("Sonic Drive-In" -> "Sonic Drive-In (5625)") must not cause
+        //    STALE_ABORT, and timeline must have strictly chronological order with a single DECLINED event.
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = AutomationMode.FULL_AUTOMATION,
+                isPaused = false
+            )
+        }
+        val profile = repository.getSelectedProfileOrDefault().copy(
+            autoDeclineEnabled = true,
+            autoDeclineBelowScore = 70
+        )
+        repository.saveProfile(profile)
+
+        val preTapRefinedSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                $3.50 (incl. tips)
+                6.8 mi total
+                24 min
+                Sonic Drive-In (5625)
+                Accept
+                Decline
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_accept", "Accept", true, true),
+                CapturedControlNode("dd_decline", "Decline", true, true)
+            ),
+            capturedAt = now + 2_000L
+        )
+        val confirmSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Are you sure you want to decline this offer?\nDecline Order\nKeep Order",
+            controls = listOf(
+                CapturedControlNode("dd_confirm_decline", "Decline Order", true, true),
+                CapturedControlNode("dd_keep", "Keep Order", true, true)
+            ),
+            capturedAt = now + 2_200L
+        )
+        val mapIdleSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Looking for orders\n$69.15\nThis dash",
+            controls = emptyList(),
+            capturedAt = now + 2_500L
+        )
+
+        val script = ArrayDeque(listOf(preTapRefinedSnap, confirmSnap, mapIdleSnap, mapIdleSnap, mapIdleSnap))
+        val fakeHardware = object : LivePlatformHardwareAccess {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
+                if (script.size > 1) script.removeFirst() else script.first()
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean = true
+            override suspend fun captureAuthorizedScreenshot(expectedPackageName: String): Bitmap? = null
+        }
+        coordinator.onAccessibilityServiceConnected(fakeHardware)
+
+        val initialLowOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = """
+                $3.50 (incl. tips)
+                6.8 mi total
+                24 min
+                Sonic Drive-In
+                Accept
+                Decline
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("dd_accept", "Accept", true, true),
+                CapturedControlNode("dd_decline", "Decline", true, true)
+            ),
+            capturedAt = now + 1_900L
+        )
+        coordinator.processLiveScreenSnapshot(initialLowOfferSnap)
+
+        val deadline = System.currentTimeMillis() + 3_000L
+        var declinedEntity: OfferEntity? = null
+        while (System.currentTimeMillis() < deadline) {
+            declinedEntity = repository.getAllOffersSnapshot().firstOrNull {
+                it.merchantName.startsWith("Sonic Drive-In") && it.status == OfferStatus.DECLINED
+            }
+            if (declinedEntity != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull("Refined Sonic Drive-In offer should complete auto-decline without STALE_ABORT", declinedEntity)
+
+        val timeline = repository.recentLifecycleEvents.first()
+            .filter { it.offerId == declinedEntity!!.id }
+            .sortedBy { it.timestamp }
+            .map { it.eventType }
+        assertFalse("Must not produce false STALE_ABORT on store-number refinement: $timeline", "STALE_ABORT" in timeline)
+        assertEquals("Timeline must contain exactly ONE DECLINED event: $timeline", 1, timeline.count { it == "DECLINED" })
+        assertTrue(
+            "DECLINED must occur strictly AFTER AUTO_DECLINE & TAP: $timeline",
+            timeline.indexOf("AUTO_DECLINE") < timeline.indexOf("TAP") &&
+                timeline.indexOf("TAP") < timeline.indexOf("DECLINED")
+        )
+
+        sound.release()
+    }
 }
+
+
+
+

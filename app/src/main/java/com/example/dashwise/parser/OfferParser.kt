@@ -57,8 +57,8 @@ class OfferParser {
             RegexOption.IGNORE_CASE
         )
         private val ADDON_PAY_REGEX = Regex("""\+\s*\$\s*(\d{1,4})(?:\.(\d{1,2}))?""")
-        private val MILES_REGEX = Regex("""(\+)?\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
-        private val ADDON_MILES_REGEX = Regex("""\+\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val MILES_REGEX = Regex("""(\+)?\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val ADDON_MILES_REGEX = Regex("""(?:\+|additional\s+|extra\s+|adds\s+)\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
         private val HOURS_MINUTES_REGEX = Regex(
             """(\d{1,2})\s*(?:hr|hrs|hour|hours)\s*(?:(\d{1,2})\s*(?:min|mins|minute|minutes|m)\b)?""",
             RegexOption.IGNORE_CASE
@@ -127,6 +127,10 @@ class OfferParser {
             """^\d{2,6}\s+[A-Za-z0-9.\s]+\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl|hwy|highway|rte|route|tpke|turnpike|pike|expy|loop|sq|ter|terrace|plz|plaza|ste|suite)\b""",
             RegexOption.IGNORE_CASE
         )
+        private val MAP_ROAD_LABEL_REGEX = Regex(
+            """^(?:(?:[NSEW]\.?\s+)?[A-Za-z0-9.'\s]{1,28}\b(?:rd|road|dr|drive|ln|lane|ct|court|st|street|ave|avenue|blvd|way|pkwy|pl|cir|trl|hwy|highway|expy|loop|pike|turnpike|tpke|ter|terrace)|(?:route|rte|us|va|sr|i)\s*[-#]?\s*\d{1,4})$""",
+            RegexOption.IGNORE_CASE
+        )
         private val CROSS_STREET_REGEX = Regex(
             """\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl|hwy|highway|rte|route|tpke|turnpike|pike|expy|loop|ter|terrace)\b[^,\n]{0,6}\s*(?:&|and|/)\s*[A-Za-z0-9.\s]{2,}""",
             RegexOption.IGNORE_CASE
@@ -159,14 +163,53 @@ class OfferParser {
             "shake shack", "jersey mike", "firehouse", "zaxby", "crumbl",
             "chilis", "chili's", "applebee", "outback", "olive garden",
             "red lobster", "buffalo wild", "denny", "ihop", "waffle house",
+            "sonic", "drive-in", "drive in", "burger king", "arby", "hardee",
+            "carl's jr", "jack in the box", "whataburger", "culver", "bojangles",
+            "cook out", "checkers", "rally's", "dairy queen", "little caesars",
+            "domino", "papa john", "papa murphy", "pizza hut", "marco's",
+            "jimmy john", "potbelly", "qdoba", "moe's", "tropical smoothie",
+            "smoothie king", "cava", "cracker barrel", "bob evans", "texas roadhouse",
+            "longhorn", "cheesecake factory", "p.f. chang", "benihana", "ruby tuesday",
+            "tgi fridays", "dave's hot", "el pollo", "del taco", "church's",
+            "krystal", "white castle", "tim hortons", "krispy kreme", "auntie anne",
+            "cinnabon", "cold stone", "baskin", "dutch bros", "caribou", "insomnia cookies",
             "top's china", "sushi", "pizza", "burger", "thai", "cafe",
             "bistro", "kitchen", "grill", "chicken", "taco", "bbq",
-            "noodle", "ramen", "bakery", "deli", "donut", "coffee", "china"
+            "noodle", "ramen", "bakery", "deli", "donut", "coffee", "china",
+            "cuisine", "indian", "mexican", "italian", "japanese", "chinese",
+            "korean", "vietnamese", "pho", "teriyaki", "hibachi", "steakhouse",
+            "seafood", "diner", "tavern", "cantina", "taqueria", "pizzeria",
+            "wings", "sandwich", "bagel", "creamery", "smoothie", "boba",
+            "curry", "shawarma", "kebab", "gyro", "wok", "palace", "buffet"
         )
         // Strictly store/restaurant brand names — NEVER generic UI badges like "Red Card" or "Shop & Deliver"
         private val KNOWN_MERCHANT_HINTS = SHOPPING_MERCHANT_BRANDS + RESTAURANT_KEYWORDS + listOf(
             "wawa", "sheetz", "7-eleven"
         )
+
+        // Accessibility contentDescriptions & platform UI chrome that must NEVER be mistaken for a merchant name
+        private val UI_CHROME_LABELS = listOf(
+            "side menu", "open menu", "close menu", "main menu", "navigation menu", "navigation drawer",
+            "open navigation drawer", "menu", "help", "help menu", "support", "dash preferences",
+            "preferences", "settings", "safety", "safety toolkit", "safety shield", "safedash", "adt",
+            "emergency", "store notes", "delivery notes", "customer notes", "pickup notes",
+            "drop-off notes", "dropoff notes", "directions", "recenter", "center map", "compass",
+            "pause orders", "pause dash", "end dash", "call customer", "message customer", "chat",
+            "arrived", "arrived at store", "arrived at merchant", "arrived at customer",
+            "notifications", "more options", "filter", "search", "account", "profile", "schedule",
+            "ratings", "hotspots", "promos", "promo", "earnings", "waybill", "trip planner",
+            "coffee mug", "home", "navigate up", "go back", "cancel", "confirm", "dismiss",
+            "submit", "continue", "next", "ok", "okay", "yes", "no", "expand", "collapse",
+            "drag handle", "bottom sheet"
+        )
+
+        fun isUiChromeLabel(candidate: String): Boolean {
+            val lower = candidate.trim().lowercase(Locale.US)
+            if (lower.isEmpty() || lower == "unknown merchant") return true
+            return UI_CHROME_LABELS.any { tok ->
+                lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
+            }
+        }
     }
 
     fun parse(
@@ -477,8 +520,16 @@ class OfferParser {
             }
             if (value <= 0.0) return@mapIndexedNotNull null
 
-            val beforeCtx = text.substring((m.range.first - 48).coerceAtLeast(0), m.range.first).lowercase(Locale.US)
-            val afterCtx = text.substring((m.range.last + 1).coerceAtMost(text.length), (m.range.last + 48).coerceAtMost(text.length)).lowercase(Locale.US)
+            val rawBeforeStart = (m.range.first - 48).coerceAtLeast(0)
+            val prevMatchEnd = if (idx > 0) matches[idx - 1].range.last + 1 else 0
+            val boundedBeforeStart = maxOf(rawBeforeStart, prevMatchEnd)
+            val beforeCtx = text.substring(boundedBeforeStart, m.range.first).lowercase(Locale.US)
+            val beforeSameLine = beforeCtx.substringAfterLast('\n')
+
+            val rawAfterEnd = (m.range.last + 48).coerceAtMost(text.length)
+            val nextMatchStart = if (idx + 1 < matches.size) matches[idx + 1].range.first else text.length
+            val boundedAfterEnd = minOf(rawAfterEnd, nextMatchStart)
+            val afterCtx = text.substring((m.range.last + 1).coerceAtMost(text.length), boundedAfterEnd).lowercase(Locale.US)
             val nearCtx = "$beforeCtx $afterCtx"
 
             var score = 0
@@ -511,16 +562,19 @@ class OfferParser {
                 score -= 80
             }
             // Penalize Uber Driver persistent top map earnings pill ("$48.20 Today's earnings" / "Last trip")
-            // as well as cumulative dash/day earnings totals & wallet balances (both before AND after the amount!)
-            if (nearCtx.contains("today's earnings") || nearCtx.contains("last trip") ||
-                nearCtx.contains("finding trips") || nearCtx.contains("you're online") ||
-                nearCtx.contains("uber pro") || nearCtx.contains("quest") ||
-                beforeCtx.contains("this dash") || beforeCtx.contains("dash total") ||
-                beforeCtx.contains("today") || afterCtx.contains("today's") ||
-                beforeCtx.contains("so far") || beforeCtx.contains("wallet") ||
-                beforeCtx.contains("balance")
-            ) {
-                score -= 85
+            // and DoorDash persistent top map pill ("$69.15\nThis dash") without penalizing the next offer payout below it!
+            val isShiftEarningsPill =
+                afterCtx.contains("this dash") || beforeSameLine.contains("this dash") ||
+                afterCtx.contains("dash total") || beforeSameLine.contains("dash total") ||
+                afterCtx.contains("today's earnings") || beforeSameLine.contains("today's earnings") ||
+                afterCtx.contains("last trip") || beforeSameLine.contains("last trip") ||
+                afterCtx.contains("finding trips") || afterCtx.contains("you're online") ||
+                afterCtx.contains("uber pro") || afterCtx.contains("quest") ||
+                beforeSameLine.contains("today") || afterCtx.contains("today's") ||
+                beforeSameLine.contains("so far") || beforeSameLine.contains("wallet") ||
+                beforeSameLine.contains("balance")
+            if (isShiftEarningsPill) {
+                score -= 95
             }
             if (beforeCtx.contains("base pay") || beforeCtx.contains("customer tip") || beforeCtx.contains("doordash pay")) {
                 score -= 35
@@ -637,8 +691,8 @@ class OfferParser {
             }
         }
         if (!isAddOn && matches.size == 2 && (lower.contains("away") || lower.contains("pickup")) && (lower.contains("trip") || lower.contains("drop"))) {
-            val part1 = matches[0].groupValues[2].toDoubleOrNull()
-            val part2 = matches[1].groupValues[2].toDoubleOrNull()
+            val part1 = matches[0].groupValues[2].replace(',', '.').toDoubleOrNull()
+            val part2 = matches[1].groupValues[2].replace(',', '.').toDoubleOrNull()
             if (part1 != null && part2 != null && part1 > 0.0 && part2 > 0.0 && (part1 + part2) <= 85.0) {
                 return MileageParseResult(miles = part1 + part2, holdReason = null)
             }
@@ -649,7 +703,7 @@ class OfferParser {
         } else {
             matches.first()
         }
-        val rawMiles = chosen.groupValues[2].toDoubleOrNull()
+        val rawMiles = chosen.groupValues[2].replace(',', '.').toDoubleOrNull()
         return when {
             rawMiles == null || rawMiles <= 0.0 -> MileageParseResult(
                 miles = null,
@@ -788,7 +842,7 @@ class OfferParser {
             "drop off", "drop-off", "dropoff", "pickup", "pick up", "navigate", "back", "close", "done",
             "today", "tomorrow", "est. pay", "estimated pay", "deliver by", "pickup by",
             "delivery window", "items", "unique", "units", "total", "you're online", "finding trips",
-            "this dash so far", "continue dashing", "offers accepted", "total online time",
+            "this dash", "this dash so far", "continue dashing", "offers accepted", "total online time",
             "this offer", "doordash pay", "base pay", "customer tips", "contains a priority offer",
             "does not lower acceptance rate", "are you sure you want to decline", "dasher rewards",
             "accept offer", "decline offer",
@@ -797,33 +851,42 @@ class OfferParser {
             "includes upfront tip", "incl. expected tip", "upfront tip", "meet at door", "meet outside",
             "verify order", "verify id", "pin code", "multiple pickups", "tap to match", "request",
             "trip details", "see details", "no thanks", "skip", "pass", "courier"
-        )
+        ) + UI_CHROME_LABELS
 
-        val candidates = lines.filter { line ->
-            val lower = line.lowercase(Locale.US).trim()
-            !line.endsWith("?") &&
-                !MONEY_REGEX.containsMatchIn(line) &&
-                !MILES_REGEX.containsMatchIn(line) &&
-                !MINUTES_REGEX.containsMatchIn(line) &&
-                !SHOPPING_ITEMS_UNITS_REGEX.containsMatchIn(line) &&
-                !SHOPPING_UNIQUE_TOTAL_REGEX.containsMatchIn(line) &&
-                !STACK_COUNT_REGEX.containsMatchIn(line) &&
-                !STOPS_COUNT_REGEX.containsMatchIn(line) &&
-                !UBER_PAREN_STACK_REGEX.containsMatchIn(line) &&
-                !TIME_WINDOW_LINE_REGEX.matches(line) &&
-                !STREET_ADDRESS_REGEX.containsMatchIn(line) &&
-                !CROSS_STREET_REGEX.containsMatchIn(line) &&
-                !CITY_STATE_ZIP_REGEX.matches(line) &&
-                !CITY_STATE_NO_ZIP_REGEX.matches(line) &&
-                !GENERIC_CUSTOMER_DROPOFF_REGEX.matches(line) &&
-                !line.all { it.isDigit() || it == ':' || it == '.' || it == '%' || it == ' ' } &&
+        val indexedCandidates = lines.mapIndexedNotNull { idx, line ->
+            val trimmed = line.trim()
+            val lower = trimmed.lowercase(Locale.US)
+            val isKnownHint = KNOWN_MERCHANT_HINTS.any { hint -> lower.contains(hint) }
+            // Filter out cropped left-edge Google Map OCR fragments (e.g., "sterfield", "due Av") that start lowercase
+            val isCroppedLowercaseFragment = trimmed.firstOrNull()?.isLowerCase() == true && !isKnownHint
+            val keep = !trimmed.endsWith("?") &&
+                !isCroppedLowercaseFragment &&
+                !MONEY_REGEX.containsMatchIn(trimmed) &&
+                !MILES_REGEX.containsMatchIn(trimmed) &&
+                !MINUTES_REGEX.containsMatchIn(trimmed) &&
+                !SHOPPING_ITEMS_UNITS_REGEX.containsMatchIn(trimmed) &&
+                !SHOPPING_UNIQUE_TOTAL_REGEX.containsMatchIn(trimmed) &&
+                !STACK_COUNT_REGEX.containsMatchIn(trimmed) &&
+                !STOPS_COUNT_REGEX.containsMatchIn(trimmed) &&
+                !UBER_PAREN_STACK_REGEX.containsMatchIn(trimmed) &&
+                !TIME_WINDOW_LINE_REGEX.matches(trimmed) &&
+                !STREET_ADDRESS_REGEX.containsMatchIn(trimmed) &&
+                !MAP_ROAD_LABEL_REGEX.matches(trimmed) &&
+                !CROSS_STREET_REGEX.containsMatchIn(trimmed) &&
+                !CITY_STATE_ZIP_REGEX.matches(trimmed) &&
+                !CITY_STATE_NO_ZIP_REGEX.matches(trimmed) &&
+                !GENERIC_CUSTOMER_DROPOFF_REGEX.matches(trimmed) &&
+                !trimmed.all { it.isDigit() || it == ':' || it == '.' || it == '%' || it == ' ' } &&
                 ignoredExactOrPrefix.none { tok ->
                     lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
                 } &&
-                line.length in 2..48
+                trimmed.length in 2..64
+            if (keep) idx to trimmed else null
         }
 
-        // Prefer recognized store / restaurant names first (e.g., "Raising Cane's", "Panda Express (3058)")
+        val candidates = indexedCandidates.map { it.second }
+
+        // Prefer recognized store / restaurant names first (e.g., "Raising Cane's", "Panda Express (3058)", "Saffron Indian Cuisine")
         val knownMatches = candidates
             .filter { cand ->
                 val l = cand.lowercase(Locale.US)
@@ -842,6 +905,30 @@ class OfferParser {
             } else {
                 knownMatches
             }
+        }
+
+        // Next prefer merchant lines anchored right next to a street address or right after "Pick up by" / "stops ("
+        // (avoids stray Google Map town names at the top of the screen beating the real restaurant in the bottom card)
+        val structurallyAnchored = indexedCandidates
+            .filter { (idx, _) ->
+                val nextLine = lines.getOrNull(idx + 1).orEmpty()
+                val next2Line = lines.getOrNull(idx + 2).orEmpty()
+                val prevLine = lines.getOrNull(idx - 1).orEmpty().lowercase(Locale.US)
+                STREET_ADDRESS_REGEX.containsMatchIn(nextLine) ||
+                    STREET_ADDRESS_REGEX.containsMatchIn(next2Line) ||
+                    prevLine.startsWith("pick up by") ||
+                    prevLine.startsWith("pickup by") ||
+                    prevLine.contains("incl. tips") ||
+                    prevLine.contains("guaranteed") ||
+                    STOPS_COUNT_REGEX.containsMatchIn(prevLine)
+            }
+            .map { it.second }
+            .distinctBy { it.lowercase(Locale.US) }
+
+        if (structurallyAnchored.isNotEmpty()) {
+            return (structurallyAnchored + candidates)
+                .distinctBy { it.lowercase(Locale.US) }
+                .take(expectedPickupsHint.coerceAtLeast(1))
         }
 
         // Return single primary merchant candidate for single-pickup offers to avoid false multi-pickup stack flags

@@ -118,7 +118,7 @@ class AutomationStateMachine(
         }
 
         // Confirm live foreground screen and current offer identity right before tap
-        val preTapSnapshot = bridge.readCurrentSnapshot()
+        var preTapSnapshot = bridge.readCurrentSnapshot()
         if (!preTapSnapshot.isReadableForeground || preTapSnapshot.isBlankOrError || !adapter.matchesPackage(preTapSnapshot.packageName)) {
             timeline += "PRE_TAP_ABORT" to "Foreground window unavailable or left platform"
             return AutomationExecutionResult(
@@ -134,7 +134,17 @@ class AutomationStateMachine(
             )
         }
 
-        val currentFingerprint = extractFingerprint(preTapSnapshot)
+        var currentFingerprint = extractFingerprint(preTapSnapshot)
+        // If DoorDash/Uber briefly dropped the offer node mid-relayout right after the cancel window,
+        // re-read once after a brief settle before aborting as stale.
+        if (currentFingerprint == null && transitionPollIntervalMs > 0L) {
+            delay(180L)
+            val retrySnap = bridge.readCurrentSnapshot()
+            if (retrySnap.isReadableForeground && !retrySnap.isBlankOrError && adapter.matchesPackage(retrySnap.packageName)) {
+                preTapSnapshot = retrySnap
+                currentFingerprint = extractFingerprint(retrySnap)
+            }
+        }
         if (currentFingerprint == null || currentFingerprint != expectedFingerprint) {
             timeline += "STALE_ABORT" to "Offer changed or expired before tap dispatch"
             return AutomationExecutionResult(
@@ -516,7 +526,7 @@ class AutomationStateMachine(
                 delay(declineVerificationIntervalMs)
             }
 
-            val check2 = bridge.readCurrentSnapshot()
+            var check2 = bridge.readCurrentSnapshot()
             if (confirmDispatchedAt == null && adapter.isDeclineConfirmationDialog(check2)) {
                 dispatchDeclineConfirmationOnce(check2)?.let { return it }
                 usedPreCheckAsCheck1 = false
@@ -524,7 +534,33 @@ class AutomationStateMachine(
                 continue
             }
 
-            val check2Valid = isVerifiedOfferExit(check2, expectedFingerprint, adapter, extractFingerprint)
+            var check2Valid = isVerifiedOfferExit(check2, expectedFingerprint, adapter, extractFingerprint)
+            // If check2 caught a brief transient blank/loading transition inside the same platform,
+            // allow a short bounded settle poll while still strictly requiring a readable non-offer screen.
+            if (!check2Valid &&
+                transitionPollIntervalMs > 0L &&
+                confirmDialogWaitMs > 0L &&
+                (!check2.isReadableForeground || check2.isBlankOrError)
+            ) {
+                var waited2 = 0L
+                val maxSettle2 = 800L
+                while (!check2Valid && waited2 < maxSettle2) {
+                    delay(transitionPollIntervalMs)
+                    waited2 += transitionPollIntervalMs
+                    check2 = bridge.readCurrentSnapshot()
+                    if (confirmDispatchedAt == null && adapter.isDeclineConfirmationDialog(check2)) {
+                        dispatchDeclineConfirmationOnce(check2)?.let { return it }
+                        usedPreCheckAsCheck1 = false
+                        lateConfirmHandled = true
+                        break
+                    }
+                    check2Valid = isVerifiedOfferExit(check2, expectedFingerprint, adapter, extractFingerprint)
+                }
+                if (lateConfirmHandled) {
+                    verificationPass++
+                    continue
+                }
+            }
             if (!check2Valid) {
                 timeline += "VERIFY_CHECK_2_FAILED" to "Second post-decline foreground check failed verification"
                 return AutomationExecutionResult(

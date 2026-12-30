@@ -147,12 +147,19 @@ class LiveAutomationCoordinator(
     @Volatile
     private var lastDismissedAtMs: Long = 0L
 
+    @Volatile
+    private var lastReconciledSummaryKey: String? = null
+
+    @Volatile
+    private var lastReconciledSummaryAtMs: Long = 0L
+
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
         private const val SHIPT_ARMED_WINDOW_MS = 180_000L
         private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 180_000L
         private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 900_000L
         private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
+        private const val SUMMARY_RECONCILE_COOLDOWN_MS = 45_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
         private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned|trip earnings|delivery earnings|your earnings)\D{0,18}\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
@@ -194,8 +201,13 @@ class LiveAutomationCoordinator(
     }
 
     fun onPlatformLeftForeground() {
-        _serviceStatus.value = _serviceStatus.value.copy(activePlatform = null)
-        hideAllOverlays()
+        val current = _serviceStatus.value
+        if (current.activePlatform != null) {
+            _serviceStatus.value = current.copy(activePlatform = null)
+        }
+        if (_liveOverlay.value != null || floatingOverlay.isShowing || activeAutomationJob?.isActive == true) {
+            hideAllOverlays()
+        }
     }
 
     fun clearStatusEvent() {
@@ -348,7 +360,10 @@ class LiveAutomationCoordinator(
                 return
             }
 
-            _serviceStatus.value = _serviceStatus.value.copy(activePlatform = adapter.platform)
+            val currentStatus = _serviceStatus.value
+            if (currentStatus.activePlatform != adapter.platform) {
+                _serviceStatus.value = currentStatus.copy(activePlatform = adapter.platform)
+            }
 
             val currentSettings = settingsStore.settingsFlow.first()
             if (currentSettings.isPaused) {
@@ -845,7 +860,7 @@ class LiveAutomationCoordinator(
         repository.recordLifecycleEvent(offerId, anonId, "OVERLAY", "Live floating overlay displayed", now + 2)
         performanceMonitor.recordLatency(LatencyStage.COMMIT, (System.currentTimeMillis() - commitStart).coerceAtLeast(1L))
 
-        if (parsed.isEconomicsValid) {
+        if (parsed.isEconomicsValid && !overlayState.isPendingAutomation) {
             soundManager.playForOffer(parsed.fingerprint, rating.score, currentSettings)
         }
 
@@ -879,16 +894,63 @@ class LiveAutomationCoordinator(
                 requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
                 requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
                 onBeforeTapDispatch = {
+                    // Play distinctive audio feedback right as automated action commits (after cancel window)
+                    when (overlay.pendingAction) {
+                        AutomationDecisionAction.AUTO_ACCEPT ->
+                            soundManager.playAutoAcceptCashRegister(overlay.offer.id, currentSettings)
+                        AutomationDecisionAction.AUTO_DECLINE ->
+                            soundManager.playAutoDeclineFailure(overlay.offer.id, currentSettings)
+                        AutomationDecisionAction.NONE,
+                        AutomationDecisionAction.HOLD_FOR_VERIFICATION -> Unit
+                    }
                     // Remove floating overlay right before tapping so top-right Decline / X buttons are unobstructed
                     floatingOverlay.hide()
                     kotlinx.coroutines.delay(90L)
                 },
                 extractFingerprint = { snap ->
-                    if (adapter.isOfferScreen(snap)) adapter.parseOffer(snap, offerParser).fingerprint else null
+                    resolveLiveFingerprintForOverlay(snap, adapter, overlay)
                 }
             )
             handleAutomationOutcome(overlay, result)
         }
+    }
+
+    /**
+     * Resolves the live screen's offer fingerprint for pre-tap identity verification.
+     * Prevents false-positive STALE_ABORT retries when the exact same offer's merchant text
+     * finishes rendering (e.g. "Sonic Drive-In" -> "Sonic Drive-In (5625)" or a transient map label
+     * disappears), while still strictly aborting if payout, mileage, dropoffs, or merchant changed
+     * to a different offer.
+     */
+    private fun resolveLiveFingerprintForOverlay(
+        snap: CapturedScreenSnapshot,
+        adapter: com.example.dashwise.capture.PlatformAdapter,
+        overlay: LiveOfferOverlayState
+    ): String? {
+        if (!adapter.isOfferScreen(snap)) return null
+        val parsedNow = adapter.parseOffer(snap, offerParser)
+        if (parsedNow.fingerprint == overlay.offer.fingerprint) {
+            return overlay.offer.fingerprint
+        }
+        val expected = overlay.offer
+        val payoutMatches = parsedNow.offeredPayout != null &&
+            kotlin.math.abs(parsedNow.offeredPayout - expected.offeredPayout) <= 0.01
+        val mileageMatches = parsedNow.listedMileage != null &&
+            kotlin.math.abs(parsedNow.listedMileage - expected.listedMileage) <= 0.1
+        val dropoffsMatch = parsedNow.dropoffCount == expected.dropoffCount
+        if (payoutMatches && mileageMatches && dropoffsMatch) {
+            val m1 = expected.merchantName.trim().lowercase(Locale.US)
+            val m2 = parsedNow.merchantName.trim().lowercase(Locale.US)
+            val sameOrRefinedMerchant = m1 == m2 ||
+                (m1.length >= 4 && m2.startsWith(m1)) ||
+                (m2.length >= 4 && m1.startsWith(m2)) ||
+                OfferParser.isUiChromeLabel(expected.merchantName) ||
+                OfferParser.isUiChromeLabel(parsedNow.merchantName)
+            if (sameOrRefinedMerchant) {
+                return expected.fingerprint
+            }
+        }
+        return parsedNow.fingerprint
     }
 
     fun dispatchManualOverlayAction(overlay: LiveOfferOverlayState, accept: Boolean) {
@@ -916,16 +978,16 @@ class LiveAutomationCoordinator(
                         kotlinx.coroutines.delay(90L)
                     },
                     extractFingerprint = { snap ->
-                        if (adapter.isOfferScreen(snap)) adapter.parseOffer(snap, offerParser).fingerprint else null
+                        resolveLiveFingerprintForOverlay(snap, adapter, overlay)
                     }
                 )
                 handleAutomationOutcome(overlay, res)
             } else {
                 val now = System.currentTimeMillis()
                 if (accept) {
-                    commitAcceptedOffer(overlay, now, now, now)
+                    commitAcceptedOffer(overlay, now, now, now, logOutcomeEvent = true)
                 } else {
-                    commitDeclinedOffer(overlay, now, now, null, now)
+                    commitDeclinedOffer(overlay, now, now, null, now, logOutcomeEvent = true)
                 }
             }
         }
@@ -950,31 +1012,52 @@ class LiveAutomationCoordinator(
         overlay: LiveOfferOverlayState,
         result: AutomationExecutionResult
     ) {
-        result.timelineEvents.forEach { (type, details) ->
-            repository.recordLifecycleEvent(overlay.offer.id, overlay.offer.anonymousOrderId, type, details)
+        val baseEventTs = maxOf(
+            result.decisionRequestedAt,
+            overlay.offer.createdAt + 10L
+        )
+        result.timelineEvents.forEachIndexed { idx, (type, details) ->
+            repository.recordLifecycleEvent(
+                offerId = overlay.offer.id,
+                anonymousOrderId = overlay.offer.anonymousOrderId,
+                eventType = type,
+                details = details,
+                timestamp = baseEventTs + idx
+            )
         }
         if (result.dispatchCount > 0) {
             performanceMonitor.increment(DiagnosticCounter.NATIVE_DISPATCH, result.dispatchCount)
         }
 
+        val hasLoggedAccepted = result.timelineEvents.any { it.first == "ACCEPTED" }
+        val hasLoggedDeclined = result.timelineEvents.any { it.first == "DECLINED" }
+        val latestSettings = settingsStore.settingsFlow.first()
         when (result.finalState) {
             AutomationState.VERIFIED_ACCEPTED -> {
                 performanceMonitor.increment(DiagnosticCounter.VERIFIED_ACCEPT)
+                if (overlay.isPendingAutomation && overlay.pendingAction == AutomationDecisionAction.AUTO_ACCEPT) {
+                    soundManager.playAutoAcceptCashRegister(overlay.offer.id, latestSettings)
+                }
                 commitAcceptedOffer(
                     overlay = overlay,
                     decisionRequestedAt = result.decisionRequestedAt,
                     tapAt = result.nativeTapDispatchedAt,
-                    verifiedAt = result.outcomeVerifiedAt
+                    verifiedAt = result.outcomeVerifiedAt,
+                    logOutcomeEvent = !hasLoggedAccepted
                 )
             }
             AutomationState.VERIFIED_DECLINED -> {
                 performanceMonitor.increment(DiagnosticCounter.VERIFIED_DECLINE)
+                if (overlay.isPendingAutomation && overlay.pendingAction == AutomationDecisionAction.AUTO_DECLINE) {
+                    soundManager.playAutoDeclineFailure(overlay.offer.id, latestSettings)
+                }
                 commitDeclinedOffer(
                     overlay = overlay,
                     decisionRequestedAt = result.decisionRequestedAt,
                     tapAt = result.nativeTapDispatchedAt,
                     confirmAt = result.confirmationDispatchedAt,
-                    verifiedAt = result.outcomeVerifiedAt
+                    verifiedAt = result.outcomeVerifiedAt,
+                    logOutcomeEvent = !hasLoggedDeclined
                 )
             }
             AutomationState.CANCELLED_BY_USER -> {
@@ -1003,7 +1086,8 @@ class LiveAutomationCoordinator(
         overlay: LiveOfferOverlayState,
         decisionRequestedAt: Long,
         tapAt: Long?,
-        verifiedAt: Long?
+        verifiedAt: Long?,
+        logOutcomeEvent: Boolean = true
     ) {
         val now = verifiedAt ?: System.currentTimeMillis()
         val currentSettings = settingsStore.settingsFlow.first()
@@ -1055,7 +1139,9 @@ class LiveAutomationCoordinator(
                 isMixedShoppingAndRestaurant = accepted.isMixedStack
             )
             repository.upsertStops(stops)
-            repository.recordLifecycleEvent(accepted.id, accepted.anonymousOrderId, "ACCEPTED", "Live offer accepted", now)
+            if (logOutcomeEvent) {
+                repository.recordLifecycleEvent(accepted.id, accepted.anonymousOrderId, "ACCEPTED", "Live offer accepted", now)
+            }
         }
         hideAllOverlays()
     }
@@ -1065,7 +1151,8 @@ class LiveAutomationCoordinator(
         decisionRequestedAt: Long,
         tapAt: Long?,
         confirmAt: Long?,
-        verifiedAt: Long?
+        verifiedAt: Long?,
+        logOutcomeEvent: Boolean = true
     ) {
         val now = verifiedAt ?: System.currentTimeMillis()
         val declined = if (overlay.offer.isAddOn) {
@@ -1084,7 +1171,9 @@ class LiveAutomationCoordinator(
             )
         }
         repository.updateOffer(declined)
-        repository.recordLifecycleEvent(declined.id, declined.anonymousOrderId, "DECLINED", "Live offer declined", now)
+        if (logOutcomeEvent) {
+            repository.recordLifecycleEvent(declined.id, declined.anonymousOrderId, "DECLINED", "Live offer declined", now)
+        }
         hideAllOverlays()
     }
 
@@ -1109,24 +1198,33 @@ class LiveAutomationCoordinator(
         val now = snapshot.capturedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
 
         // 0. Post-delivery Earnings Summary screen (e.g. DoorDash "This dash so far / This offer $14.25 / Continue dashing")
-        // Reconcile and complete the EXISTING order card in place — never create a duplicate offer!
+        // Reconcile and complete the EXISTING order card in place — never create a duplicate offer,
+        // and never reconcile a 2nd/3rd unrelated order while lingering on the same summary screen!
         if (adapter.isEarningsSummaryScreen(snapshot)) {
             val verifiedOfferPayout = adapter.extractCompletedOfferPayout(snapshot)
-            val target = findOrderToReconcileFromSummary(
-                platform = adapter.platform,
-                screenText = snapshot.screenText,
-                verifiedPayout = verifiedOfferPayout,
-                now = now
-            )
-            if (target != null && !target.status.isCompletedOrReconciled()) {
-                val summarySig = "summary|${target.id}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
-                if (summarySig != lastLifecycleSignature) {
-                    lastLifecycleSignature = summarySig
-                    completeAndReconcileWholeSessionFromSummary(
-                        target = target,
-                        verifiedPayout = verifiedOfferPayout,
-                        capturedAt = now
-                    )
+            val summaryPayoutKey = "${adapter.platform.name}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
+            val recentlyReconciledSameSummary = summaryPayoutKey == lastReconciledSummaryKey &&
+                (now - lastReconciledSummaryAtMs) in 0L..SUMMARY_RECONCILE_COOLDOWN_MS &&
+                repository.getActiveDeliverySession()?.platform != adapter.platform
+            if (!recentlyReconciledSameSummary) {
+                val target = findOrderToReconcileFromSummary(
+                    platform = adapter.platform,
+                    screenText = snapshot.screenText,
+                    verifiedPayout = verifiedOfferPayout,
+                    now = now
+                )
+                if (target != null && !target.status.isCompletedOrReconciled()) {
+                    val summarySig = "summary|${target.id}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
+                    if (summarySig != lastLifecycleSignature) {
+                        lastLifecycleSignature = summarySig
+                        lastReconciledSummaryKey = summaryPayoutKey
+                        lastReconciledSummaryAtMs = now
+                        completeAndReconcileWholeSessionFromSummary(
+                            target = target,
+                            verifiedPayout = verifiedOfferPayout,
+                            capturedAt = now
+                        )
+                    }
                 }
             }
             hideVisualOverlayOnly()
@@ -1138,6 +1236,8 @@ class LiveAutomationCoordinator(
         val isActiveDeliveryScreen = lower.contains("waiting for order") ||
             lower.contains("confirm pickup") ||
             lower.contains("pick up order") ||
+            lower.contains("pick up by") ||
+            lower.contains("pickup by") ||
             lower.contains("pick up at") ||
             lower.contains("pickup at") ||
             lower.contains("verify order") ||
@@ -1165,12 +1265,14 @@ class LiveAutomationCoordinator(
             lower.contains("verify id") ||
             lower.contains("waybill") ||
             lower.contains("jump to this task") ||
-            lower.contains("current task")
+            lower.contains("current task") ||
+            (lower.contains("navigate") && (lower.contains("this dash") || lower.contains("deliver by") || lower.contains("directions")))
 
         if (active == null && isActiveDeliveryScreen) {
-            active = promoteRecentOpenOfferToActiveDelivery(adapter.platform, now)
+            active = promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
         } else if (active != null && isActiveDeliveryScreen) {
-            active = mergePendingAcceptedAddOnIfObserved(active, lower, now)
+            active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
+            active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
         }
         val activeSession = active ?: return
 
@@ -1258,9 +1360,12 @@ class LiveAutomationCoordinator(
     /**
      * Detects when the driver accepted an add-on directly inside DoorDash / Uber Driver
      * (without tapping DashWise's overlay) and merges it into the active delivery card as a stack.
+     * Also upgrades clipped/missing merchant names (e.g. from a NEEDS_REVIEW capture) using the
+     * live "Pick up by ... / Navigate" screen before merging!
      */
     private suspend fun mergePendingAcceptedAddOnIfObserved(
         active: OfferEntity,
+        rawScreenText: String,
         lowerScreenText: String,
         now: Long
     ): OfferEntity {
@@ -1269,12 +1374,13 @@ class LiveAutomationCoordinator(
             offer.id != active.id &&
                 offer.platform == active.platform &&
                 offer.parentSessionId == null &&
-                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED) &&
+                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED, OfferStatus.NEEDS_REVIEW) &&
                 offer.offeredPayout > 0.0 &&
                 (offer.isAddOn || currentSettings.addOnRecognition) &&
-                (now - offer.createdAt) in 0L..(10 * 60_000L)
+                (now - offer.createdAt) in 0L..(15 * 60_000L)
         } ?: return active
 
+        val existingStops = repository.getStopsForSession(active.id)
         val merchantLower = candidate.merchantName.lowercase(Locale.US)
         val merchantMentionedOnScreen = candidate.merchantName != "Unknown Merchant" &&
             merchantLower.length >= 3 &&
@@ -1301,6 +1407,29 @@ class LiveAutomationCoordinator(
             lowerScreenText.contains("next stop") ||
             lowerScreenText.contains("switch task")
 
+        val isPickupNavigationScreen = lowerScreenText.contains("pick up by") ||
+            lowerScreenText.contains("pickup by") ||
+            lowerScreenText.contains("pick up order") ||
+            lowerScreenText.contains("pick up at") ||
+            lowerScreenText.contains("pickup at") ||
+            lowerScreenText.contains("arrived at store") ||
+            lowerScreenText.contains("confirm pickup") ||
+            lowerScreenText.contains("verify order")
+
+        val parsedActiveScreen = offerParser.parse(rawScreenText, active.platform)
+        val screenMerchant = parsedActiveScreen.merchantName.takeIf { it != "Unknown Merchant" }
+        val knownActiveMerchants = buildList {
+            add(active.merchantName)
+            addAll(existingStops.map { it.merchantName })
+        }
+        val isBrandNewPickupMerchant = isPickupNavigationScreen &&
+            screenMerchant != null &&
+            knownActiveMerchants.none { existing ->
+                existing.equals(screenMerchant, ignoreCase = true) ||
+                    existing.contains(screenMerchant, ignoreCase = true) ||
+                    screenMerchant.contains(existing, ignoreCase = true)
+            }
+
         val sameStoreSecondPickup = candidate.merchantName.equals(active.merchantName, ignoreCase = true) &&
             active.pickedUpAt != null &&
             now > candidate.createdAt &&
@@ -1310,16 +1439,28 @@ class LiveAutomationCoordinator(
                 lowerScreenText.contains("pick up order") ||
                 lowerScreenText.contains("arrived at store"))
 
-        if (!merchantMentionedOnScreen && !multiTaskUiVisible && !sameStoreSecondPickup) {
+        if (!merchantMentionedOnScreen && !multiTaskUiVisible && !sameStoreSecondPickup && !isBrandNewPickupMerchant) {
             return active
         }
 
+        // Repair unknown / clipped / UI-chrome / NEEDS_REVIEW candidate merchant name from the live pickup screen
+        val hasSuspiciousCandidateMerchant = OfferParser.isUiChromeLabel(candidate.merchantName) ||
+            candidate.merchantName.firstOrNull()?.isLowerCase() == true ||
+            (candidate.status == OfferStatus.NEEDS_REVIEW && isBrandNewPickupMerchant)
+        val resolvedMerchant = if (screenMerchant != null && (hasSuspiciousCandidateMerchant || isBrandNewPickupMerchant)) {
+            screenMerchant
+        } else {
+            candidate.merchantName
+        }
+
         val profile = repository.getSelectedProfileOrDefault()
-        val existingStops = repository.getStopsForSession(active.id)
         val result = addonManager.acceptAddOn(
             activeParent = active,
             existingStops = existingStops,
-            addOnOffer = candidate.copy(isAddOn = true),
+            addOnOffer = candidate.copy(
+                merchantName = resolvedMerchant,
+                isAddOn = true
+            ),
             profile = profile,
             now = now
         )
@@ -1330,28 +1471,85 @@ class LiveAutomationCoordinator(
             active.id,
             active.anonymousOrderId,
             "ADDON_LINKED",
-            "Merged directly accepted add-on ${candidate.merchantName} (+$${String.format(Locale.US, "%.2f", candidate.offeredPayout)}) into ${result.allStops.size}x stack",
+            "Merged directly accepted add-on $resolvedMerchant (+$${String.format(Locale.US, "%.2f", candidate.offeredPayout)}) into ${result.allStops.size}x stack",
             now
         )
-        _statusEvent.value = "Added ${candidate.merchantName} to current stack (${result.allStops.size} stops)"
+        _statusEvent.value = "Added $resolvedMerchant to current stack (${result.allStops.size} stops)"
         return result.updatedParentSession
+    }
+
+    private suspend fun repairActiveMerchantNameFromPickupScreen(
+        active: OfferEntity,
+        rawScreenText: String,
+        lowerScreenText: String
+    ): OfferEntity {
+        val needsRepair = OfferParser.isUiChromeLabel(active.merchantName) ||
+            active.merchantName.firstOrNull()?.isLowerCase() == true
+        if (!needsRepair) return active
+
+        val isPickupScreen = lowerScreenText.contains("pick up by") ||
+            lowerScreenText.contains("pickup by") ||
+            lowerScreenText.contains("pick up at") ||
+            lowerScreenText.contains("store notes") ||
+            lowerScreenText.contains("confirm pickup") ||
+            lowerScreenText.contains("waiting for order") ||
+            lowerScreenText.contains("arrived")
+        if (!isPickupScreen) return active
+
+        val parsedScreen = offerParser.parse(rawScreenText, active.platform)
+        val screenMerchant = parsedScreen.merchantName
+            .takeIf { !OfferParser.isUiChromeLabel(it) }
+            ?: return active
+
+        val repaired = active.copy(
+            merchantName = screenMerchant,
+            merchantLocationId = parsedScreen.merchantLocationId
+        )
+        repository.updateOffer(repaired)
+        val stops = repository.getStopsForSession(active.id)
+        val repairedStops = stops.map { stop ->
+            if (OfferParser.isUiChromeLabel(stop.merchantName) ||
+                stop.merchantName.firstOrNull()?.isLowerCase() == true ||
+                stop.merchantName.equals(active.merchantName, ignoreCase = true)
+            ) {
+                stop.copy(merchantName = screenMerchant)
+            } else {
+                stop
+            }
+        }
+        if (repairedStops != stops) {
+            repository.upsertStops(repairedStops)
+        }
+        return repaired
     }
 
     private suspend fun promoteRecentOpenOfferToActiveDelivery(
         platform: DeliveryPlatform,
         now: Long,
+        rawScreenText: String? = null,
         maxAgeMs: Long = 2 * 3_600_000L
     ): OfferEntity? {
         val openOffers = repository.getAllOffersSnapshot().filter { offer ->
             offer.platform == platform &&
                 offer.parentSessionId == null &&
-                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED) &&
+                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED, OfferStatus.NEEDS_REVIEW) &&
                 offer.offeredPayout > 0.0 &&
                 (now - offer.createdAt) <= maxAgeMs
         }
         val candidate = openOffers.firstOrNull { !it.isAddOn } ?: openOffers.firstOrNull() ?: return null
 
+        val screenMerchant = rawScreenText?.let { offerParser.parse(it, platform).merchantName }
+            ?.takeIf { !OfferParser.isUiChromeLabel(it) }
+        val repairedMerchant = if (screenMerchant != null &&
+            (OfferParser.isUiChromeLabel(candidate.merchantName) || candidate.merchantName.firstOrNull()?.isLowerCase() == true)
+        ) {
+            screenMerchant
+        } else {
+            candidate.merchantName
+        }
+
         val promoted = candidate.copy(
+            merchantName = repairedMerchant,
             status = OfferStatus.ACCEPTED,
             outcomeVerifiedAt = candidate.outcomeVerifiedAt ?: now
         )
@@ -1389,25 +1587,35 @@ class LiveAutomationCoordinator(
                 !offer.status.isCompletedOrReconciled() &&
                 offer.status != OfferStatus.DECLINED &&
                 offer.status != OfferStatus.CANCELED &&
+                offer.status != OfferStatus.OUTCOME_UNKNOWN &&
+                // Never reconcile an offer that had a Decline confirmation tapped on it!
+                offer.confirmationDispatchedAt == null &&
                 offer.offeredPayout > 0.0 &&
                 (now - offer.createdAt) <= 3 * 3_600_000L
         }
         if (candidates.isEmpty()) return null
 
+        // Only allow an unaccepted offer to reconcile if it has NO automation tap history AND
+        // positively matches the summary's merchant name or exact payout. Never blindly grab
+        // an arbitrary unaccepted offer via candidates.firstOrNull()!
+        val eligibleUnaccepted = candidates.filter { it.nativeTapDispatchedAt == null }
+
         // Prefer matching merchant mentioned on the summary (e.g. "Panda Express (3058)")
-        candidates.firstOrNull { offer ->
-            offer.merchantName != "Unknown Merchant" &&
+        eligibleUnaccepted.firstOrNull { offer ->
+            !OfferParser.isUiChromeLabel(offer.merchantName) &&
+                offer.merchantName.length >= 3 &&
                 lowerScreen.contains(offer.merchantName.lowercase(Locale.US))
         }?.let { return it }
 
-        // Next prefer matching offered payout (exact or within hidden-tip range)
+        // Next prefer exact matching offered payout (e.g. driver accepted directly inside platform app)
         if (verifiedPayout != null && verifiedPayout > 0.0) {
-            candidates.firstOrNull { offer ->
+            eligibleUnaccepted.firstOrNull { offer ->
                 kotlin.math.abs(offer.offeredPayout - verifiedPayout) <= 0.01
             }?.let { return it }
         }
 
-        return candidates.firstOrNull()
+        // Only fall back to most recent candidate if it was genuinely accepted/in-progress
+        return candidates.firstOrNull { it.status.isActiveDelivery() }
     }
 
     private suspend fun completeAndReconcileWholeSessionFromSummary(
