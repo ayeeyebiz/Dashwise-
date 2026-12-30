@@ -2,10 +2,13 @@ package com.example.dashwise.services
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -44,11 +47,13 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     companion object {
         private val SUPPORTED_PACKAGES: Set<String> = DeliveryPlatform.ALL_SUPPORTED_PACKAGES
-        private const val MAX_TREE_DEPTH = 30
-        private const val MAX_NODES_PER_WINDOW = 420
-        private const val MAX_TOTAL_NODES = 760
+        private const val MAX_TREE_DEPTH = 32
+        private const val MAX_NODES_PER_WINDOW = 700
+        private const val MAX_TOTAL_NODES = 1100
         private const val MAX_DESCENDANT_NODES = 36
-        private const val MAX_TRAVERSAL_BUDGET_MS = 250L
+        private const val MAX_TRAVERSAL_BUDGET_MS = 500L
+        private const val TAP_SEARCH_MAX_NODES = 1400
+        private const val TAP_SEARCH_BUDGET_MS = 800L
         private const val CONTENT_EVENT_THROTTLE_MS = 250L
         private const val SCREENSHOT_TIMEOUT_MS = 2_000L
         private const val GESTURE_TAP_TIMEOUT_MS = 1_500L
@@ -56,6 +61,8 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         private val ACTION_TEXT_HINTS = listOf(
             "accept", "tap to accept", "decline", "confirm", "match", "tap to match", "request",
             "claim", "dismiss", "reject", "close", "no thanks", "pass", "skip", "yes", "go back", "cancel",
+            "pause orders", "pause dash", "resume dash", "resume dashing",
+            "stop new requests", "pause requests", "take a break", "go offline", "go online", "resume requests",
             "x", "✕", "×"
         )
         private val COUNTDOWN_TIMER_REGEX = Regex("""\s*\b\d{1,2}:\d{2}\b\s*""")
@@ -80,10 +87,15 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     private val accessibilityExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "dashwise-a11y-worker").apply { isDaemon = true }
     }
+    private val actionExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "dashwise-a11y-action-worker").apply { isDaemon = true }
+    }
     private val screenshotExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "dashwise-screenshot-worker").apply { isDaemon = true }
     }
     private val accessibilityDispatcher = accessibilityExecutor.asCoroutineDispatcher()
+    private val actionDispatcher = actionExecutor.asCoroutineDispatcher()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + accessibilityDispatcher)
 
     private val latestPendingEvent = AtomicReference<PendingEventSignal?>(null)
@@ -109,6 +121,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         val eventType = event.eventType
         val windowId = event.windowId
         val isUrgent = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
 
         val eventText = if (eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED ||
@@ -172,11 +185,14 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         val activeWindowPkg = activeWindow?.packageName ?: activeRoot?.packageName?.toString()
 
         val overlayPkg = findVisiblePlatformOverlayPackage(windowEntries, activeLayer, activeWindowPkg)
+        val activeIsSupported = activeWindowPkg != null && activeWindowPkg in SUPPORTED_PACKAGES
         val eventPkg = signal.eventPkg
         val pkg = when {
-            eventPkg != null && eventPkg in SUPPORTED_PACKAGES -> eventPkg
+            // Prioritize a substantial floating platform offer overlay (e.g. Uber Driver "Appear on top" card)
+            // even when another delivery app like DoorDash is underneath in the foreground
             overlayPkg != null -> overlayPkg
-            activeWindowPkg != null && activeWindowPkg in SUPPORTED_PACKAGES -> activeWindowPkg
+            eventPkg != null && eventPkg in SUPPORTED_PACKAGES -> eventPkg
+            activeIsSupported -> activeWindowPkg
             else -> eventPkg ?: activeWindowPkg
         } ?: return
 
@@ -198,14 +214,16 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             coordinator?.onPlatformInteractionEvent(pkg, signal.eventText, isSlideGesture = true)
         }
 
-        val targetPkg = if (overlayPkg != null && overlayPkg != pkg) overlayPkg else pkg
+        val targetPkg = overlayPkg ?: pkg
         val snapshot = captureCurrentSnapshotSync(
             preferredPackage = targetPkg,
             preferredWindowId = if (targetPkg == eventPkg) signal.windowId else -1,
             preloadedWindows = windowEntries,
             preloadedActiveRoot = activeRoot
         )
-        if (snapshot.isReadableForeground && !snapshot.isBlankOrError) {
+        val isUberFloatingWindow = DeliveryPlatform.fromPackage(snapshot.packageName) == DeliveryPlatform.UBER_EATS &&
+            snapshot.isFloatingOverlay
+        if ((snapshot.isReadableForeground && !snapshot.isBlankOrError) || isUberFloatingWindow) {
             coordinator?.onLiveScreenSnapshot(snapshot)
         }
     }
@@ -218,13 +236,15 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         coordinator?.onAccessibilityServiceDisconnected()
         serviceScope.cancel()
         accessibilityDispatcher.close()
+        actionDispatcher.close()
         accessibilityExecutor.shutdownNow()
+        actionExecutor.shutdownNow()
         screenshotExecutor.shutdownNow()
         super.onDestroy()
     }
 
     override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
-        withContext(accessibilityDispatcher) {
+        withContext(actionDispatcher) {
             captureCurrentSnapshotSync(
                 preferredPackage = null,
                 preferredWindowId = -1,
@@ -233,27 +253,106 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             )
         }
 
+    override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
+        withContext(actionDispatcher) {
+            captureCurrentSnapshotSync(
+                preferredPackage = platform.packageName,
+                preferredWindowId = -1,
+                preloadedWindows = null,
+                preloadedActiveRoot = null
+            )
+        }
+
+    override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean {
+        return platform.packageNames.any { pkg ->
+            runCatching { packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+        }
+    }
+
+    override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean =
+        withContext(actionDispatcher) {
+            val launchIntent = platform.packageNames.firstNotNullOfOrNull { pkg ->
+                runCatching { packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
+            } ?: return@withContext false
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            runCatching {
+                startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
+        }
+
+    override suspend fun swipeUpBottomSheet(): Boolean =
+        withContext(actionDispatcher) {
+            val dm = resources.displayMetrics
+            val w = dm.widthPixels.coerceAtLeast(720).toFloat()
+            val h = dm.heightPixels.coerceAtLeast(1280).toFloat()
+            val startX = w * 0.5f
+            val startY = h * 0.88f
+            val endY = h * 0.34f
+            val path = Path().apply {
+                moveTo(startX, startY)
+                lineTo(startX, endY)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            withTimeoutOrNull(GESTURE_TAP_TIMEOUT_MS) {
+                suspendCancellableCoroutine { cont ->
+                    val started = runCatching {
+                        dispatchGesture(
+                            gesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            },
+                            mainHandler
+                        )
+                    }.getOrDefault(false)
+                    if (!started && cont.isActive) {
+                        cont.resume(false)
+                    }
+                }
+            } ?: false
+        }
+
     override suspend fun dispatchTap(control: CapturedControlNode): Boolean =
-        withContext(accessibilityDispatcher) {
+        withContext(actionDispatcher) {
+            // Controls synthesized directly from on-device ML Kit OCR bounding boxes (e.g. obfuscated
+            // Uber Driver offer cards) don't exist in AccessibilityNodeInfo — dispatch a direct gesture tap.
+            if (control.controlId.startsWith("ocr_") && control.hasValidBounds) {
+                return@withContext dispatchSingleTapGesture(control.centerX, control.centerY)
+            }
+
             val roots = collectTargetRoots(
                 preferredPackage = null,
                 preferredWindowId = -1,
                 preloadedWindows = null,
                 preloadedActiveRoot = null
             ).second
+            var bestTarget: AccessibilityNodeInfo? = null
+            var bestScore = Int.MIN_VALUE
             var matchedBoundsRect: Rect? = null
 
             for (root in roots) {
-                val target = findMatchingClickableNode(root, control)
-                if (target != null) {
-                    val rect = Rect()
-                    target.getBoundsInScreen(rect)
-                    if (rect.width() > 0 && rect.height() > 0) {
-                        matchedBoundsRect = rect
-                    }
-                    val clicked = performClickUpTree(target)
-                    if (clicked) return@withContext true
+                val (candidate, score) = findBestMatchingClickableNode(root, control)
+                if (candidate != null && score > bestScore) {
+                    bestScore = score
+                    bestTarget = candidate
                 }
+            }
+
+            if (bestTarget != null) {
+                val rect = Rect()
+                bestTarget.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) {
+                    matchedBoundsRect = rect
+                }
+                val clicked = performClickUpTree(bestTarget)
+                if (clicked) return@withContext true
             }
 
             // Fallback: dispatch a precise single-finger accessibility gesture tap at the control's center bounds
@@ -292,7 +391,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     private suspend fun dispatchSingleTapGesture(x: Float, y: Float): Boolean {
         if (x <= 0f || y <= 0f) return false
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 75L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         return withTimeoutOrNull(GESTURE_TAP_TIMEOUT_MS) {
@@ -309,7 +408,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                                 if (cont.isActive) cont.resume(false)
                             }
                         },
-                        null
+                        mainHandler
                     )
                 }.getOrDefault(false)
                 if (!started && cont.isActive) {
@@ -383,12 +482,20 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         return entries
     }
 
+    private fun isSubstantialFloatingWindow(window: AccessibilityWindowInfo): Boolean {
+        val rect = Rect()
+        runCatching { window.getBoundsInScreen(rect) }
+        // Ignore tiny floating launcher bubbles (~100x100 px) while capturing real Uber "Appear on top" offer cards
+        return rect.width() >= 240 && rect.height() >= 200
+    }
+
     private fun isFloatingPlatformOverlay(
         entry: WindowEntry,
         activeWindowLayer: Int,
         activePkg: String?
     ): Boolean {
         if (entry.packageName !in SUPPORTED_PACKAGES) return false
+        if (!isSubstantialFloatingWindow(entry.window)) return false
         if (entry.window.type == AccessibilityWindowInfo.TYPE_SYSTEM) return true
         return activePkg != null &&
             !entry.packageName.equals(activePkg, ignoreCase = true) &&
@@ -421,18 +528,24 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         return entries.any { platform.matchesPackage(it.packageName) }
     }
 
+    private data class TargetRootsResult(
+        val packageName: String,
+        val roots: List<AccessibilityNodeInfo>,
+        val hasSubstantialFloatingOverlay: Boolean
+    )
+
     /**
      * Collects all interactive root nodes belonging to the target delivery platform,
      * prioritizing floating offer overlay windows (e.g. Uber Driver "Appear on top"),
      * highest z-layer modal sheets, and the event's source window so offer cards and decline
      * confirmation sheets are always scanned BEFORE underlying map views.
      */
-    private fun collectTargetRoots(
+    private fun collectTargetRootsWithMetadata(
         preferredPackage: String?,
         preferredWindowId: Int,
         preloadedWindows: List<WindowEntry>?,
         preloadedActiveRoot: AccessibilityNodeInfo?
-    ): Pair<String, List<AccessibilityNodeInfo>> {
+    ): TargetRootsResult {
         val entries = preloadedWindows ?: snapshotWindowsOnce()
         val activeEntry = entries.firstOrNull { it.window.isActive }
         val activeRoot = preloadedActiveRoot ?: activeEntry?.root ?: runCatching { rootInActiveWindow }.getOrNull()
@@ -453,7 +566,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         }
 
         if (resolvedPackage.isEmpty()) {
-            return "" to emptyList()
+            return TargetRootsResult("", emptyList(), false)
         }
 
         val platform = DeliveryPlatform.fromPackage(resolvedPackage)
@@ -474,6 +587,10 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     .thenByDescending { it.window.isActive }
             )
 
+        val hasFloating = matchingEntries.any { entry ->
+            isFloatingPlatformOverlay(entry, activeLayer, activePkg)
+        }
+
         for (entry in matchingEntries) {
             if (seenWindowIds.add(entry.window.id)) {
                 roots.add(entry.root)
@@ -489,7 +606,22 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             }
         }
 
-        return resolvedPackage to roots
+        return TargetRootsResult(resolvedPackage, roots, hasFloating)
+    }
+
+    private fun collectTargetRoots(
+        preferredPackage: String?,
+        preferredWindowId: Int,
+        preloadedWindows: List<WindowEntry>?,
+        preloadedActiveRoot: AccessibilityNodeInfo?
+    ): Pair<String, List<AccessibilityNodeInfo>> {
+        val result = collectTargetRootsWithMetadata(
+            preferredPackage = preferredPackage,
+            preferredWindowId = preferredWindowId,
+            preloadedWindows = preloadedWindows,
+            preloadedActiveRoot = preloadedActiveRoot
+        )
+        return result.packageName to result.roots
     }
 
     private fun captureCurrentSnapshotSync(
@@ -498,19 +630,22 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         preloadedWindows: List<WindowEntry>?,
         preloadedActiveRoot: AccessibilityNodeInfo?
     ): CapturedScreenSnapshot {
-        val (pkg, roots) = collectTargetRoots(
+        val targetResult = collectTargetRootsWithMetadata(
             preferredPackage = preferredPackage,
             preferredWindowId = preferredWindowId,
             preloadedWindows = preloadedWindows,
             preloadedActiveRoot = preloadedActiveRoot
         )
+        val pkg = targetResult.packageName
+        val roots = targetResult.roots
         if (pkg.isEmpty() || roots.isEmpty()) {
             return CapturedScreenSnapshot(
                 packageName = "",
                 screenText = "",
                 controls = emptyList(),
                 isReadableForeground = false,
-                isBlankOrError = true
+                isBlankOrError = true,
+                isFloatingOverlay = false
             )
         }
 
@@ -559,13 +694,25 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                val ownLabel = text.ifEmpty { desc }
+                val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    node.stateDescription?.toString()?.trim().orEmpty()
+                } else {
+                    ""
+                }
+                val ownLabel = text.ifEmpty { desc }.ifEmpty { stateDesc }
 
                 if (text.isNotEmpty() && lines.lastOrNull() != text) {
                     lines.add(text)
                 }
                 if (desc.isNotEmpty() && !desc.equals(text, ignoreCase = true) && lines.lastOrNull() != desc) {
                     lines.add(desc)
+                }
+                if (stateDesc.isNotEmpty() &&
+                    !stateDesc.equals(text, ignoreCase = true) &&
+                    !stateDesc.equals(desc, ignoreCase = true) &&
+                    lines.lastOrNull() != stateDesc
+                ) {
+                    lines.add(stateDesc)
                 }
 
                 val isNodeClickable = node.isClickable || hasClickAction(node)
@@ -612,7 +759,8 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             controls = controls,
             isReadableForeground = pkg.isNotEmpty() && (joinedText.isNotBlank() || controls.isNotEmpty()),
             isBlankOrError = joinedText.isBlank() && controls.isEmpty(),
-            capturedAt = System.currentTimeMillis()
+            capturedAt = System.currentTimeMillis(),
+            isFloatingOverlay = targetResult.hasSubstantialFloatingOverlay
         )
     }
 
@@ -666,70 +814,121 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         return combined.joinToString(" ").trim()
     }
 
-    private fun findMatchingClickableNode(
+    private fun findBestMatchingClickableNode(
         root: AccessibilityNodeInfo,
         target: CapturedControlNode
-    ): AccessibilityNodeInfo? {
+    ): Pair<AccessibilityNodeInfo?, Int> {
         var visited = 0
         val targetBounds = Rect(target.boundsLeft, target.boundsTop, target.boundsRight, target.boundsBottom)
-        val deadlineUptimeMs = SystemClock.uptimeMillis() + MAX_TRAVERSAL_BUDGET_MS
+        val targetArea = if (target.hasValidBounds) {
+            targetBounds.width().toLong() * targetBounds.height().toLong()
+        } else {
+            0L
+        }
+        val normalizedTarget = stripCountdownTimer(target.label)
+        val deadlineUptimeMs = SystemClock.uptimeMillis() + TAP_SEARCH_BUDGET_MS
 
-        fun search(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+
+        fun search(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null ||
                 depth > MAX_TREE_DEPTH ||
-                visited >= MAX_TOTAL_NODES ||
+                visited >= TAP_SEARCH_MAX_NODES ||
                 (visited and 15 == 0 && SystemClock.uptimeMillis() >= deadlineUptimeMs)
             ) {
-                return null
+                return
             }
             visited++
 
             val viewId = node.viewIdResourceName.orEmpty()
             val ownLabel = (node.text?.toString()?.trim().orEmpty())
                 .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
-            val descendantLabel = if (ownLabel.isEmpty() && (node.isClickable || hasClickAction(node))) {
+            val isSelfClickable = node.isClickable || hasClickAction(node)
+            val descendantLabel = if (ownLabel.isEmpty() && isSelfClickable) {
                 collectDescendantLabel(node, maxDepth = 4)
             } else {
                 ""
             }
             val effectiveLabel = ownLabel.ifEmpty { descendantLabel }
 
+            val normalizedOwn = stripCountdownTimer(ownLabel)
             val normalizedEffective = stripCountdownTimer(effectiveLabel)
-            val normalizedTarget = stripCountdownTimer(target.label)
 
             val idMatches = target.controlId.isNotEmpty() &&
                 !target.controlId.startsWith("node_") &&
                 viewId == target.controlId
-            val labelMatches = target.label.isNotEmpty() &&
-                (effectiveLabel.equals(target.label, ignoreCase = true) ||
-                    (normalizedTarget.isNotEmpty() && normalizedEffective.equals(normalizedTarget, ignoreCase = true)) ||
-                    (effectiveLabel.length <= 36 && effectiveLabel.contains(target.label, ignoreCase = true)) ||
-                    (normalizedTarget.length >= 4 && normalizedEffective.length <= 36 && normalizedEffective.contains(normalizedTarget, ignoreCase = true)))
 
-            val boundsMatch = if (target.hasValidBounds) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                kotlin.math.abs(rect.left - targetBounds.left) <= 48 &&
-                    kotlin.math.abs(rect.top - targetBounds.top) <= 48 &&
-                    kotlin.math.abs(rect.right - targetBounds.right) <= 48 &&
-                    kotlin.math.abs(rect.bottom - targetBounds.bottom) <= 48
+            val exactOwnLabelMatch = target.label.isNotEmpty() && (
+                ownLabel.equals(target.label, ignoreCase = true) ||
+                    (normalizedTarget.isNotEmpty() && normalizedOwn.equals(normalizedTarget, ignoreCase = true))
+                )
+            val exactEffectiveLabelMatch = target.label.isNotEmpty() && (
+                effectiveLabel.equals(target.label, ignoreCase = true) ||
+                    (normalizedTarget.isNotEmpty() && normalizedEffective.equals(normalizedTarget, ignoreCase = true))
+                )
+            val partialLabelMatch = target.label.isNotEmpty() && (
+                (effectiveLabel.length <= 36 && effectiveLabel.contains(target.label, ignoreCase = true)) ||
+                    (normalizedTarget.length >= 4 && normalizedEffective.length <= 36 && normalizedEffective.contains(normalizedTarget, ignoreCase = true))
+                )
+            val labelMatches = exactOwnLabelMatch || exactEffectiveLabelMatch || partialLabelMatch
+
+            val nodeRect = Rect()
+            node.getBoundsInScreen(nodeRect)
+            val boundsMatch = if (target.hasValidBounds && nodeRect.width() > 0 && nodeRect.height() > 0) {
+                kotlin.math.abs(nodeRect.left - targetBounds.left) <= 56 &&
+                    kotlin.math.abs(nodeRect.top - targetBounds.top) <= 56 &&
+                    kotlin.math.abs(nodeRect.right - targetBounds.right) <= 56 &&
+                    kotlin.math.abs(nodeRect.bottom - targetBounds.bottom) <= 56
             } else {
                 false
             }
 
-            if ((idMatches && (labelMatches || target.label.isEmpty() || boundsMatch)) || labelMatches || (boundsMatch && (node.isClickable || hasClickAction(node)))) {
+            if ((idMatches && (labelMatches || target.label.isEmpty() || boundsMatch)) ||
+                labelMatches ||
+                (boundsMatch && isSelfClickable)
+            ) {
                 val clickable = findClickableSelfOrParent(node)
-                if (clickable != null && clickable.isEnabled) return clickable
+                if (clickable != null && clickable.isEnabled) {
+                    val clickRect = Rect()
+                    clickable.getBoundsInScreen(clickRect)
+                    val clickBoundsMatch = if (target.hasValidBounds && clickRect.width() > 0 && clickRect.height() > 0) {
+                        kotlin.math.abs(clickRect.left - targetBounds.left) <= 56 &&
+                            kotlin.math.abs(clickRect.top - targetBounds.top) <= 56 &&
+                            kotlin.math.abs(clickRect.right - targetBounds.right) <= 56 &&
+                            kotlin.math.abs(clickRect.bottom - targetBounds.bottom) <= 56
+                    } else {
+                        false
+                    }
+                    var score = 0
+                    if (idMatches) score += 110
+                    if (boundsMatch || clickBoundsMatch) score += 95
+                    if (exactOwnLabelMatch) score += 80
+                    else if (exactEffectiveLabelMatch) score += 55
+                    else if (partialLabelMatch) score += 20
+                    // Prefer deeper, more specific leaf controls over outer container wrappers
+                    score += depth * 2
+                    // Strongly penalize oversized container wrappers when target had compact button bounds
+                    if (targetArea > 0L && clickRect.width() > 0 && clickRect.height() > 0) {
+                        val clickArea = clickRect.width().toLong() * clickRect.height().toLong()
+                        if (clickArea > targetArea * 3L) {
+                            score -= 90
+                        }
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = clickable
+                    }
+                }
             }
 
             val count = node.childCount
             for (i in 0 until count) {
-                val found = search(node.getChild(i), depth + 1)
-                if (found != null) return found
+                search(node.getChild(i), depth + 1)
             }
-            return null
         }
-        return search(root, 0)
+        search(root, 0)
+        return bestNode to bestScore
     }
 
     private fun stripCountdownTimer(label: String): String {

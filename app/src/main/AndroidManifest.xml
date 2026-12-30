@@ -8,6 +8,16 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Android 11+ package visibility for multi-app DoorDash / Uber Driver cross-pause switching -->
+    <queries>
+        <package android:name="com.doordash.driverapp" />
+        <package android:name="com.dd.driver" />
+        <package android:name="com.ubercab.driver" />
+        <package android:name="com.ubercab.driver.lite" />
+        <package android:name="com.ubercab.uberlite" />
+        <package android:name="com.shipt.shopper" />
+    </queries>
+
     <application
         android:name=".dashwise.DashWiseApplication"
         android:allowBackup="true"

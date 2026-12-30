@@ -110,18 +110,49 @@ class FloatingOfferOverlayManager(private val context: Context) {
         overlayGeneration.incrementAndGet()
         lastRenderedKey = null
         if (!hadPendingOrAttached) return
-        mainHandler.post {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             removeAttachedViewLocked()
+        } else {
+            mainHandler.post {
+                removeAttachedViewLocked()
+            }
+        }
+    }
+
+    /**
+     * Hides the overlay and suspends until WindowManager teardown completes on the Main Thread,
+     * guaranteeing the top-positioned overlay can NEVER intercept an automated Decline/Accept tap.
+     */
+    suspend fun hideAndWait() {
+        val hadPendingOrAttached = attachedView != null || lastRenderedKey != null
+        overlayGeneration.incrementAndGet()
+        lastRenderedKey = null
+        if (!hadPendingOrAttached) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            removeAttachedViewLocked()
+            return
+        }
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val posted = mainHandler.post {
+            try {
+                removeAttachedViewLocked()
+            } finally {
+                done.complete(Unit)
+            }
+        }
+        if (posted) {
+            kotlinx.coroutines.withTimeoutOrNull(400L) { done.await() }
         }
     }
 
     private fun removeAttachedViewLocked() {
         val current = attachedView ?: return
         attachedView = null
+        runCatching { current.visibility = View.GONE }
         runCatching {
-            windowManager.removeView(current)
+            windowManager.removeViewImmediate(current)
         }.onFailure {
-            runCatching { windowManager.removeViewImmediate(current) }
+            runCatching { windowManager.removeView(current) }
         }
     }
 

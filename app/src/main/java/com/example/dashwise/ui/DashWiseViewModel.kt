@@ -1355,6 +1355,10 @@ class DashWiseViewModel(
         return performanceMonitor.formatDiagnosticReport(session, recentLifecycleEvents.value)
     }
 
+    fun pauseCompanionPlatform(activePlatform: DeliveryPlatform, sessionId: String? = null) {
+        liveCoordinator.pauseCompanionPlatformNow(activePlatform, sessionId)
+    }
+
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

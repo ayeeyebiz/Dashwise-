@@ -12,7 +12,8 @@ enum class DeliveryPlatform(
     ),
     UBER_EATS(
         displayName = "Uber Eats",
-        packageName = "com.ubercab.driver"
+        packageName = "com.ubercab.driver",
+        packageNames = setOf("com.ubercab.driver", "com.ubercab.driver.lite", "com.ubercab.uberlite")
     ),
     SHIPT(
         displayName = "Shipt",
@@ -159,7 +160,10 @@ data class DashWiseSettings(
     val daiAdaptiveRatingEnabled: Boolean = false,
     val daiPredictiveInsightsEnabled: Boolean = true,
     val dailyEarningsGoal: Double = 200.0,
-    val weeklyEarningsGoal: Double = 1000.0
+    val weeklyEarningsGoal: Double = 1000.0,
+    val autoPauseDoorDashOnUber: Boolean = false,
+    val autoStopUberOnDoorDash: Boolean = false,
+    val autoResumeOtherAppAfterDelivery: Boolean = false
 ) {
     val effectiveAutomationMode: AutomationMode
         get() = if (isPaused) AutomationMode.PAUSED else automationMode

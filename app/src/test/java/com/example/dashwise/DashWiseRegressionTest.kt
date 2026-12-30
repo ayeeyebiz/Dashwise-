@@ -3450,7 +3450,685 @@ class DashWiseRegressionTest {
 
         sound.release()
     }
+
+    // 57. Verify FloatingOfferOverlayManager.hideAndWait() completes cleanly and 44.1 kHz
+    // cash-register "KA-CHICK — CHINGGG!" + two-pulse negative failure buzzer waveforms have distinct structure.
+    @Test
+    fun test57_hideAndWaitOverlaySafetyAnd44kHzCashRegisterAndFailureBuzzerEnvelopes() = runTest {
+        val overlayMgr = FloatingOfferOverlayManager(context)
+        overlayMgr.hideAndWait()
+        assertFalse(overlayMgr.isShowing)
+
+        val sound = OfferSoundAlertManager()
+        val cashPcm = sound.buildCashRegisterPcm()
+        val failPcm = sound.buildNegativeFailurePcm()
+
+        // 44.1 kHz durations: ~920ms (~40,572 samples) and ~760ms (~33,516 samples)
+        assertTrue("Cash register PCM should be ~920ms @ 44.1kHz", cashPcm.size in 38_000..44_000)
+        assertTrue("Negative failure buzzer PCM should be ~760ms @ 44.1kHz", failPcm.size in 31_000..36_000)
+
+        // Cash register must have audible mechanical drawer energy (0..125ms) AND brass bell ring (130..500ms)
+        val drawerPeak = cashPcm.slice(0 until 5_500).maxOf { kotlin.math.abs(it.toInt()) }
+        val bellPeak = cashPcm.slice(6_000 until 22_000).maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Cash register must have audible drawer latch click (peak=$drawerPeak)", drawerPeak > 4_000)
+        assertTrue("Cash register must have bright brass bell ring (peak=$bellPeak)", bellPeak > 8_000)
+
+        // Negative failure buzzer must have two distinct buzz notes separated by a crisp silent gap (220..245ms)
+        val note1Peak = failPcm.slice(500 until 8_500).maxOf { kotlin.math.abs(it.toInt()) }
+        val gapPeak = failPcm.slice(9_700 until 10_800).maxOf { kotlin.math.abs(it.toInt()) }
+        val note2Peak = failPcm.slice(12_000 until 28_000).maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Failure buzzer Note 1 must be loud (peak=$note1Peak)", note1Peak > 10_000)
+        assertEquals("Failure buzzer gap between notes must be silent", 0, gapPeak)
+        assertTrue("Failure buzzer Note 2 must be loud (peak=$note2Peak)", note2Peak > 10_000)
+
+        sound.release()
+    }
+
+    // 58. Uber Driver end-to-end fixes:
+    // (A) Modern Uber Eats offer card with separate-line payout/miles/mins (no "Exclusive") over "Finding trips / You're online".
+    // (B) Obfuscated Uber Driver floating overlay (empty Accessibility tree) escalates to ML Kit OCR,
+    //     synthesizes clickable ocr_accept / ocr_decline controls from OCR bounding boxes, and executes
+    //     verified Auto Accept and Auto Decline tapping those synthesized coordinates.
+    @Test
+    fun test58_uberModernLayoutAndObfuscatedOcrEscalationWithSynthesizedButtonAutomation() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+
+        // A. Modern Uber Eats card without "Exclusive" or "(X mi) total", sitting over Finding trips
+        val modernUberSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                $48.20
+                Today's earnings
+                You're online
+                Finding trips
+                Delivery
+                $9.65
+                22 mins
+                4.3 mi
+                Chipotle
+            """.trimIndent(),
+            controls = emptyList(),
+            capturedAt = now
+        )
+        assertTrue("Modern Uber offer over Finding trips must be recognized", uberAdapter.isOfferScreen(modernUberSnap))
+        val parsedModern = uberAdapter.parseOffer(modernUberSnap, parser)
+        assertEquals(9.65, parsedModern.offeredPayout ?: 0.0, 0.01)
+        assertEquals(4.3, parsedModern.listedMileage ?: 0.0, 0.01)
+        assertEquals(22, parsedModern.estimatedMinutes)
+        assertEquals("Chipotle", parsedModern.merchantName)
+
+        // B. Obfuscated Uber Driver floating overlay: Accessibility returns ZERO text & ZERO controls!
+        //    ML Kit OCR recovers the offer text + bounding boxes for "Accept" and "X", then FULL_AUTOMATION
+        //    auto-accepts the great $12.80 / 3.2 mi offer by tapping the synthesized ocr_accept control.
+        val selectedProfile = repository.getSelectedProfileOrDefault()
+        repository.saveProfile(
+            selectedProfile.copy(
+                autoAcceptEnabled = true,
+                autoDeclineEnabled = true
+            )
+        )
+        val settingsStore = SettingsDataStore(context)
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
+                isPaused = false,
+                offerSoundsEnabled = false,
+                warningSoundsEnabled = false
+            )
+        }
+
+        var offerAcceptedInUber = false
+        val ocrBackend = object : com.example.dashwise.ocr.TextRecognitionBackend {
+            override suspend fun recognize(bitmap: Bitmap): String = ""
+            override suspend fun recognizeDetailed(bitmap: Bitmap): com.example.dashwise.ocr.DetailedOcrOutput {
+                return if (!offerAcceptedInUber) {
+                    com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "Delivery\n$12.80\nIncludes expected tip\n16 mins\n3.2 mi\nPanda Express\nAccept\nX",
+                        lines = listOf(
+                            com.example.dashwise.ocr.OcrTextLine("Delivery", 80, 1180, 320, 1240),
+                            com.example.dashwise.ocr.OcrTextLine("$12.80", 80, 1260, 420, 1380),
+                            com.example.dashwise.ocr.OcrTextLine("Panda Express", 80, 1520, 560, 1580),
+                            com.example.dashwise.ocr.OcrTextLine("Accept", 120, 1980, 960, 2120),
+                            com.example.dashwise.ocr.OcrTextLine("X", 920, 1180, 1000, 1260)
+                        )
+                    )
+                } else {
+                    com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "Navigate\nPick up at Panda Express\nConfirm pickup",
+                        lines = listOf(
+                            com.example.dashwise.ocr.OcrTextLine("Navigate", 100, 1950, 980, 2090)
+                        )
+                    )
+                }
+            }
+        }
+        val ocrEngine = MlKitOcrEngine(backend = ocrBackend)
+        val fastMachine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 15L,
+            transitionPollIntervalMs = 15L,
+            confirmDialogWaitMs = 40L
+        )
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = ocrEngine,
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = fastMachine,
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        val tappedControls = mutableListOf<CapturedControlNode>()
+        val obfuscatedUberFloatingSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "",
+            controls = emptyList(),
+            isReadableForeground = false,
+            isBlankOrError = true,
+            capturedAt = now + 1_000L,
+            isFloatingOverlay = true
+        )
+        val fakeHardware = object : LivePlatformHardwareAccess {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = obfuscatedUberFloatingSnap
+            override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
+                obfuscatedUberFloatingSnap
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControls.add(control)
+                if (control.controlId.startsWith("ocr_accept")) {
+                    offerAcceptedInUber = true
+                }
+                return true
+            }
+            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
+                return if (DeliveryPlatform.UBER_EATS.matchesPackage(expectedPackage)) {
+                    Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+                } else {
+                    null
+                }
+            }
+        }
+        coordinator.onAccessibilityServiceConnected(fakeHardware)
+
+        // Feed the completely blank/obfuscated floating Uber window
+        coordinator.processLiveScreenSnapshot(obfuscatedUberFloatingSnap)
+
+        val acceptDeadline = System.currentTimeMillis() + 3_000L
+        var acceptedUberOffer: OfferEntity? = null
+        while (System.currentTimeMillis() < acceptDeadline) {
+            acceptedUberOffer = repository.getAllOffersSnapshot().firstOrNull {
+                it.platform == DeliveryPlatform.UBER_EATS &&
+                    it.merchantName == "Panda Express" &&
+                    it.status == OfferStatus.ACCEPTED
+            }
+            if (acceptedUberOffer != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull("Obfuscated Uber floating offer must be captured via OCR and auto-accepted", acceptedUberOffer)
+        assertEquals(12.80, acceptedUberOffer!!.offeredPayout, 0.01)
+        assertEquals(3.2, acceptedUberOffer.listedMileage, 0.01)
+        assertTrue(
+            "Auto Accept must tap synthesized ocr_accept control with valid pixel bounds",
+            tappedControls.any { it.controlId.startsWith("ocr_accept") && it.centerX == 540f && it.centerY == 2050f }
+        )
+
+        // C. Obfuscated low-paying Uber foreground offer ("You're online\nFinding trips" in Accessibility only)
+        //    -> OCR recovers $3.25 / 8.1 mi Wingstop + "X" button -> Auto Decline taps ocr_decline & verifies exit!
+        var offerDeclinedInUber = false
+        val declineOcrBackend = object : com.example.dashwise.ocr.TextRecognitionBackend {
+            override suspend fun recognize(bitmap: Bitmap): String = ""
+            override suspend fun recognizeDetailed(bitmap: Bitmap): com.example.dashwise.ocr.DetailedOcrOutput {
+                return if (!offerDeclinedInUber) {
+                    com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "Delivery\n$3.25\nIncludes expected tip\n29 mins\n8.1 mi\nWingstop\nAccept\nX",
+                        lines = listOf(
+                            com.example.dashwise.ocr.OcrTextLine("Accept", 120, 1980, 960, 2120),
+                            com.example.dashwise.ocr.OcrTextLine("X", 910, 1200, 990, 1280)
+                        )
+                    )
+                } else {
+                    com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "You're online\nFinding trips",
+                        lines = listOf(
+                            com.example.dashwise.ocr.OcrTextLine("Finding trips", 300, 2100, 700, 2160)
+                        )
+                    )
+                }
+            }
+        }
+        val declineCoordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(backend = declineOcrBackend),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = fastMachine,
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val declineTappedControls = mutableListOf<CapturedControlNode>()
+        val idleOnlyUberSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "You're online\nFinding trips",
+            controls = emptyList(),
+            capturedAt = now + 10_000L
+        )
+        declineCoordinator.onAccessibilityServiceConnected(
+            object : LivePlatformHardwareAccess {
+                override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = idleOnlyUberSnap
+                override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
+                    idleOnlyUberSnap
+                override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                    declineTappedControls.add(control)
+                    if (control.controlId.startsWith("ocr_decline")) {
+                        offerDeclinedInUber = true
+                    }
+                    return true
+                }
+                override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
+                    return if (DeliveryPlatform.UBER_EATS.matchesPackage(expectedPackage)) {
+                        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+                    } else {
+                        null
+                    }
+                }
+            }
+        )
+
+        // Feed the foreground Uber snapshot where Accessibility ONLY sees "You're online\nFinding trips"
+        declineCoordinator.processLiveScreenSnapshot(idleOnlyUberSnap)
+
+        val declineDeadline = System.currentTimeMillis() + 3_000L
+        var declinedUberOffer: OfferEntity? = null
+        while (System.currentTimeMillis() < declineDeadline) {
+            declinedUberOffer = repository.getAllOffersSnapshot().firstOrNull {
+                it.platform == DeliveryPlatform.UBER_EATS &&
+                    it.merchantName == "Wingstop" &&
+                    it.status == OfferStatus.DECLINED
+            }
+            if (declinedUberOffer != null) break
+            Thread.sleep(25L)
+        }
+        assertNotNull("Obfuscated low-paying Uber offer must be captured via OCR and auto-declined", declinedUberOffer)
+        assertEquals(3.25, declinedUberOffer!!.offeredPayout, 0.01)
+        assertTrue(
+            "Auto Decline must tap synthesized ocr_decline (X) control with exact pixel bounds",
+            declineTappedControls.any { it.controlId.startsWith("ocr_decline") && it.centerX == 950f && it.centerY == 1240f }
+        )
+    }
+
+    @Test
+    fun test59_crossAppAutoPauseDoorDashAndStopUberRequests() = runTest {
+        val settingsStore = SettingsDataStore(context)
+        val now = System.currentTimeMillis()
+        val fastMachine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 15L,
+            transitionPollIntervalMs = 15L,
+            confirmDialogWaitMs = 40L
+        )
+        val fastCrossApp = com.example.dashwise.automation.CrossAppPauseCoordinator(
+            appSwitchWaitMs = 5L,
+            uiStepWaitMs = 5L,
+            verifyPollAttempts = 3,
+            verifyPollIntervalMs = 5L
+        )
+
+        // Enable auto-accept on the selected profile
+        val selectedProfile = repository.getSelectedProfileOrDefault()
+        repository.saveProfile(
+            selectedProfile.copy(
+                autoAcceptEnabled = true,
+                autoDeclineEnabled = true,
+                isSelected = true
+            )
+        )
+
+        // --- PART A: Uber Eats delivery automatically pauses DoorDash (never End Dash!),
+        //             returns to Uber Driver, and auto-resumes DoorDash upon completion ---
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
+                isPaused = false,
+                offerSoundsEnabled = false,
+                warningSoundsEnabled = false,
+                autoPauseDoorDashOnUber = true,
+                autoStopUberOnDoorDash = false,
+                autoResumeOtherAppAfterDelivery = true
+            )
+        }
+
+        var uberAccepted = false
+        var ddMenuOpen = false
+        var ddPaused = false
+        val launchedPlatformsA = mutableListOf<DeliveryPlatform>()
+        val tappedControlsA = mutableListOf<CapturedControlNode>()
+
+        val coordinatorA = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = fastMachine,
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context),
+            crossAppPauseCoordinator = fastCrossApp
+        )
+
+        val uberOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "Delivery\n$14.50\nIncludes expected tip\n14 mins\n3.0 mi\nChick-fil-A",
+            controls = listOf(
+                CapturedControlNode(controlId = "uber_accept", label = "Accept", isClickable = true, isEnabled = true),
+                CapturedControlNode(controlId = "uber_decline", label = "X", isClickable = true, isEnabled = true)
+            ),
+            capturedAt = now + 100L
+        )
+
+        fun currentDoorDashSnap(): CapturedScreenSnapshot = when {
+            ddPaused -> CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Dash paused\n34:59 remaining\nResume dash\nEnd dash",
+                controls = listOf(
+                    CapturedControlNode(controlId = "dd_resume", label = "Resume dash", isClickable = true, isEnabled = true),
+                    CapturedControlNode(controlId = "dd_end", label = "End dash", isClickable = true, isEnabled = true)
+                ),
+                capturedAt = System.currentTimeMillis()
+            )
+            ddMenuOpen -> CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "This dash $42.00\nDash options\nPause orders\nEnd dash",
+                controls = listOf(
+                    CapturedControlNode(controlId = "dd_end", label = "End dash", isClickable = true, isEnabled = true),
+                    CapturedControlNode(controlId = "dd_pause", label = "Pause orders", isClickable = true, isEnabled = true)
+                ),
+                capturedAt = System.currentTimeMillis()
+            )
+            else -> CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "This dash $42.00\nLooking for orders",
+                controls = listOf(
+                    CapturedControlNode(controlId = "dd_menu", label = "Side Menu", isClickable = true, isEnabled = true)
+                ),
+                capturedAt = System.currentTimeMillis()
+            )
+        }
+
+        val hardwareA = object : LivePlatformHardwareAccess {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                return if (!uberAccepted) uberOfferSnap else CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.UBER_EATS.packageName,
+                    screenText = "Pick up at Chick-fil-A\nConfirm pickup",
+                    controls = listOf(
+                        CapturedControlNode(controlId = "uber_confirm", label = "Confirm pickup", isClickable = true, isEnabled = true)
+                    ),
+                    capturedAt = System.currentTimeMillis()
+                )
+            }
+
+            override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot {
+                return when (platform) {
+                    DeliveryPlatform.DOORDASH -> currentDoorDashSnap()
+                    DeliveryPlatform.UBER_EATS -> readCurrentSnapshot()
+                    DeliveryPlatform.SHIPT -> CapturedScreenSnapshot(platform.packageName, "", emptyList())
+                }
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControlsA.add(control)
+                when (control.controlId) {
+                    "uber_accept" -> uberAccepted = true
+                    "dd_menu" -> ddMenuOpen = true
+                    "dd_pause" -> {
+                        ddPaused = true
+                        ddMenuOpen = false
+                    }
+                    "dd_resume" -> ddPaused = false
+                }
+                return true
+            }
+
+            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? = null
+
+            override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = true
+
+            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
+                launchedPlatformsA.add(platform)
+                return true
+            }
+        }
+        coordinatorA.onAccessibilityServiceConnected(hardwareA)
+
+        // Trigger Uber offer -> auto-accept -> auto-pause DoorDash -> return to Uber Driver
+        coordinatorA.processLiveScreenSnapshot(uberOfferSnap)
+
+        val pauseDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < pauseDeadline) {
+            if (ddPaused && launchedPlatformsA.lastOrNull() == DeliveryPlatform.UBER_EATS) break
+            Thread.sleep(20L)
+        }
+        assertTrue("DoorDash must be automatically paused when Uber delivery is accepted", ddPaused)
+        assertTrue(
+            "DoorDash Side Menu and Pause orders must be tapped",
+            tappedControlsA.any { it.controlId == "dd_menu" } && tappedControlsA.any { it.controlId == "dd_pause" }
+        )
+        assertFalse(
+            "CRITICAL SAFETY: End dash must NEVER be tapped",
+            tappedControlsA.any { it.controlId == "dd_end" || it.label.contains("end dash", ignoreCase = true) }
+        )
+        assertEquals(
+            "Must launch DoorDash to pause and then return to Uber Driver",
+            listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS),
+            launchedPlatformsA
+        )
+
+        // Feeding another active Uber delivery screen must NOT re-trigger DoorDash pause
+        coordinatorA.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.UBER_EATS.packageName,
+                screenText = "Pick up at Chick-fil-A\nConfirm pickup",
+                controls = emptyList(),
+                capturedAt = now + 5_000L
+            )
+        )
+        Thread.sleep(80L)
+        assertEquals("Cross-app pause must run only once per Uber delivery session", 2, launchedPlatformsA.size)
+
+        // Completing the Uber delivery must auto-resume DoorDash when autoResumeOtherAppAfterDelivery is enabled
+        coordinatorA.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.UBER_EATS.packageName,
+                screenText = "Delivery completed\nYou earned $14.50\nChick-fil-A",
+                controls = emptyList(),
+                capturedAt = now + 10_000L
+            )
+        )
+        val resumeDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < resumeDeadline) {
+            if (!ddPaused && tappedControlsA.any { it.controlId == "dd_resume" }) break
+            Thread.sleep(20L)
+        }
+        assertFalse("DoorDash must be automatically resumed after Uber delivery completion", ddPaused)
+        assertTrue("Resume dash button must be tapped", tappedControlsA.any { it.controlId == "dd_resume" })
+
+        // --- PART B: DoorDash delivery automatically stops new Uber Driver requests (swipe + OCR fallback)
+        //             and returns to DoorDash ---
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
+                isPaused = false,
+                offerSoundsEnabled = false,
+                warningSoundsEnabled = false,
+                autoPauseDoorDashOnUber = false,
+                autoStopUberOnDoorDash = true,
+                autoResumeOtherAppAfterDelivery = false
+            )
+        }
+
+        var ddOfferAccepted = false
+        var uberDrawerSwiped = false
+        var uberRequestsStopped = false
+        val launchedPlatformsB = mutableListOf<DeliveryPlatform>()
+        val tappedControlsB = mutableListOf<CapturedControlNode>()
+
+        val uberStopOcrBackend = object : com.example.dashwise.ocr.TextRecognitionBackend {
+            override suspend fun recognize(bitmap: Bitmap): String = ""
+            override suspend fun recognizeDetailed(bitmap: Bitmap): com.example.dashwise.ocr.DetailedOcrOutput {
+                return when {
+                    uberRequestsStopped -> com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "Trip requests paused\nResume requests",
+                        lines = listOf(com.example.dashwise.ocr.OcrTextLine("Trip requests paused", 200, 1900, 880, 1980))
+                    )
+                    uberDrawerSwiped -> com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "Trip planner\nStop new requests\nPreferences",
+                        lines = listOf(
+                            com.example.dashwise.ocr.OcrTextLine("Stop new requests", 180, 1800, 900, 1900)
+                        )
+                    )
+                    else -> com.example.dashwise.ocr.DetailedOcrOutput(
+                        text = "You're online\nFinding trips",
+                        lines = listOf(com.example.dashwise.ocr.OcrTextLine("You're online", 300, 2100, 780, 2160))
+                    )
+                }
+            }
+        }
+
+        val coordinatorB = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(backend = uberStopOcrBackend),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = fastMachine,
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository, context),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context),
+            crossAppPauseCoordinator = fastCrossApp
+        )
+
+        val ddOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "DoorDash\nChipotle\n$12.25\n2.8 mi\n15 min\n1 delivery",
+            controls = listOf(
+                CapturedControlNode(controlId = "dd_accept", label = "Accept", isClickable = true, isEnabled = true),
+                CapturedControlNode(controlId = "dd_decline", label = "Decline", isClickable = true, isEnabled = true)
+            ),
+            capturedAt = now + 20_000L
+        )
+
+        val hardwareB = object : LivePlatformHardwareAccess {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                return if (!ddOfferAccepted) ddOfferSnap else CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = "Pick up by 6:40 PM\nChipotle\nArrived at store",
+                    controls = emptyList(),
+                    capturedAt = System.currentTimeMillis()
+                )
+            }
+
+            override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot {
+                return when (platform) {
+                    DeliveryPlatform.DOORDASH -> readCurrentSnapshot()
+                    // Uber hides accessibility controls; LiveAutomationCoordinator enriches via OCR!
+                    DeliveryPlatform.UBER_EATS -> CapturedScreenSnapshot(
+                        packageName = DeliveryPlatform.UBER_EATS.packageName,
+                        screenText = if (uberRequestsStopped) "Trip requests paused" else "You're online\nFinding trips",
+                        controls = emptyList(),
+                        capturedAt = System.currentTimeMillis()
+                    )
+                    DeliveryPlatform.SHIPT -> CapturedScreenSnapshot(platform.packageName, "", emptyList())
+                }
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControlsB.add(control)
+                when {
+                    control.controlId == "dd_accept" -> ddOfferAccepted = true
+                    control.controlId.startsWith("ocr_stop_requests") -> uberRequestsStopped = true
+                }
+                return true
+            }
+
+            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
+                return if (DeliveryPlatform.UBER_EATS.matchesPackage(expectedPackage)) {
+                    Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+                } else {
+                    null
+                }
+            }
+
+            override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = true
+
+            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
+                launchedPlatformsB.add(platform)
+                return true
+            }
+
+            override suspend fun swipeUpBottomSheet(): Boolean {
+                uberDrawerSwiped = true
+                return true
+            }
+        }
+        coordinatorB.onAccessibilityServiceConnected(hardwareB)
+
+        coordinatorB.processLiveScreenSnapshot(ddOfferSnap)
+
+        val stopUberDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < stopUberDeadline) {
+            if (uberRequestsStopped && launchedPlatformsB.lastOrNull() == DeliveryPlatform.DOORDASH) break
+            Thread.sleep(20L)
+        }
+        assertTrue("DoorDash offer must be auto-accepted", ddOfferAccepted)
+        assertTrue("Bottom sheet swipe must open Uber Trip Planner drawer when button is hidden", uberDrawerSwiped)
+        assertTrue("Uber Driver new requests must be stopped via OCR-synthesized control", uberRequestsStopped)
+        assertTrue(
+            "Must tap ocr_stop_requests control at OCR pixel bounds (540, 1850)",
+            tappedControlsB.any { it.controlId.startsWith("ocr_stop_requests") && it.centerX == 540f && it.centerY == 1850f }
+        )
+        assertEquals(
+            "Must switch to Uber Driver to stop requests and return immediately to DoorDash",
+            listOf(DeliveryPlatform.UBER_EATS, DeliveryPlatform.DOORDASH),
+            launchedPlatformsB
+        )
+
+        // --- PART C: Safety guard — never pause DoorDash if DoorDash already has an active delivery ---
+        val safetyLaunched = mutableListOf<DeliveryPlatform>()
+        val safetyResult = fastCrossApp.pauseDoorDash(
+            bridge = object : com.example.dashwise.automation.CrossAppSwitchBridge {
+                override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = true
+                override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
+                    safetyLaunched.add(platform)
+                    return true
+                }
+                override suspend fun readPlatformSnapshot(platform: DeliveryPlatform): CapturedScreenSnapshot {
+                    return CapturedScreenSnapshot(
+                        packageName = DeliveryPlatform.DOORDASH.packageName,
+                        screenText = "Pick up by 6:15 PM\nSonic Drive-In\nConfirm pickup\nPause orders\nEnd dash",
+                        controls = listOf(
+                            CapturedControlNode(controlId = "dd_pause", label = "Pause orders", isClickable = true, isEnabled = true),
+                            CapturedControlNode(controlId = "dd_end", label = "End dash", isClickable = true, isEnabled = true)
+                        )
+                    )
+                }
+                override suspend fun dispatchTap(control: CapturedControlNode): Boolean = true
+                override suspend fun swipeUpBottomSheet(): Boolean = true
+            },
+            returnToPlatform = DeliveryPlatform.UBER_EATS
+        )
+        assertEquals(
+            "Must skip pausing DoorDash when DoorDash already has an active delivery",
+            com.example.dashwise.automation.CrossAppPauseOutcome.SKIPPED_ACTIVE_ORDER,
+            safetyResult.outcome
+        )
+        assertEquals(0, safetyResult.tapsDispatched)
+        assertEquals(
+            "Even when skipped, must always return the driver to Uber Driver",
+            listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS),
+            safetyLaunched
+        )
+    }
 }
+
+
+
 
 
 

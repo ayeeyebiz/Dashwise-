@@ -35,6 +35,9 @@ class SettingsDataStore(private val context: Context) {
         val DAI_PREDICTIVE = booleanPreferencesKey("dai_predictive")
         val DAILY_GOAL = doublePreferencesKey("daily_goal")
         val WEEKLY_GOAL = doublePreferencesKey("weekly_goal")
+        val AUTO_PAUSE_DOORDASH_ON_UBER = booleanPreferencesKey("auto_pause_doordash_on_uber")
+        val AUTO_STOP_UBER_ON_DOORDASH = booleanPreferencesKey("auto_stop_uber_on_doordash")
+        val AUTO_RESUME_OTHER_APP = booleanPreferencesKey("auto_resume_other_app")
     }
 
     val settingsFlow: Flow<DashWiseSettings> = context.dashWiseDataStore.data.map { prefs ->
@@ -56,7 +59,10 @@ class SettingsDataStore(private val context: Context) {
             daiAdaptiveRatingEnabled = prefs[Keys.DAI_ADAPTIVE_RATING] ?: false,
             daiPredictiveInsightsEnabled = prefs[Keys.DAI_PREDICTIVE] ?: true,
             dailyEarningsGoal = prefs[Keys.DAILY_GOAL] ?: 200.0,
-            weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0
+            weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
+            autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
+            autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
+            autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
         )
     }
 
@@ -80,7 +86,10 @@ class SettingsDataStore(private val context: Context) {
                 daiAdaptiveRatingEnabled = prefs[Keys.DAI_ADAPTIVE_RATING] ?: false,
                 daiPredictiveInsightsEnabled = prefs[Keys.DAI_PREDICTIVE] ?: true,
                 dailyEarningsGoal = prefs[Keys.DAILY_GOAL] ?: 200.0,
-                weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0
+                weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
+                autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
+                autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
+                autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
             )
             val updated = transform(current)
             prefs[Keys.AUTOMATION_MODE] = updated.automationMode.name
@@ -98,6 +107,9 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.DAI_PREDICTIVE] = updated.daiPredictiveInsightsEnabled
             prefs[Keys.DAILY_GOAL] = updated.dailyEarningsGoal
             prefs[Keys.WEEKLY_GOAL] = updated.weeklyEarningsGoal
+            prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] = updated.autoPauseDoorDashOnUber
+            prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] = updated.autoStopUberOnDoorDash
+            prefs[Keys.AUTO_RESUME_OTHER_APP] = updated.autoResumeOtherAppAfterDelivery
         }
     }
 }

@@ -345,6 +345,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onCancelStop = viewModel::cancelStop,
                             onResetStaleDelivery = viewModel::resetStaleActiveDelivery,
                             onMergeIntoActiveStack = viewModel::mergeOfferIntoActiveStack,
+                            onPauseCompanionPlatform = viewModel::pauseCompanionPlatform,
                             onOfferClick = { inspectedOfferId = it.id }
                         )
 

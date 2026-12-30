@@ -11,21 +11,24 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tanh
 
 /**
- * Plays distinct, short audio alerts for incoming offers and automated actions while preventing
- * repetitive sound triggers for the same offer:
- * - Auto Accept: synthesized cash-register "ka-ching!" sound (drawer latch + brass bell shimmer)
- * - Auto Decline: synthesized descending negative failure buzzer sound
+ * Plays unmistakable, high-clarity audio alerts for incoming offers and automated actions
+ * while preventing repetitive triggers for the same offer:
+ * - Auto Accept: 44.1 kHz mechanical cash-register "KA-CHICK — CHINGGG!" (drawer slam +
+ *   inharmonic brass register bell + coin clinks)
+ * - Auto Decline: 44.1 kHz game-show negative failure buzzer ("ERR — ERRRRR!" harsh
+ *   dissonant sawtooth buzzer stepping down)
  * - Monitoring alerts: positive chime (80+) / warning tone (<60)
  *
- * Uses a single background audio worker and cleanly releases previous AudioTrack/ToneGenerator
- * handles so audio playback never blocks the UI thread or leaks native handles.
+ * Uses USAGE_MEDIA so alerts play reliably over phone speakers and car Bluetooth without
+ * being suppressed by Android notification throttling, on a dedicated background audio thread.
  */
 class OfferSoundAlertManager {
 
     companion object {
-        private const val SAMPLE_RATE = 22_050
+        private const val SAMPLE_RATE = 44_100
         private const val TWO_PI = 2.0 * PI
     }
 
@@ -83,7 +86,7 @@ class OfferSoundAlertManager {
                 runCatching {
                     if (toneGenerator == null || toneGeneratorVolume != volumeInt) {
                         runCatching { toneGenerator?.release() }
-                        toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, volumeInt)
+                        toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, volumeInt)
                         toneGeneratorVolume = volumeInt
                     }
                     toneGenerator?.startTone(toneType, 180)
@@ -98,7 +101,7 @@ class OfferSoundAlertManager {
     }
 
     /**
-     * Plays a crisp cash-register "ka-ching!" sound when Auto Accept executes.
+     * Plays a crisp mechanical cash-register "KA-CHICK — CHINGGG!" sound when Auto Accept executes.
      */
     fun playAutoAcceptCashRegister(
         offerId: String,
@@ -122,7 +125,7 @@ class OfferSoundAlertManager {
     }
 
     /**
-     * Plays a descending negative failure buzzer sound when Auto Decline executes.
+     * Plays an unmistakable game-show negative failure buzzer ("ERR — ERRRRR!") when Auto Decline executes.
      */
     fun playAutoDeclineFailure(
         offerId: String,
@@ -154,7 +157,7 @@ class OfferSoundAlertManager {
                     val track = AudioTrack.Builder()
                         .setAudioAttributes(
                             AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                 .build()
                         )
@@ -169,6 +172,10 @@ class OfferSoundAlertManager {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build()
 
+                    if (track.state != AudioTrack.STATE_INITIALIZED) {
+                        track.release()
+                        return@runCatching
+                    }
                     val written = track.write(pcm, 0, pcm.size)
                     if (written > 0) {
                         track.setVolume(volume.coerceIn(0f, 1f))
@@ -196,12 +203,14 @@ class OfferSoundAlertManager {
     }
 
     /**
-     * Synthesizes a 540ms classic cash-register "KA-CHING!" waveform:
-     * - 0..58ms: metallic drawer-slide click + mechanical latch thud
-     * - 58..540ms: bright resonant brass bell chord with shimmering metallic overtones
+     * Synthesizes a 920ms classic mechanical cash-register "KA-CHICK — CHINGGG!" waveform @ 44.1 kHz:
+     * - 0..52ms ("KA-"): cash-drawer spring release thud + crisp metallic gear click
+     * - 55..125ms ("-CHICK"): sliding steel drawer stop + latch snap
+     * - 130..920ms ("CHINGGG!"): sharp hammer strike + true inharmonic brass register bell partials
+     *   (1.0 : 2.0 : 2.756 : 4.07) with metallic beating + 3 staggered coin-clink sparkles.
      */
     internal fun buildCashRegisterPcm(): ShortArray {
-        val durationSec = 0.54
+        val durationSec = 0.92
         val totalSamples = (SAMPLE_RATE * durationSec).toInt()
         val samples = ShortArray(totalSamples)
         var rngState = 0x5EED1234L
@@ -211,104 +220,143 @@ class OfferSoundAlertManager {
             return ((rngState.toDouble() / 0xFFFFFFFFL.toDouble()) * 2.0) - 1.0
         }
 
-        val bellStartSec = 0.058
-        var prevNoise = 0.0
+        val bellStartSec = 0.130
+        var prevNoise1 = 0.0
+        var prevNoise2 = 0.0
 
         for (i in 0 until totalSamples) {
             val t = i.toDouble() / SAMPLE_RATE
+            val rawNoise = nextNoise()
+            val hpNoise = rawNoise - 0.85 * prevNoise1
+            val bpNoise = hpNoise - 0.45 * prevNoise2
+            prevNoise2 = prevNoise1
+            prevNoise1 = rawNoise
+
             var value = 0.0
 
-            // Phase 1: Mechanical cash drawer latch + metallic click ("Ka-")
-            if (t < 0.068) {
-                val raw = nextNoise()
-                val highPass = raw - 0.72 * prevNoise
-                prevNoise = raw
-                val clickEnv = exp(-t * 58.0)
-                val secondClickEnv = if (t >= 0.028) exp(-(t - 0.028) * 95.0) else 0.0
-                val mechThud = sin(TWO_PI * 255.0 * t) * exp(-t * 75.0) * 0.35
-                val latchPing = sin(TWO_PI * 1680.0 * t) * secondClickEnv * 0.28
-                value += highPass * clickEnv * 0.32 + mechThud + latchPing
+            // Phase 1A (0..52ms): Mechanical key press & spring latch ("KA-")
+            if (t < 0.052) {
+                val clickEnv = exp(-t * 95.0)
+                val springThud = sin(TWO_PI * (165.0 - 55.0 * (t / 0.052)) * t) * exp(-t * 70.0) * 0.48
+                val metallicSnap = sin(TWO_PI * 3150.0 * t) * exp(-t * 140.0) * 0.28
+                value += bpNoise * clickEnv * 0.58 + springThud + metallicSnap
             }
 
-            // Phase 2: Bright brass cash-register bell ("-CHING!")
+            // Phase 1B (55..125ms): Cash drawer sliding open & latching ("-CHICK")
+            if (t in 0.055..0.125) {
+                val dt = t - 0.055
+                val latchEnv = (dt / 0.002).coerceIn(0.0, 1.0) * exp(-dt * 52.0)
+                val drawerThump = sin(TWO_PI * 125.0 * dt) * exp(-dt * 65.0) * 0.42
+                val railClack = sin(TWO_PI * 2420.0 * dt) * exp(-dt * 110.0) * 0.24
+                val ratchet = bpNoise * latchEnv * 0.62
+                value += drawerThump + railClack + ratchet
+            }
+
+            // Phase 2 (130..920ms): Authentic inharmonic brass cash-register bell ("CHINGGG!")
             if (t >= bellStartSec) {
                 val bt = t - bellStartSec
-                val attack = (bt / 0.0025).coerceIn(0.0, 1.0)
-                val mainDecay = exp(-bt * 6.8)
-                val highDecay = exp(-bt * 11.5)
+                val attack = (bt / 0.0012).coerceIn(0.0, 1.0)
 
-                // Shimmering bell partials with slight metallic beating
-                val f1 = sin(TWO_PI * 2093.0 * bt) * 0.36
-                val f1Detune = sin(TWO_PI * 2103.5 * bt) * 0.14
-                val f2 = sin(TWO_PI * 2637.0 * bt) * 0.22
-                val f3 = sin(TWO_PI * 3135.96 * bt) * 0.20
+                // Sharp brass hammer impact transient at 130ms
+                if (bt < 0.018) {
+                    val strikeEnv = exp(-bt * 240.0)
+                    value += (bpNoise * 0.55 + sin(TWO_PI * 7600.0 * bt) * 0.35) * strikeEnv
+                }
 
-                value += attack * mainDecay * (f1 + f1Detune + f2 + f3) +
-                    attack * highDecay * (sin(TWO_PI * 4186.01 * bt) * 0.16 + sin(TWO_PI * 5274.0 * bt) * 0.11)
+                // True inharmonic brass bell modes (ratios 1.0, 2.0, 2.756, 4.07) with metallic beating
+                val f0 = 2349.32 // D7 classic brass cash-register bell pitch
+                val mode1 = (sin(TWO_PI * f0 * bt) * 0.42 + sin(TWO_PI * (f0 + 8.5) * bt) * 0.22) * exp(-bt * 4.1)
+                val mode2 = (sin(TWO_PI * (f0 * 2.0) * bt) * 0.26 + sin(TWO_PI * (f0 * 2.0 + 13.0) * bt) * 0.14) * exp(-bt * 5.8)
+                val mode3 = sin(TWO_PI * (f0 * 2.756) * bt) * 0.22 * exp(-bt * 8.2)
+                val mode4 = sin(TWO_PI * (f0 * 4.07) * bt) * 0.15 * exp(-bt * 12.5)
+                val warmBody = sin(TWO_PI * (f0 * 0.5) * bt) * 0.14 * exp(-bt * 7.5)
+
+                value += attack * (mode1 + mode2 + mode3 + mode4 + warmBody)
             }
 
-            // Subtle secondary coin-clink sparkle at 110ms
-            if (t >= 0.110) {
-                val ct = t - 0.110
-                val coinEnv = (ct / 0.002).coerceIn(0.0, 1.0) * exp(-ct * 22.0)
-                value += coinEnv * (sin(TWO_PI * 3520.0 * ct) * 0.12 + sin(TWO_PI * 4698.6 * ct) * 0.08)
+            // Phase 3: Subtle staggered metallic coin-jingle sparkles inside open drawer
+            if (t >= 0.175) {
+                val c1 = t - 0.175
+                val e1 = (c1 / 0.001).coerceIn(0.0, 1.0) * exp(-c1 * 34.0)
+                value += e1 * (sin(TWO_PI * 5873.0 * c1) * 0.14 + sin(TWO_PI * 8110.0 * c1) * 0.09)
+            }
+            if (t >= 0.245) {
+                val c2 = t - 0.245
+                val e2 = (c2 / 0.001).coerceIn(0.0, 1.0) * exp(-c2 * 30.0)
+                value += e2 * (sin(TWO_PI * 6592.0 * c2) * 0.12 + sin(TWO_PI * 9120.0 * c2) * 0.08)
+            }
+            if (t >= 0.330) {
+                val c3 = t - 0.330
+                val e3 = (c3 / 0.001).coerceIn(0.0, 1.0) * exp(-c3 * 26.0)
+                value += e3 * (sin(TWO_PI * 5274.0 * c3) * 0.10 + sin(TWO_PI * 7440.0 * c3) * 0.07)
             }
 
-            // Gentle end fade-out to prevent any click
-            val endFade = if (i > totalSamples - 400) (totalSamples - i) / 400.0 else 1.0
-            val clamped = (value * endFade * 0.92).coerceIn(-0.98, 0.98)
-            samples[i] = (clamped * Short.MAX_VALUE).roundToInt().toShort()
+            val endFade = if (i > totalSamples - 900) (totalSamples - i) / 900.0 else 1.0
+            val shaped = tanh(value * 1.15) * endFade * 0.94
+            samples[i] = (shaped.coerceIn(-0.98, 0.98) * Short.MAX_VALUE).roundToInt().toShort()
         }
         return samples
     }
 
     /**
-     * Synthesizes a 460ms unmistakable descending negative failure sound ("buh-buhhh")
-     * using rich warm buzzer harmonics stepping down from D4 (293Hz) to a falling A3->E3 (220Hz->165Hz).
+     * Synthesizes a 760ms unmistakable game-show negative failure buzzer ("ERR — ERRRRR!") @ 44.1 kHz:
+     * - Note 1 (0..210ms): Harsh dissonant sawtooth/square buzzer (185 Hz F#3 + 196 Hz G3 rattle)
+     * - Gap (210..255ms): Crisp silence for clear two-pulse negative cadence
+     * - Note 2 (255..750ms): Longer descending failure buzzer (155.6 Hz -> 110 Hz paired with
+     *   dissonant 164.8 Hz -> 116.5 Hz) through analog soft-clipping.
      */
     internal fun buildNegativeFailurePcm(): ShortArray {
-        val durationSec = 0.46
+        val durationSec = 0.76
         val totalSamples = (SAMPLE_RATE * durationSec).toInt()
         val samples = ShortArray(totalSamples)
 
-        var phase2 = 0.0
+        fun buzzerHarmonics(phase: Double): Double {
+            // Rich band-limited sawtooth + square grit for an unmistakable buzzer rasp
+            var acc = 0.0
+            for (h in 1..9) {
+                val amp = if (h % 2 == 1) 1.0 / h else 0.65 / h
+                acc += sin(phase * h) * amp
+            }
+            return acc * 0.58
+        }
+
+        var p1a = 0.0
+        var p1b = 0.0
+        var p2a = 0.0
+        var p2b = 0.0
 
         for (i in 0 until totalSamples) {
             val t = i.toDouble() / SAMPLE_RATE
             var value = 0.0
 
-            // Note 1 (0..150ms): Short flat negative buzz at 293.66 Hz (D4)
-            if (t < 0.150) {
-                val attack = (t / 0.006).coerceIn(0.0, 1.0)
-                val release = ((0.150 - t) / 0.022).coerceIn(0.0, 1.0)
+            // Note 1 (0..210ms): Short harsh wrong-answer buzz ("ERR!")
+            if (t < 0.210) {
+                p1a += TWO_PI * 185.0 / SAMPLE_RATE
+                p1b += TWO_PI * 196.0 / SAMPLE_RATE
+                val attack = (t / 0.005).coerceIn(0.0, 1.0)
+                val release = ((0.210 - t) / 0.020).coerceIn(0.0, 1.0)
                 val env = attack * release
-                val p = TWO_PI * 293.66 * t
-                val wave = sin(p) * 0.52 +
-                    sin(2.0 * p) * 0.28 +
-                    sin(3.0 * p) * 0.18 +
-                    sin(4.0 * p) * 0.10
-                value = env * wave * 0.78
+                val raw = buzzerHarmonics(p1a) * 0.62 + buzzerHarmonics(p1b) * 0.55
+                value = env * tanh(raw * 2.1) * 0.88
             }
 
-            // Note 2 (180..455ms): Longer descending failure drop (220 Hz -> 162 Hz)
-            if (t in 0.180..0.455) {
-                val nt = t - 0.180
-                val progress = (nt / 0.275).coerceIn(0.0, 1.0)
-                val freq = 220.0 - (58.0 * progress)
-                phase2 += TWO_PI * freq / SAMPLE_RATE
-                val attack = (nt / 0.008).coerceIn(0.0, 1.0)
-                val release = ((0.275 - nt) / 0.055).coerceIn(0.0, 1.0)
-                val decay = exp(-nt * 2.1)
+            // Note 2 (255..750ms): Longer falling negative failure buzzer ("ERRRRR!")
+            if (t in 0.255..0.750) {
+                val nt = t - 0.255
+                val progress = (nt / 0.495).coerceIn(0.0, 1.0)
+                val fA = 155.56 - (45.56 * progress)
+                val fB = 164.81 - (48.27 * progress)
+                p2a += TWO_PI * fA / SAMPLE_RATE
+                p2b += TWO_PI * fB / SAMPLE_RATE
+                val attack = (nt / 0.006).coerceIn(0.0, 1.0)
+                val release = ((0.495 - nt) / 0.070).coerceIn(0.0, 1.0)
+                val decay = exp(-nt * 1.15)
                 val env = attack * release * decay
-                val wave = sin(phase2) * 0.50 +
-                    sin(2.0 * phase2) * 0.30 +
-                    sin(3.0 * phase2) * 0.20 +
-                    sin(4.0 * phase2) * 0.12
-                value = env * wave * 0.85
+                val raw = buzzerHarmonics(p2a) * 0.64 + buzzerHarmonics(p2b) * 0.56
+                value = env * tanh(raw * 2.2) * 0.92
             }
 
-            val clamped = value.coerceIn(-0.98, 0.98)
-            samples[i] = (clamped * Short.MAX_VALUE).roundToInt().toShort()
+            samples[i] = (value.coerceIn(-0.98, 0.98) * Short.MAX_VALUE).roundToInt().toShort()
         }
         return samples
     }

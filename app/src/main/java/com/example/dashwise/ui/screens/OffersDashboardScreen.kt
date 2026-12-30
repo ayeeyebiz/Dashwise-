@@ -63,6 +63,7 @@ import com.example.dashwise.earnings.EarningsSummaryReport
 import com.example.dashwise.lifecycle.CompletionEvidenceKind
 import com.example.dashwise.model.AutomationMode
 import com.example.dashwise.model.DashWiseSettings
+import com.example.dashwise.model.DeliveryPlatform
 import com.example.dashwise.model.DeliveryWorkflowType
 import com.example.dashwise.model.OfferStatus
 import com.example.dashwise.model.StopStatus
@@ -110,6 +111,7 @@ fun OffersDashboardScreen(
     onCancelStop: (String) -> Unit,
     onResetStaleDelivery: () -> Unit,
     onMergeIntoActiveStack: (String) -> Unit = {},
+    onPauseCompanionPlatform: (DeliveryPlatform, String) -> Unit = { _, _ -> },
     onOfferClick: (OfferEntity) -> Unit
 ) {
     val latestOffer = recentOffers.firstOrNull()
@@ -190,6 +192,7 @@ fun OffersDashboardScreen(
                     onVerifyStop = onVerifyStopCompleted,
                     onCancelStop = onCancelStop,
                     onResetStale = onResetStaleDelivery,
+                    onPauseCompanionPlatform = { onPauseCompanionPlatform(activeSession.platform, activeSession.id) },
                     onClick = { onOfferClick(activeSession) }
                 )
             }
@@ -508,6 +511,7 @@ private fun ActiveDeliveryCard(
     onVerifyStop: (String, CompletionEvidenceKind, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onCancelStop: (String) -> Unit,
     onResetStale: () -> Unit,
+    onPauseCompanionPlatform: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val deliveredCount = stops.count { it.status == StopStatus.DELIVERED }
@@ -624,6 +628,37 @@ private fun ActiveDeliveryCard(
                     Icon(Icons.Filled.Refresh, contentDescription = "Reset stale delivery", tint = MidnightTextSecondary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Reset", color = MidnightTextSecondary)
+                }
+            }
+
+            if (session.platform == DeliveryPlatform.UBER_EATS || session.platform == DeliveryPlatform.DOORDASH) {
+                val companionActionLabel = if (session.platform == DeliveryPlatform.UBER_EATS) {
+                    "Pause DoorDash"
+                } else {
+                    "Stop Uber Requests"
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onPauseCompanionPlatform,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_pause_companion_platform"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Pause,
+                        contentDescription = companionActionLabel,
+                        tint = DashOrange,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = companionActionLabel,
+                        color = DashOrange,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 

@@ -9,6 +9,10 @@ import com.example.dashwise.addon.AddonOrderManager
 import com.example.dashwise.automation.AutomationExecutionResult
 import com.example.dashwise.automation.AutomationState
 import com.example.dashwise.automation.AutomationStateMachine
+import com.example.dashwise.automation.CrossAppPauseCoordinator
+import com.example.dashwise.automation.CrossAppPauseOutcome
+import com.example.dashwise.automation.CrossAppPauseResult
+import com.example.dashwise.automation.CrossAppSwitchBridge
 import com.example.dashwise.automation.PlatformActionBridge
 import com.example.dashwise.capture.CapturedControlNode
 import com.example.dashwise.capture.CapturedScreenSnapshot
@@ -33,6 +37,7 @@ import com.example.dashwise.model.RatingCategory
 import com.example.dashwise.model.StopStatus
 import com.example.dashwise.ocr.MlKitOcrEngine
 import com.example.dashwise.ocr.OcrResult
+import com.example.dashwise.ocr.OcrTextLine
 import com.example.dashwise.parser.OfferParser
 import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.rating.SmartRatingInput
@@ -68,6 +73,11 @@ data class LiveServiceStatus(
 
 interface LivePlatformHardwareAccess : PlatformActionBridge {
     suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap?
+    suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
+        readCurrentSnapshot()
+    fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = false
+    suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean = false
+    suspend fun swipeUpBottomSheet(): Boolean = false
 }
 
 /**
@@ -92,10 +102,12 @@ class LiveAutomationCoordinator(
     private val performanceMonitor: PerformanceMonitor,
     private val daiEngine: AdaptiveIntelligenceEngine,
     private val soundManager: OfferSoundAlertManager,
-    private val floatingOverlay: FloatingOfferOverlayManager
+    private val floatingOverlay: FloatingOfferOverlayManager,
+    private val crossAppPauseCoordinator: CrossAppPauseCoordinator = CrossAppPauseCoordinator()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val screenProcessMutex = Mutex()
+    private val crossAppSwitchMutex = Mutex()
 
     private val _serviceStatus = MutableStateFlow(readSystemPermissionStatus())
     val serviceStatus: StateFlow<LiveServiceStatus> = _serviceStatus.asStateFlow()
@@ -153,8 +165,35 @@ class LiveAutomationCoordinator(
     @Volatile
     private var lastReconciledSummaryAtMs: Long = 0L
 
+    @Volatile
+    private var lastUberOfferNotificationAtMs: Long = 0L
+
+    @Volatile
+    private var lastUberOcrProbeAtMs: Long = 0L
+
+    @Volatile
+    private var lastUberIdleProbeSignature: String? = null
+
+    @Volatile
+    private var lastUberIdleProbeSignatureAtMs: Long = 0L
+
+    @Volatile
+    private var isCrossAppSwitching: Boolean = false
+
+    private val crossAppPausedSessionIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    @Volatile
+    private var lastAutoPausedPlatform: DeliveryPlatform? = null
+
+    @Volatile
+    private var lastAutoPausedBySessionId: String? = null
+
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
+        private const val UBER_RECENT_NOTIFICATION_WINDOW_MS = 15_000L
+        private const val UBER_URGENT_OCR_PROBE_COOLDOWN_MS = 1_200L
+        private const val UBER_IDLE_OCR_PROBE_COOLDOWN_MS = 2_400L
+        private const val UBER_IDLE_SAME_TREE_SKIP_MS = 5_000L
         private const val SHIPT_ARMED_WINDOW_MS = 180_000L
         private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 180_000L
         private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 900_000L
@@ -201,6 +240,7 @@ class LiveAutomationCoordinator(
     }
 
     fun onPlatformLeftForeground() {
+        if (isCrossAppSwitching) return
         val current = _serviceStatus.value
         if (current.activePlatform != null) {
             _serviceStatus.value = current.copy(activePlatform = null)
@@ -266,7 +306,28 @@ class LiveAutomationCoordinator(
             }
 
             // 2. Wake accessibility reader for incoming offer notification (with retries as Uber/DoorDash offer card animates in)
-            if (lower.contains("new order") ||
+            val isOfflineStatusNotice = lower.contains("you're offline") ||
+                lower.contains("went offline") ||
+                lower.contains("summary") ||
+                lower.contains("statement") ||
+                lower.contains("cash out")
+            val isUberOfferCandidate = platform == DeliveryPlatform.UBER_EATS &&
+                !isOfflineStatusNotice &&
+                (lower.contains("delivery") ||
+                    lower.contains("order") ||
+                    lower.contains("offer") ||
+                    lower.contains("trip") ||
+                    lower.contains("request") ||
+                    lower.contains("opportunity") ||
+                    lower.contains("exclusive") ||
+                    lower.contains("shop") ||
+                    lower.contains("package") ||
+                    lower.contains("courier") ||
+                    lower.contains("uber") ||
+                    lower.contains("$"))
+
+            if (isUberOfferCandidate ||
+                lower.contains("new order") ||
                 lower.contains("new delivery") ||
                 lower.contains("delivery") ||
                 lower.contains("offer") ||
@@ -280,25 +341,38 @@ class LiveAutomationCoordinator(
                 lower.contains("package") ||
                 lower.contains("$")
             ) {
+                if (platform == DeliveryPlatform.UBER_EATS) {
+                    lastUberOfferNotificationAtMs = System.currentTimeMillis()
+                }
                 performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
                 val access = hardwareAccess
                 if (access != null) {
-                    val snapshot = access.readCurrentSnapshot()
+                    val snapshot = access.readCurrentSnapshotForPlatform(platform)
                     val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
-                    if (snapshot.isReadableForeground && !snapshot.isBlankOrError && adapter?.isOfferScreen(snapshot) == true) {
+                    val shouldAttemptDirect = (snapshot.isReadableForeground && !snapshot.isBlankOrError &&
+                        (adapter?.isOfferScreen(snapshot) == true || platform == DeliveryPlatform.UBER_EATS)) ||
+                        (platform == DeliveryPlatform.UBER_EATS && snapshot.packageName.isNotEmpty())
+                    if (shouldAttemptDirect) {
                         processLiveScreenSnapshot(snapshot)
-                    } else {
+                    }
+                    if (_liveOverlay.value?.offer?.platform != platform) {
                         kotlinx.coroutines.delay(350L)
-                        val delayed = access.readCurrentSnapshot()
+                        val delayed = access.readCurrentSnapshotForPlatform(platform)
                         val delayedAdapter = platformRegistry.resolveByPackage(delayed.packageName)
-                        if (delayed.isReadableForeground && !delayed.isBlankOrError && delayedAdapter?.isOfferScreen(delayed) == true) {
+                        if ((delayed.isReadableForeground && !delayed.isBlankOrError &&
+                                (delayedAdapter?.isOfferScreen(delayed) == true || platform == DeliveryPlatform.UBER_EATS)) ||
+                            (platform == DeliveryPlatform.UBER_EATS && delayed.packageName.isNotEmpty())
+                        ) {
                             processLiveScreenSnapshot(delayed)
-                        } else {
-                            kotlinx.coroutines.delay(450L)
-                            val retry = access.readCurrentSnapshot()
-                            if (retry.isReadableForeground && !retry.isBlankOrError) {
-                                processLiveScreenSnapshot(retry)
-                            }
+                        }
+                    }
+                    if (_liveOverlay.value?.offer?.platform != platform) {
+                        kotlinx.coroutines.delay(450L)
+                        val retry = access.readCurrentSnapshotForPlatform(platform)
+                        if ((retry.isReadableForeground && !retry.isBlankOrError) ||
+                            (platform == DeliveryPlatform.UBER_EATS && retry.packageName.isNotEmpty())
+                        ) {
+                            processLiveScreenSnapshot(retry)
                         }
                     }
                 }
@@ -353,10 +427,17 @@ class LiveAutomationCoordinator(
     }
 
     internal suspend fun processLiveScreenSnapshot(snapshot: CapturedScreenSnapshot) {
+        if (isCrossAppSwitching) return
         if (!screenProcessMutex.tryLock()) return
         try {
-            val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
-            if (adapter == null || !snapshot.isReadableForeground || snapshot.isBlankOrError) {
+            if (isCrossAppSwitching) return
+            val adapter = platformRegistry.resolveByPackage(snapshot.packageName) ?: return
+            val nowMs = System.currentTimeMillis()
+            val hasRecentUberNotice = adapter.platform == DeliveryPlatform.UBER_EATS &&
+                (nowMs - lastUberOfferNotificationAtMs) in 0L..UBER_RECENT_NOTIFICATION_WINDOW_MS
+            val canProbeObfuscatedUber = adapter.platform == DeliveryPlatform.UBER_EATS &&
+                (snapshot.isFloatingOverlay || hasRecentUberNotice)
+            if ((!snapshot.isReadableForeground || snapshot.isBlankOrError) && !canProbeObfuscatedUber) {
                 return
             }
 
@@ -371,16 +452,31 @@ class LiveAutomationCoordinator(
                 return
             }
 
-            // A. Check if this is an incoming offer screen
-            if (adapter.isOfferScreen(snapshot)) {
-                processIncomingLiveOffer(snapshot, adapter.platform, currentSettings)
+            // A. Check if this is an incoming offer screen; for Uber Driver, escalate obfuscated
+            //    or floating offer cards to bounded on-device ML Kit OCR before giving up.
+            var effectiveSnapshot = snapshot
+            if (!adapter.isOfferScreen(effectiveSnapshot) &&
+                adapter.shouldProbeWithOcr(effectiveSnapshot, hasRecentUberNotice)
+            ) {
+                val probed = probeUberOfferWithOcrIfAllowed(
+                    snapshot = effectiveSnapshot,
+                    adapter = adapter,
+                    isUrgent = effectiveSnapshot.isFloatingOverlay || hasRecentUberNotice
+                )
+                if (probed != null) {
+                    effectiveSnapshot = probed
+                }
+            }
+
+            if (adapter.isOfferScreen(effectiveSnapshot)) {
+                processIncomingLiveOffer(effectiveSnapshot, adapter.platform, currentSettings)
                 return
             }
 
             // B. If an overlay was visible for a previous offer, hide it now that offer screen exited.
             // CRITICAL: Never cancel an in-flight Accept/Decline automation job (e.g. DoorDash 2-step
             // Decline -> Confirm modal animation or Accept -> Pickup transition)!
-            if (_liveOverlay.value != null && !adapter.isDeclineConfirmationDialog(snapshot)) {
+            if (_liveOverlay.value != null && !adapter.isDeclineConfirmationDialog(effectiveSnapshot)) {
                 if (activeAutomationJob?.isActive == true) {
                     hideVisualOverlayOnly()
                 } else {
@@ -389,11 +485,406 @@ class LiveAutomationCoordinator(
             }
 
             // C. Observe live delivery lifecycle progression when enabled
-            if (currentSettings.deliveryCompletionTracking) {
-                observeLiveDeliveryLifecycle(snapshot, adapter)
+            if (currentSettings.deliveryCompletionTracking &&
+                effectiveSnapshot.isReadableForeground &&
+                !effectiveSnapshot.isBlankOrError
+            ) {
+                observeLiveDeliveryLifecycle(effectiveSnapshot, adapter)
             }
         } finally {
             screenProcessMutex.unlock()
+        }
+    }
+
+    private suspend fun probeUberOfferWithOcrIfAllowed(
+        snapshot: CapturedScreenSnapshot,
+        adapter: com.example.dashwise.capture.PlatformAdapter,
+        isUrgent: Boolean
+    ): CapturedScreenSnapshot? {
+        val access = hardwareAccess ?: return null
+        val now = System.currentTimeMillis()
+        val cooldown = if (isUrgent) UBER_URGENT_OCR_PROBE_COOLDOWN_MS else UBER_IDLE_OCR_PROBE_COOLDOWN_MS
+        if ((now - lastUberOcrProbeAtMs) < cooldown) return null
+
+        // When Uber is sitting idle on the map with no notification or floating card, skip repeating
+        // OCR on an unchanged Accessibility tree for 5 seconds to keep CPU & battery overhead tiny.
+        if (!isUrgent) {
+            val treeSig = "${snapshot.screenText.hashCode()}|${snapshot.controls.size}|${snapshot.controls.firstOrNull()?.controlId}"
+            if (treeSig == lastUberIdleProbeSignature && (now - lastUberIdleProbeSignatureAtMs) < UBER_IDLE_SAME_TREE_SKIP_MS) {
+                return null
+            }
+            lastUberIdleProbeSignature = treeSig
+            lastUberIdleProbeSignatureAtMs = now
+        }
+
+        lastUberOcrProbeAtMs = now
+        lastOcrCaptureMs = now
+        val enriched = enrichSnapshotWithAuthorizedOcr(snapshot, access) ?: return null
+        return if (adapter.isOfferScreen(enriched)) enriched else null
+    }
+
+    private suspend fun enrichSnapshotWithAuthorizedOcr(
+        snapshot: CapturedScreenSnapshot,
+        access: LivePlatformHardwareAccess
+    ): CapturedScreenSnapshot? {
+        if (snapshot.packageName.isBlank()) return null
+        val shotStart = System.currentTimeMillis()
+        val bitmap = access.captureAuthorizedScreenshot(snapshot.packageName) ?: return null
+        performanceMonitor.recordLatency(LatencyStage.SCREENSHOT, (System.currentTimeMillis() - shotStart).coerceAtLeast(1L))
+        return try {
+            when (val ocrRes = ocrEngine.recognizeBitmap(bitmap)) {
+                is OcrResult.Success -> {
+                    performanceMonitor.recordLatency(LatencyStage.OCR, ocrRes.latencyMs)
+                    if (ocrRes.text.isBlank() && ocrRes.lines.isEmpty()) return null
+                    val mergedText = buildString {
+                        if (snapshot.screenText.isNotBlank()) {
+                            append(snapshot.screenText)
+                            append("\n")
+                        }
+                        append(ocrRes.text)
+                    }.trim()
+                    val synthesizedControls = synthesizeControlsFromOcrLines(ocrRes.lines)
+                    snapshot.copy(
+                        screenText = mergedText,
+                        controls = snapshot.controls + synthesizedControls,
+                        isReadableForeground = mergedText.isNotBlank() || (snapshot.controls.isNotEmpty() || synthesizedControls.isNotEmpty()),
+                        isBlankOrError = mergedText.isBlank() && snapshot.controls.isEmpty() && synthesizedControls.isEmpty()
+                    )
+                }
+                is OcrResult.TimedOut -> {
+                    performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                    null
+                }
+                is OcrResult.Failure -> {
+                    performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                    null
+                }
+            }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private fun synthesizeControlsFromOcrLines(lines: List<OcrTextLine>): List<CapturedControlNode> {
+        if (lines.isEmpty()) return emptyList()
+        val result = mutableListOf<CapturedControlNode>()
+        lines.forEachIndexed { idx, line ->
+            if (!line.hasValidBounds) return@forEachIndexed
+            val trimmed = line.text.trim()
+            val lower = trimmed.lowercase(Locale.US)
+            val width = line.right - line.left
+            val height = line.bottom - line.top
+
+            val isAcceptButton = (lower == "accept" ||
+                lower == "tap to accept" ||
+                lower == "accept delivery" ||
+                lower == "accept trip" ||
+                lower == "accept offer" ||
+                lower == "match" ||
+                lower == "tap to match" ||
+                lower == "match trip" ||
+                (lower.startsWith("accept ") && lower.length <= 18) ||
+                (lower.startsWith("match ") && lower.length <= 18)) &&
+                !lower.contains("acceptance") &&
+                !lower.contains("accepted")
+
+            val isDeclineButton = lower == "decline" ||
+                lower == "no thanks" ||
+                lower == "reject" ||
+                lower == "dismiss" ||
+                lower == "pass" ||
+                lower == "skip" ||
+                ((lower == "x" || lower == "✕" || lower == "×") && width in 12..180 && height in 12..180)
+
+            val isStopRequestsButton = lower == "stop new requests" ||
+                lower == "pause requests" ||
+                lower == "pause new requests" ||
+                lower == "take a break"
+
+            val isGoOfflineButton = lower == "go offline" || lower == "offline"
+
+            val isPauseDashButton = lower == "pause orders" ||
+                lower == "pause dash" ||
+                lower == "pause after delivery"
+
+            val isResumeButton = lower == "resume dash" ||
+                lower == "resume dashing" ||
+                lower == "resume requests" ||
+                lower == "go online"
+
+            when {
+                isAcceptButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_accept_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+                isDeclineButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_decline_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+                isStopRequestsButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_stop_requests_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+                isGoOfflineButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_go_offline_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+                isPauseDashButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_pause_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+                isResumeButton -> result.add(
+                    CapturedControlNode(
+                        controlId = "ocr_resume_$idx",
+                        label = trimmed,
+                        isClickable = true,
+                        isEnabled = true,
+                        boundsLeft = line.left,
+                        boundsTop = line.top,
+                        boundsRight = line.right,
+                        boundsBottom = line.bottom
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private fun buildCrossAppSwitchBridge(access: LivePlatformHardwareAccess): CrossAppSwitchBridge {
+        return object : CrossAppSwitchBridge {
+            override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean =
+                access.isPlatformAppInstalled(platform)
+
+            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean =
+                access.launchPlatformApp(platform)
+
+            override suspend fun readPlatformSnapshot(platform: DeliveryPlatform): CapturedScreenSnapshot {
+                val raw = access.readCurrentSnapshotForPlatform(platform)
+                if (platform == DeliveryPlatform.UBER_EATS &&
+                    (raw.isBlankOrError || raw.controls.none {
+                        it.label.contains("offline", ignoreCase = true) ||
+                            it.label.contains("request", ignoreCase = true) ||
+                            it.label.contains("online", ignoreCase = true) ||
+                            it.label.contains("break", ignoreCase = true)
+                    })
+                ) {
+                    val enriched = enrichSnapshotWithAuthorizedOcr(raw, access)
+                    if (enriched != null) return enriched
+                }
+                return raw
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean =
+                access.dispatchTap(control)
+
+            override suspend fun swipeUpBottomSheet(): Boolean =
+                access.swipeUpBottomSheet()
+        }
+    }
+
+    /**
+     * Automatically pauses DoorDash when an Uber Eats delivery starts, or stops new Uber Driver
+     * requests when a DoorDash delivery starts (once per delivery session when enabled in Live Setup).
+     */
+    private fun maybeTriggerCrossAppPauseForActiveDelivery(
+        sessionId: String,
+        anonymousOrderId: String,
+        activePlatform: DeliveryPlatform,
+        settings: DashWiseSettings
+    ) {
+        if (settings.isPaused) return
+        val shouldPauseDoorDash = activePlatform == DeliveryPlatform.UBER_EATS && settings.autoPauseDoorDashOnUber
+        val shouldStopUber = activePlatform == DeliveryPlatform.DOORDASH && settings.autoStopUberOnDoorDash
+        if (!shouldPauseDoorDash && !shouldStopUber) return
+
+        val access = hardwareAccess ?: return
+        val targetPlatform = if (shouldPauseDoorDash) DeliveryPlatform.DOORDASH else DeliveryPlatform.UBER_EATS
+        if (!access.isPlatformAppInstalled(targetPlatform)) return
+        if (!crossAppPausedSessionIds.add(sessionId)) return
+
+        scope.launch {
+            executeCrossAppPause(
+                sessionId = sessionId,
+                anonymousOrderId = anonymousOrderId,
+                activePlatform = activePlatform,
+                targetPlatform = targetPlatform,
+                returnToActiveApp = true
+            )
+        }
+    }
+
+    /**
+     * Manual 1-tap trigger from the Active Delivery card: pauses DoorDash while on an Uber delivery,
+     * or stops new Uber Driver requests while on a DoorDash delivery.
+     */
+    fun pauseCompanionPlatformNow(activePlatform: DeliveryPlatform, sessionId: String? = null) {
+        val targetPlatform = when (activePlatform) {
+            DeliveryPlatform.UBER_EATS -> DeliveryPlatform.DOORDASH
+            DeliveryPlatform.DOORDASH -> DeliveryPlatform.UBER_EATS
+            DeliveryPlatform.SHIPT -> return
+        }
+        val access = hardwareAccess
+        if (access == null) {
+            _statusEvent.value = "Enable Accessibility Service in Live Setup to pause ${targetPlatform.displayName}"
+            return
+        }
+        if (!access.isPlatformAppInstalled(targetPlatform)) {
+            _statusEvent.value = "${targetPlatform.displayName} is not installed on this device"
+            return
+        }
+        scope.launch {
+            val active = sessionId?.let { repository.getOfferById(it) } ?: repository.getActiveDeliverySession()
+            executeCrossAppPause(
+                sessionId = active?.id,
+                anonymousOrderId = active?.anonymousOrderId,
+                activePlatform = activePlatform,
+                targetPlatform = targetPlatform,
+                returnToActiveApp = true
+            )
+        }
+    }
+
+    private suspend fun executeCrossAppPause(
+        sessionId: String?,
+        anonymousOrderId: String?,
+        activePlatform: DeliveryPlatform,
+        targetPlatform: DeliveryPlatform,
+        returnToActiveApp: Boolean
+    ): CrossAppPauseResult? {
+        val access = hardwareAccess ?: return null
+        return crossAppSwitchMutex.withLock {
+            isCrossAppSwitching = true
+            try {
+                floatingOverlay.hideAndWait()
+                val bridge = buildCrossAppSwitchBridge(access)
+                val returnTo = if (returnToActiveApp) activePlatform else null
+                val result = when (targetPlatform) {
+                    DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.pauseDoorDash(bridge, returnTo)
+                    DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.stopUberRequests(bridge, returnTo)
+                    DeliveryPlatform.SHIPT -> return@withLock null
+                }
+                if (result.outcome == CrossAppPauseOutcome.PAUSED_VERIFIED) {
+                    lastAutoPausedPlatform = targetPlatform
+                    lastAutoPausedBySessionId = sessionId
+                }
+                if (sessionId != null && anonymousOrderId != null) {
+                    repository.recordLifecycleEvent(
+                        offerId = sessionId,
+                        anonymousOrderId = anonymousOrderId,
+                        eventType = "CROSS_APP_PAUSE",
+                        details = "${targetPlatform.displayName}: ${result.outcome.name} (${result.message})"
+                    )
+                }
+                if (result.outcome != CrossAppPauseOutcome.NOT_INSTALLED &&
+                    result.outcome != CrossAppPauseOutcome.NOT_ONLINE
+                ) {
+                    _statusEvent.value = result.message
+                }
+                result
+            } finally {
+                isCrossAppSwitching = false
+            }
+        }
+    }
+
+    private fun maybeTriggerAutoResumeAfterCompletion(completedSessionId: String, completedPlatform: DeliveryPlatform) {
+        val pausedPlatform = lastAutoPausedPlatform ?: return
+        if (lastAutoPausedBySessionId != null && lastAutoPausedBySessionId != completedSessionId) return
+        val access = hardwareAccess ?: return
+
+        scope.launch {
+            val currentSettings = settingsStore.settingsFlow.first()
+            if (currentSettings.isPaused || !currentSettings.autoResumeOtherAppAfterDelivery) return@launch
+            crossAppSwitchMutex.withLock {
+                if (lastAutoPausedPlatform != pausedPlatform) return@withLock
+                isCrossAppSwitching = true
+                try {
+                    val bridge = buildCrossAppSwitchBridge(access)
+                    val res = when (pausedPlatform) {
+                        DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.resumeDoorDash(bridge, returnToPlatform = completedPlatform)
+                        DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.resumeUberRequests(bridge, returnToPlatform = completedPlatform)
+                        DeliveryPlatform.SHIPT -> return@withLock
+                    }
+                    lastAutoPausedPlatform = null
+                    lastAutoPausedBySessionId = null
+                    _statusEvent.value = res.message
+                } finally {
+                    isCrossAppSwitching = false
+                }
+            }
+        }
+    }
+
+    private fun buildAutomationBridge(
+        access: LivePlatformHardwareAccess,
+        adapter: com.example.dashwise.capture.PlatformAdapter
+    ): PlatformActionBridge {
+        if (adapter.platform != DeliveryPlatform.UBER_EATS) {
+            return access
+        }
+        return object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                val raw = access.readCurrentSnapshotForPlatform(DeliveryPlatform.UBER_EATS)
+                val hasBothActionControls = adapter.findAcceptControl(raw) != null &&
+                    adapter.findDeclineControl(raw) != null
+                if ((adapter.isOfferScreen(raw) && hasBothActionControls) ||
+                    adapter.isAcceptedPickupTransition(raw) ||
+                    adapter.isEarningsSummaryScreen(raw)
+                ) {
+                    return raw
+                }
+                if (raw.packageName.isNotBlank()) {
+                    val enriched = enrichSnapshotWithAuthorizedOcr(raw, access)
+                    if (enriched != null) {
+                        return enriched
+                    }
+                }
+                return raw
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                return access.dispatchTap(control)
+            }
         }
     }
 
@@ -403,43 +894,33 @@ class LiveAutomationCoordinator(
         currentSettings: DashWiseSettings
     ) {
         val adapter = platformRegistry.resolveByPlatform(platform)
+        var workingSnapshot = snapshot
         val parseStart = System.currentTimeMillis()
-        var parsed = adapter.parseOffer(snapshot, offerParser)
+        var parsed = adapter.parseOffer(workingSnapshot, offerParser)
         performanceMonitor.recordLatency(LatencyStage.PARSING, (System.currentTimeMillis() - parseStart).coerceAtLeast(1L))
 
-        // OCR Fallback: Run on-device ML Kit OCR when accessibility text is missing payout/mileage
-        // OR when a shopping offer is missing its item count — strictly inside authorized platform foreground!
-        val needsOcrFallback = !parsed.isEconomicsValid || (parsed.isShopping && parsed.shoppingItemCount == 0)
+        // OCR Fallback: Run on-device ML Kit OCR when accessibility text is missing payout/mileage,
+        // when a shopping offer is missing its item count, OR when Uber Driver hides button controls —
+        // strictly inside authorized platform foreground!
+        val needsUberControlOcr = platform == DeliveryPlatform.UBER_EATS &&
+            adapter.findAcceptControl(workingSnapshot) == null &&
+            workingSnapshot.controls.none { it.controlId.startsWith("ocr_") }
+        val needsOcrFallback = !parsed.isEconomicsValid ||
+            (parsed.isShopping && parsed.shoppingItemCount == 0) ||
+            needsUberControlOcr
         if (needsOcrFallback) {
             val now = System.currentTimeMillis()
             val access = hardwareAccess
             if (access != null && (now - lastOcrCaptureMs) >= ADAPTIVE_OCR_COOLDOWN_MS) {
                 lastOcrCaptureMs = now
-                val shotStart = System.currentTimeMillis()
-                val bitmap = access.captureAuthorizedScreenshot(snapshot.packageName)
-                if (bitmap != null) {
-                    performanceMonitor.recordLatency(LatencyStage.SCREENSHOT, (System.currentTimeMillis() - shotStart).coerceAtLeast(1L))
-                    try {
-                        when (val ocrRes = ocrEngine.recognizeBitmap(bitmap)) {
-                            is OcrResult.Success -> {
-                                performanceMonitor.recordLatency(LatencyStage.OCR, ocrRes.latencyMs)
-                                val mergedText = "${snapshot.screenText}\n${ocrRes.text}"
-                                parsed = offerParser.parse(
-                                    rawText = mergedText,
-                                    platformHint = platform,
-                                    explicitAddOnHint = adapter.isAddOnScreen(snapshot)
-                                )
-                            }
-                            is OcrResult.TimedOut -> {
-                                performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
-                            }
-                            is OcrResult.Failure -> {
-                                performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
-                            }
-                        }
-                    } finally {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                    }
+                val enriched = enrichSnapshotWithAuthorizedOcr(workingSnapshot, access)
+                if (enriched != null) {
+                    workingSnapshot = enriched
+                    parsed = offerParser.parse(
+                        rawText = workingSnapshot.screenText,
+                        platformHint = platform,
+                        explicitAddOnHint = adapter.isAddOnScreen(workingSnapshot)
+                    )
                 }
             }
         }
@@ -884,13 +1365,14 @@ class LiveAutomationCoordinator(
         activeAutomationJob = scope.launch {
             performanceMonitor.increment(DiagnosticCounter.AUTOMATION_REQUEST)
             val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
+            val bridge = buildAutomationBridge(access, adapter)
 
             val result: AutomationExecutionResult = automationMachine.executeDecision(
                 offerId = overlay.offer.id,
                 expectedFingerprint = overlay.offer.fingerprint,
                 action = overlay.pendingAction,
                 adapter = adapter,
-                bridge = access,
+                bridge = bridge,
                 requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
                 requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
                 onBeforeTapDispatch = {
@@ -903,9 +1385,9 @@ class LiveAutomationCoordinator(
                         AutomationDecisionAction.NONE,
                         AutomationDecisionAction.HOLD_FOR_VERIFICATION -> Unit
                     }
-                    // Remove floating overlay right before tapping so top-right Decline / X buttons are unobstructed
-                    floatingOverlay.hide()
-                    kotlinx.coroutines.delay(90L)
+                    // Synchronously detach floating overlay before tapping so top-right Decline / X buttons are 100% unobstructed
+                    floatingOverlay.hideAndWait()
+                    kotlinx.coroutines.delay(120L)
                 },
                 extractFingerprint = { snap ->
                     resolveLiveFingerprintForOverlay(snap, adapter, overlay)
@@ -961,6 +1443,7 @@ class LiveAutomationCoordinator(
             val currentSettings = settingsStore.settingsFlow.first()
             if (access != null && !overlay.offer.isSimulated) {
                 val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
+                val bridge = buildAutomationBridge(access, adapter)
                 val immediateMachine = AutomationStateMachine(
                     cancellationIntervalMs = 0L,
                     declineVerificationIntervalMs = 1_600L
@@ -970,12 +1453,12 @@ class LiveAutomationCoordinator(
                     expectedFingerprint = overlay.offer.fingerprint,
                     action = if (accept) AutomationDecisionAction.AUTO_ACCEPT else AutomationDecisionAction.AUTO_DECLINE,
                     adapter = adapter,
-                    bridge = access,
+                    bridge = bridge,
                     requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
                     requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
                     onBeforeTapDispatch = {
-                        floatingOverlay.hide()
-                        kotlinx.coroutines.delay(90L)
+                        floatingOverlay.hideAndWait()
+                        kotlinx.coroutines.delay(120L)
                     },
                     extractFingerprint = { snap ->
                         resolveLiveFingerprintForOverlay(snap, adapter, overlay)
@@ -1142,6 +1625,12 @@ class LiveAutomationCoordinator(
             if (logOutcomeEvent) {
                 repository.recordLifecycleEvent(accepted.id, accepted.anonymousOrderId, "ACCEPTED", "Live offer accepted", now)
             }
+            maybeTriggerCrossAppPauseForActiveDelivery(
+                sessionId = accepted.id,
+                anonymousOrderId = accepted.anonymousOrderId,
+                activePlatform = accepted.platform,
+                settings = currentSettings
+            )
         }
         hideAllOverlays()
     }
@@ -1275,6 +1764,14 @@ class LiveAutomationCoordinator(
             active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
         }
         val activeSession = active ?: return
+        if (isActiveDeliveryScreen && activeSession.platform == adapter.platform) {
+            maybeTriggerCrossAppPauseForActiveDelivery(
+                sessionId = activeSession.id,
+                anonymousOrderId = activeSession.anonymousOrderId,
+                activePlatform = activeSession.platform,
+                settings = settingsStore.settingsFlow.first()
+            )
+        }
 
         val nextIncompleteStopIdx = repository.getStopsForSession(activeSession.id)
             .firstOrNull { !it.status.isTerminal() }
@@ -1570,6 +2067,12 @@ class LiveAutomationCoordinator(
             "Promoted existing offer card to active delivery (${platform.displayName})",
             now
         )
+        maybeTriggerCrossAppPauseForActiveDelivery(
+            sessionId = promoted.id,
+            anonymousOrderId = promoted.anonymousOrderId,
+            activePlatform = promoted.platform,
+            settings = settingsStore.settingsFlow.first()
+        )
         return promoted
     }
 
@@ -1681,6 +2184,7 @@ class LiveAutomationCoordinator(
                 repository.recordMerchantObservation(obs)
             }
         }
+        maybeTriggerAutoResumeAfterCompletion(reconciled.id, reconciled.platform)
         _statusEvent.value = "Completed & reconciled ${reconciled.merchantName} ($${String.format(Locale.US, "%.2f", finalPayout)})"
     }
 
@@ -1947,6 +2451,7 @@ class LiveAutomationCoordinator(
                     repository.recordMerchantObservation(obs)
                 }
             }
+            maybeTriggerAutoResumeAfterCompletion(finalParent.id, finalParent.platform)
         }
     }
 

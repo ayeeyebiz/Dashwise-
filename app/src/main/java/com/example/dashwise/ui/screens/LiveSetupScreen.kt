@@ -328,6 +328,54 @@ fun LiveSetupScreen(
             }
         }
 
+        // 2b. Multi-App Cross-Pause (DoorDash <-> Uber Driver)
+        item {
+            MidnightCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("multi_app_auto_pause_card"),
+                borderColor = DashCyan.copy(alpha = 0.35f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "MULTI-APP AUTO-PAUSE",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DashCyan
+                    )
+
+                    SetupToggleRow(
+                        title = "Pause DoorDash on Uber delivery",
+                        subtitle = "Automatically opens DoorDash, taps Pause Orders (never End Dash), and returns to Uber Driver",
+                        checked = settings.autoPauseDoorDashOnUber,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(autoPauseDoorDashOnUber = enabled) }
+                        },
+                        testTag = "toggle_auto_pause_dd_on_uber"
+                    )
+
+                    SetupToggleRow(
+                        title = "Stop Uber requests on DoorDash delivery",
+                        subtitle = "Automatically stops new Uber Driver requests or goes offline, then returns to DoorDash",
+                        checked = settings.autoStopUberOnDoorDash,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(autoStopUberOnDoorDash = enabled) }
+                        },
+                        testTag = "toggle_auto_stop_uber_on_dd"
+                    )
+
+                    SetupToggleRow(
+                        title = "Auto-resume paused app when done",
+                        subtitle = "Automatically resumes DoorDash or puts Uber Driver back online after verified delivery completion",
+                        checked = settings.autoResumeOtherAppAfterDelivery,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(autoResumeOtherAppAfterDelivery = enabled) }
+                        },
+                        testTag = "toggle_auto_resume_other_app"
+                    )
+                }
+            }
+        }
+
         // 3. Automation, Tracking & Audio Controls
         item {
             MidnightCard(modifier = Modifier.fillMaxWidth()) {
@@ -723,12 +771,14 @@ private fun SetupToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp),
+            .heightIn(min = 48.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {

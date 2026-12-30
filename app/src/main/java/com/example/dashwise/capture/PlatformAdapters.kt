@@ -35,7 +35,8 @@ data class CapturedScreenSnapshot(
     val controls: List<CapturedControlNode> = emptyList(),
     val isReadableForeground: Boolean = true,
     val isBlankOrError: Boolean = false,
-    val capturedAt: Long = System.currentTimeMillis()
+    val capturedAt: Long = System.currentTimeMillis(),
+    val isFloatingOverlay: Boolean = false
 ) {
     fun findControl(vararg keywords: String): CapturedControlNode? {
         return findControlExcluding(keywords = keywords.toList(), excludeKeywords = emptyList())
@@ -73,6 +74,7 @@ interface PlatformAdapter {
     val expectsTwoStepDecline: Boolean get() = false
     fun matchesPackage(packageName: String): Boolean = platform.matchesPackage(packageName)
     fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean
+    fun shouldProbeWithOcr(snapshot: CapturedScreenSnapshot, recentNotification: Boolean): Boolean = false
     fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean
     fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean
@@ -382,11 +384,16 @@ class UberEatsAdapter : PlatformAdapter {
         val hasMinutes = UBER_MIN_UNIT_REGEX.containsMatchIn(lower)
         val hasTimeDistanceBadge = UBER_TIME_DISTANCE_REGEX.containsMatchIn(lower)
         val hasAddOnCue = isAddOnScreen(snapshot)
+        val hasDeliveryTypeWord = lower.contains("delivery") ||
+            lower.contains("shop & pay") ||
+            lower.contains("shop and pay") ||
+            lower.contains("package") ||
+            lower.contains("connect") ||
+            lower.contains("courier")
 
-        // Strong live-offer cues that prove an incoming Uber Driver offer card is on screen
-        // even when Uber's background map ("Finding trips", "Today's earnings") or active delivery
-        // screen ("Confirm pickup", "Start delivery") remains in the underlying window tree.
-        val hasStrongOfferCue = hasAcceptControl ||
+        // Explicit live-offer cues that prove an incoming Uber Driver offer card is on screen
+        // even when an active delivery screen ("Confirm pickup", "Start delivery") is underneath.
+        val hasExplicitOfferCue = hasAcceptControl ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
             lower.contains("includes expected tip") ||
@@ -401,20 +408,65 @@ class UberEatsAdapter : PlatformAdapter {
             hasAddOnCue ||
             (hasMoney && hasTimeDistanceBadge)
 
-        if (isNonOfferUberScreen(lower) && !hasStrongOfferCue) return false
+        // Hard non-offer screens (offline, wallet, earnings activity, active delivery pickup/dropoff):
+        // require an explicit offer/add-on cue so active navigation never triggers a false offer.
+        if (isHardNonOfferUberScreen(lower) && !hasExplicitOfferCue) return false
 
-        val hasOfferCue = hasStrongOfferCue ||
+        // When Uber Driver's online map ("Finding trips" / "You're online") sits behind a modern
+        // offer card, the offer card itself always contributes money + miles/mins (or delivery type),
+        // whereas the idle online map never displays both miles & minutes!
+        val hasOfferCue = hasExplicitOfferCue ||
             hasDeclineControl ||
-            lower.contains("shop & pay") ||
-            lower.contains("shop and pay") ||
-            (lower.contains("delivery") && (hasMiles || hasMinutes)) ||
-            (lower.contains("package") && (hasMiles || hasMinutes)) ||
-            (lower.contains("connect") && (hasMiles || hasMinutes)) ||
-            (hasMiles && hasMinutes)
+            (hasMiles && hasMinutes) ||
+            (hasDeliveryTypeWord && (hasMiles || hasMinutes))
 
         // Allow OCR fallback if Uber Driver's Accept / Match button + distance/cue appear even without $ in accessibility nodes
         return (hasMoney && hasOfferCue) ||
-            (hasAcceptControl && (hasMiles || hasMinutes || hasDeclineControl || lower.contains("exclusive") || lower.contains("trip radar") || lower.contains("delivery") || lower.contains("shop & pay") || lower.contains("package")))
+            (hasAcceptControl && (hasMiles || hasMinutes || hasDeclineControl || hasDeliveryTypeWord || lower.contains("exclusive") || lower.contains("trip radar")))
+    }
+
+    override fun shouldProbeWithOcr(
+        snapshot: CapturedScreenSnapshot,
+        recentNotification: Boolean
+    ): Boolean {
+        if (isOfferScreen(snapshot)) return false
+        if (isDeclineConfirmationDialog(snapshot)) return false
+        if (isEarningsSummaryScreen(snapshot)) return false
+
+        val lower = snapshot.screenText.lowercase()
+        val isOfflineOrAccount = lower.contains("you're offline") ||
+            lower.contains("go online") ||
+            lower.contains("cash out") ||
+            lower.contains("wallet") ||
+            lower.contains("earnings activity")
+        if (isOfflineOrAccount && !snapshot.isFloatingOverlay) return false
+
+        // Always probe when Uber Driver pops a substantial floating "Appear on top" overlay window
+        // or right after an Uber Driver offer notification arrived (even if Accessibility text is empty/obfuscated).
+        if (snapshot.isFloatingOverlay || recentNotification) return true
+
+        // On active delivery screens (without a recent notification or floating overlay), only probe
+        // if an offer-like hint or Accept control is already peeking through.
+        val hasPartialOfferHint = findAcceptControl(snapshot) != null ||
+            findDeclineControl(snapshot) != null ||
+            lower.contains("exclusive") ||
+            lower.contains("trip radar") ||
+            lower.contains("expected tip") ||
+            lower.contains("upfront tip") ||
+            lower.contains("add delivery") ||
+            lower.contains("+$")
+        if (isHardNonOfferUberScreen(lower)) {
+            return hasPartialOfferHint
+        }
+
+        // Foreground Uber Driver online screen ("Finding trips" / "You're online" / map):
+        // Uber frequently renders its incoming offer card in a custom view/Compose surface with
+        // hidden accessibility descendants, so allow throttled on-device OCR probing when online.
+        return hasPartialOfferHint ||
+            lower.contains("finding trips") ||
+            lower.contains("you're online") ||
+            lower.contains("today's earnings") ||
+            snapshot.controls.isNotEmpty()
     }
 
     override fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean {
@@ -455,11 +507,9 @@ class UberEatsAdapter : PlatformAdapter {
         return null
     }
 
-    private fun isNonOfferUberScreen(lower: String): Boolean {
+    private fun isHardNonOfferUberScreen(lower: String): Boolean {
         return lower.contains("you're offline") ||
             lower.contains("go online") ||
-            lower.contains("finding trips") ||
-            lower.contains("you're online") ||
             lower.contains("cash out") ||
             lower.contains("wallet") ||
             lower.contains("earnings activity") ||
@@ -533,9 +583,14 @@ class UberEatsAdapter : PlatformAdapter {
             keywords = listOf(
                 "accept",
                 "tap to accept",
+                "accept delivery",
+                "accept trip",
                 "match",
                 "tap to match",
+                "match trip",
+                "select",
                 "request",
+                "ocr_accept",
                 "accept_button",
                 "offer_accept",
                 "confirm_offer",
@@ -562,6 +617,7 @@ class UberEatsAdapter : PlatformAdapter {
                 "x",
                 "✕",
                 "×",
+                "ocr_decline",
                 "decline_button",
                 "reject_button",
                 "dismiss_button",
