@@ -33,7 +33,13 @@ class DashWiseNotificationListenerService : NotificationListenerService() {
 
         val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val standardText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val text = listOf(bigText.ifBlank { standardText }, subText)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
         if (title.isBlank() && text.isBlank()) return
 
         coordinator?.onPlatformNotificationReceived(

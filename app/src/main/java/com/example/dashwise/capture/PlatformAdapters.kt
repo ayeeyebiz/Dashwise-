@@ -352,60 +352,124 @@ class UberEatsAdapter : PlatformAdapter {
 
     companion object {
         private val UBER_ADDON_PLUS_MILES = Regex("""\+\s*\d{1,2}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val UBER_ADDON_PLUS_MINS = Regex("""\+\s*\d{1,3}\s*(?:min|mins|minute|minutes)\b""", RegexOption.IGNORE_CASE)
         private val STANDALONE_ACCEPT_WORD = Regex("""\baccept\b""", RegexOption.IGNORE_CASE)
+        private val STANDALONE_MATCH_WORD = Regex("""\bmatch\b""", RegexOption.IGNORE_CASE)
+        private val UBER_MI_UNIT_REGEX = Regex("""\b\d{1,3}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
+        private val UBER_MIN_UNIT_REGEX = Regex("""\b\d{1,3}\s*(?:min|mins|minute|minutes)\b""", RegexOption.IGNORE_CASE)
+        private val UBER_TIME_DISTANCE_REGEX = Regex(
+            """(?:\d{1,3}\s*(?:min|mins|minute|minutes)\s*\(\s*\+?\d{1,3}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\s*\)|\(\s*\+?\d{1,3}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\s*\)\s*total|\b\d{1,3}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\s*total\b)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val UBER_COMPLETED_PAYOUT_REGEX = Regex(
+            """(?:you earned|trip earnings|delivery earnings|estimated earnings|your earnings|final payout)\D{0,18}\$\s*(\d{1,4}(?:\.\d{1,2})?)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
+        if (isDeclineConfirmationDialog(snapshot)) return false
         if (isEarningsSummaryScreen(snapshot)) return false
 
-        val hasActionControl = findAcceptControl(snapshot) != null
-        if (isNonOfferUberScreen(lower) && !hasActionControl) return false
-
+        val hasAcceptControl = findAcceptControl(snapshot) != null
+        val hasDeclineControl = findDeclineControl(snapshot) != null
         val hasMoney = lower.contains("$")
-        val hasMiles = lower.contains(" mi") || lower.contains("mile")
-        val hasMinutes = lower.contains(" min") || lower.contains("mins")
-        val hasOfferCue = hasActionControl ||
+        val hasMiles = UBER_MI_UNIT_REGEX.containsMatchIn(lower)
+        val hasMinutes = UBER_MIN_UNIT_REGEX.containsMatchIn(lower)
+        val hasTimeDistanceBadge = UBER_TIME_DISTANCE_REGEX.containsMatchIn(lower)
+        val hasAddOnCue = isAddOnScreen(snapshot)
+
+        // Strong live-offer cues that prove an incoming Uber Driver offer card is on screen
+        // even when Uber's background map ("Finding trips", "Today's earnings") or active delivery
+        // screen ("Confirm pickup", "Start delivery") remains in the underlying window tree.
+        val hasStrongOfferCue = hasAcceptControl ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
-            lower.contains("match") ||
+            lower.contains("includes expected tip") ||
+            lower.contains("incl. expected tip") ||
+            lower.contains("expected tip") ||
+            lower.contains("upfront tip") ||
+            lower.contains("est. tip") ||
+            lower.contains("tap to accept") ||
+            lower.contains("tap to match") ||
             STANDALONE_ACCEPT_WORD.containsMatchIn(lower) ||
+            STANDALONE_MATCH_WORD.containsMatchIn(lower) ||
+            hasAddOnCue ||
+            (hasMoney && hasTimeDistanceBadge)
+
+        if (isNonOfferUberScreen(lower) && !hasStrongOfferCue) return false
+
+        val hasOfferCue = hasStrongOfferCue ||
+            hasDeclineControl ||
             lower.contains("shop & pay") ||
             lower.contains("shop and pay") ||
-            lower.contains("includes expected tip") ||
-            lower.contains("expected tip") ||
-            lower.contains("est. tip") ||
             (lower.contains("delivery") && (hasMiles || hasMinutes)) ||
             (lower.contains("package") && (hasMiles || hasMinutes)) ||
+            (lower.contains("connect") && (hasMiles || hasMinutes)) ||
             (hasMiles && hasMinutes)
 
         // Allow OCR fallback if Uber Driver's Accept / Match button + distance/cue appear even without $ in accessibility nodes
         return (hasMoney && hasOfferCue) ||
-            (hasActionControl && (hasMiles || hasMinutes || lower.contains("exclusive") || lower.contains("delivery") || lower.contains("shop & pay")))
+            (hasAcceptControl && (hasMiles || hasMinutes || hasDeclineControl || lower.contains("exclusive") || lower.contains("trip radar") || lower.contains("delivery") || lower.contains("shop & pay") || lower.contains("package")))
     }
 
     override fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
-        return lower.contains("trip complete") ||
+        // CRITICAL: Uber Driver's home map ALWAYS renders a persistent top pill ("Today's earnings" /
+        // "Last trip") behind incoming offer cards. Never treat those map pills as a trip summary,
+        // and never classify a screen showing an active incoming offer card as an earnings summary!
+        val hasLiveOfferMarkers = findAcceptControl(snapshot) != null ||
+            lower.contains("exclusive") ||
+            lower.contains("trip radar") ||
+            lower.contains("includes expected tip") ||
+            lower.contains("incl. expected tip") ||
+            lower.contains("tap to accept") ||
+            lower.contains("tap to match")
+        if (hasLiveOfferMarkers) return false
+
+        val isExplicitCompletion = lower.contains("trip complete") ||
             lower.contains("delivery complete") ||
-            lower.contains("today's earnings") ||
-            lower.contains("last trip")
+            lower.contains("delivery completed") ||
+            lower.contains("order delivered") ||
+            lower.contains("thanks for delivering")
+        val isEarningsBreakdown = (lower.contains("you earned") ||
+            lower.contains("trip earnings") ||
+            lower.contains("delivery earnings") ||
+            lower.contains("fare breakdown")) &&
+            !lower.contains("finding trips") &&
+            !lower.contains("go online") &&
+            !lower.contains("you're offline")
+
+        return isExplicitCompletion || isEarningsBreakdown
+    }
+
+    override fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? {
+        UBER_COMPLETED_PAYOUT_REGEX.find(snapshot.screenText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { payout ->
+            if (payout in 1.0..350.0) return payout
+        }
+        return null
     }
 
     private fun isNonOfferUberScreen(lower: String): Boolean {
         return lower.contains("you're offline") ||
             lower.contains("go online") ||
             lower.contains("finding trips") ||
+            lower.contains("you're online") ||
             lower.contains("cash out") ||
             lower.contains("wallet") ||
+            lower.contains("earnings activity") ||
             lower.contains("start delivery") ||
             lower.contains("complete delivery") ||
             lower.contains("confirm pickup") ||
+            lower.contains("verify order") ||
+            lower.contains("proceed to checkout") ||
             lower.contains("picked up") ||
             lower.contains("leave at door") ||
             lower.contains("meet at door") ||
+            lower.contains("meet outside") ||
             lower.contains("take photo") ||
             lower.contains("contact customer") ||
             lower.contains("waybill")
@@ -415,12 +479,17 @@ class UberEatsAdapter : PlatformAdapter {
         val lower = snapshot.screenText.lowercase()
         if (lower.contains("add delivery") ||
             lower.contains("add to route") ||
+            lower.contains("add to your route") ||
             lower.contains("additional delivery") ||
-            lower.contains("add-on")
+            lower.contains("additional order") ||
+            lower.contains("add-on") ||
+            lower.contains("+1 delivery") ||
+            lower.contains("+1 stop")
         ) {
             return true
         }
-        return lower.contains("+$") && UBER_ADDON_PLUS_MILES.containsMatchIn(lower)
+        return lower.contains("+$") &&
+            (UBER_ADDON_PLUS_MILES.containsMatchIn(lower) || UBER_ADDON_PLUS_MINS.containsMatchIn(lower))
     }
 
     override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean {
@@ -432,14 +501,28 @@ class UberEatsAdapter : PlatformAdapter {
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
+        // Never treat a rejected Trip Radar result or an unchanged offer screen as an accepted pickup
+        if (lower.contains("all requests taken") ||
+            lower.contains("another driver") ||
+            lower.contains("no longer available") ||
+            lower.contains("trip unavailable")
+        ) {
+            return false
+        }
+        if (isOfferScreen(snapshot)) return false
+
         return lower.contains("navigate") ||
             lower.contains("pick up") ||
             lower.contains("pickup") ||
             lower.contains("head to") ||
             lower.contains("start shopping") ||
             lower.contains("confirm pickup") ||
+            lower.contains("verify order") ||
+            lower.contains("start delivery") ||
             lower.contains("matching") ||
             lower.contains("matching you to") ||
+            lower.contains("trip accepted") ||
+            lower.contains("waybill") ||
             lower.contains("arrived")
     }
 
@@ -449,18 +532,22 @@ class UberEatsAdapter : PlatformAdapter {
                 "accept",
                 "tap to accept",
                 "match",
+                "tap to match",
+                "request",
                 "accept_button",
                 "offer_accept",
                 "confirm_offer",
                 "accept_offer",
+                "upfront_accept",
+                "dispatch_accept",
                 "trip_radar_match"
             ),
-            excludeKeywords = listOf("acceptance rate", "decline", "reject", "dismiss", "close", "cancel")
+            excludeKeywords = listOf("acceptance rate", "offers accepted", "decline", "reject", "dismiss", "cancel", "no thanks")
         )
     }
 
     override fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
-        // Uber Driver uses an "X" / "Close" / "Dismiss" / "Decline" / "No thanks" button on offer cards
+        // 1. Uber Driver uses an "X" / "Close" / "Dismiss" / "Decline" / "No thanks" button on offer cards
         val explicit = snapshot.findControlExcluding(
             keywords = listOf(
                 "decline",
@@ -478,14 +565,15 @@ class UberEatsAdapter : PlatformAdapter {
                 "dismiss_button",
                 "close_button",
                 "offer_reject",
-                "offer_decline"
+                "offer_decline",
+                "cancel_offer"
             ),
             excludeKeywords = listOf("accept", "match", "claim", "confirm_offer")
         )
         if (explicit != null) return explicit
 
-        // Fallback: small clickable icon in top-right quadrant of the offer card with empty/symbol label
-        return snapshot.controls.firstOrNull { node ->
+        // 2. Unlabeled icon button with explicit close/reject/dismiss viewId
+        snapshot.controls.firstOrNull { node ->
             node.isClickable && node.isEnabled &&
                 node.hasValidBounds &&
                 (node.label.isBlank() || node.label.length <= 2) &&
@@ -494,7 +582,26 @@ class UberEatsAdapter : PlatformAdapter {
                     node.controlId.contains("reject", ignoreCase = true) ||
                     node.controlId.contains("decline", ignoreCase = true) ||
                     node.controlId.contains("dismiss", ignoreCase = true))
+        }?.let { return it }
+
+        // 3. Geometric fallback for Uber Driver's unlabeled top-right circular "X" dismiss icon:
+        // locate a small, roughly square clickable icon positioned in the upper-right area above the Accept/Match button.
+        val acceptNode = findAcceptControl(snapshot)?.takeIf { it.hasValidBounds } ?: return null
+        val geometricCandidates = snapshot.controls.filter { node ->
+            if (!node.isClickable || !node.isEnabled || !node.hasValidBounds) return@filter false
+            if (node == acceptNode) return@filter false
+            if (node.label.isNotBlank() && node.label.trim().length > 2) return@filter false
+            val w = node.boundsRight - node.boundsLeft
+            val h = node.boundsBottom - node.boundsTop
+            val minDim = minOf(w, h)
+            val maxDim = maxOf(w, h)
+            val isSmallIcon = w in 32..260 && h in 32..260 && minDim * 2 >= maxDim
+            val isUpperRightAboveAccept = node.boundsRight >= acceptNode.boundsRight - 180 &&
+                node.boundsBottom <= acceptNode.boundsTop + 20 &&
+                node.boundsTop >= (acceptNode.boundsTop - 1300).coerceAtLeast(0)
+            isSmallIcon && isUpperRightAboveAccept
         }
+        return geometricCandidates.maxByOrNull { it.boundsRight - it.boundsTop }
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {

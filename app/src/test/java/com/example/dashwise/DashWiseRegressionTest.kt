@@ -85,6 +85,7 @@ class DashWiseRegressionTest {
     private val earningsEngine = EarningsReconciliationEngine()
     private val daiEngine = AdaptiveIntelligenceEngine()
     private val doorDashAdapter = DoorDashAdapter()
+    private val uberAdapter = UberEatsAdapter()
 
     @Before
     fun setUp() {
@@ -2472,5 +2473,381 @@ class DashWiseRegressionTest {
         val stopsAfterStop2 = repository.getStopsForSession(mergedStack.id)
         assertEquals(OfferStatus.COMPLETED, afterStop2.status)
         assertTrue(stopsAfterStop2.all { it.status == StopStatus.DELIVERED })
+    }
+
+    // 48. Uber Driver Exclusive offer with persistent background map "$48.20 Today's earnings / Finding trips"
+    // and cross-street drop-off MUST be recognized (never blocked as earnings summary) with exact payout & merchant
+    @Test
+    fun test48_uberExclusiveOfferWithBackgroundEarningsPillAndCrossStreetsIsCapturedAndScored() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        val uberOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                $48.20
+                Today's earnings
+                Last trip
+                Finding trips
+                Delivery
+                Exclusive
+                $11.45
+                Includes expected tip
+                26 mins (5.4 mi) total
+                Chipotle Mexican Grill
+                1420 W Broad St
+                Main St & N 5th St, Richmond
+                Chester, VA
+                Accept
+            """.trimIndent(),
+            controls = listOf(
+                CapturedControlNode("ub_accept", "Accept", true, true, 60, 2020, 1020, 2170)
+            ),
+            capturedAt = now
+        )
+
+        assertFalse("Incoming Uber offer with background Today's earnings must NOT be misclassified as earnings summary", uberAdapter.isEarningsSummaryScreen(uberOfferSnap))
+        assertTrue("Incoming Uber Exclusive offer must be recognized by UberEatsAdapter", uberAdapter.isOfferScreen(uberOfferSnap))
+
+        coordinator.processLiveScreenSnapshot(uberOfferSnap)
+        val saved = repository.getAllOffersSnapshot()
+        assertEquals(1, saved.size)
+        val offer = saved.first()
+        assertEquals(DeliveryPlatform.UBER_EATS, offer.platform)
+        assertEquals("Offer payout must be $11.45, NEVER background Today's earnings $48.20", 11.45, offer.offeredPayout, 0.01)
+        assertEquals(5.4, offer.listedMileage, 0.01)
+        assertEquals(26, offer.estimatedMinutes)
+        assertEquals("Chipotle Mexican Grill", offer.merchantName)
+        assertFalse(offer.isStacked)
+        assertEquals(OfferStatus.OFFER_VERIFIED, offer.status)
+        assertTrue("Smart Rating must be calculated for Uber offer", offer.smartRating in 50..100)
+        assertNotNull("Overlay must be displayed for verified Uber offer", coordinator.liveOverlay.value)
+    }
+
+    // 49. Uber Driver Trip Radar (Match) with 2-leg distance/time and unlabeled top-right X icon geometric decline fallback
+    @Test
+    fun test49_uberTripRadarTwoLegDistanceAndUnlabeledGeometricXDecline() = runTest {
+        val tripRadarSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                Today's earnings
+                $32.10
+                Trip Radar
+                Delivery
+                $4.25
+                Includes expected tip
+                4 mins (0.8 mi)
+                19 mins (4.4 mi)
+                Wingstop
+                Jefferson Davis Hwy & Curtis St
+                Match
+            """.trimIndent(),
+            controls = listOf(
+                // Unlabeled circular X icon button in the top-right corner of the Uber offer card
+                CapturedControlNode("node_42", "", true, true, 920, 1280, 1020, 1380),
+                // Full-width Match button at bottom of card
+                CapturedControlNode("ub_match_btn", "Match", true, true, 60, 2000, 1020, 2140)
+            )
+        )
+
+        assertTrue(uberAdapter.isOfferScreen(tripRadarSnap))
+        val parsed = uberAdapter.parseOffer(tripRadarSnap, parser)
+        assertEquals(4.25, parsed.offeredPayout!!, 0.01)
+        assertEquals("2-leg Uber pickup+dropoff miles must sum (0.8 + 4.4 = 5.2)", 5.2, parsed.listedMileage!!, 0.01)
+        assertEquals("2-leg Uber pickup+dropoff minutes must sum (4 + 19 = 23)", 23, parsed.estimatedMinutes)
+        assertEquals("Wingstop", parsed.merchantName)
+
+        // Geometric fallback must locate the unlabeled top-right X button (node_42)
+        val declineBtn = uberAdapter.findDeclineControl(tripRadarSnap)
+        assertNotNull("Geometric fallback must find Uber's unlabeled top-right X dismiss icon", declineBtn)
+        assertEquals("node_42", declineBtn!!.controlId)
+
+        // Rejected Trip Radar screen must NEVER falsely verify as accepted
+        val rejectedRadarSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "All requests taken\nFinding trips\nToday's earnings\n$32.10",
+            controls = emptyList()
+        )
+        assertFalse(uberAdapter.isAcceptedPickupTransition(rejectedRadarSnap))
+        assertFalse(uberAdapter.isOfferScreen(rejectedRadarSnap))
+
+        // 1-step auto-decline taps the unlabeled X icon once and verifies exit on Uber's Finding trips map
+        val tapped = mutableListOf<String>()
+        var step = 0
+        val bridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                val snap = if (step == 0) tripRadarSnap else rejectedRadarSnap
+                step++
+                return snap
+            }
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tapped.add(control.controlId)
+                return true
+            }
+        }
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 0L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 50L
+        )
+        val res = machine.executeDecision(
+            offerId = "uber_radar_decline",
+            expectedFingerprint = parsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = uberAdapter,
+            bridge = bridge,
+            requireDeclineConfirmation = true,
+            extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
+        )
+        assertEquals(AutomationState.VERIFIED_DECLINED, res.finalState)
+        assertEquals(listOf("node_42"), tapped)
+        assertEquals(1, res.dispatchCount)
+    }
+
+    // 50. Uber Driver Delivery (2) stacked offer and Shop & Pay offer with item count
+    @Test
+    fun test50_uberStackedDelivery2AndShopAndPayOrdersParsedAccurately() {
+        val stackedSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                Delivery (2)
+                Exclusive
+                $16.80
+                Includes expected tip
+                34 mins (6.1 mi) total
+                Panera Bread
+                Starbucks
+                Broad St & 2nd Ave
+                Accept
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("ub_accept", "Accept", true, true))
+        )
+        assertTrue(uberAdapter.isOfferScreen(stackedSnap))
+        val parsedStack = uberAdapter.parseOffer(stackedSnap, parser)
+        assertEquals(16.80, parsedStack.offeredPayout!!, 0.01)
+        assertEquals(6.1, parsedStack.listedMileage!!, 0.01)
+        assertEquals(34, parsedStack.estimatedMinutes)
+        assertTrue(parsedStack.isStacked)
+        assertEquals(2, parsedStack.dropoffCount)
+        assertEquals(2, parsedStack.pickupCount)
+        assertEquals(listOf("Panera Bread", "Starbucks"), parsedStack.stopMerchants)
+
+        val shopSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                Shop & Pay
+                Exclusive
+                $19.50
+                Includes expected tip
+                42 mins (4.3 mi) total
+                12 items
+                CVS Pharmacy
+                Main St & 3rd St
+                Accept
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("ub_accept", "Accept", true, true))
+        )
+        assertTrue(uberAdapter.isOfferScreen(shopSnap))
+        val parsedShop = uberAdapter.parseOffer(shopSnap, parser)
+        assertTrue(parsedShop.isShopping)
+        assertEquals(12, parsedShop.shoppingItemCount)
+        assertEquals(19.50, parsedShop.offeredPayout!!, 0.01)
+        assertEquals(4.3, parsedShop.listedMileage!!, 0.01)
+        assertEquals("CVS Pharmacy", parsedShop.merchantName)
+    }
+
+    // 51. Uber Driver add-on ("Add delivery" +$5.70 +2.1 mi) arriving over active "Start delivery" screen
+    // is NOT blocked by background delivery chrome and merges into the active Uber stack card
+    @Test
+    fun test51_uberAddOnOverActiveDeliveryScreenIsRecognizedAndMergesIntoStack() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(
+                cancellationIntervalMs = 0L,
+                declineVerificationIntervalMs = 10L,
+                transitionPollIntervalMs = 10L
+            ),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Primary Uber order accepted
+        val firstUber = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "Delivery\nExclusive\n$10.50\nIncludes expected tip\n22 mins (4.0 mi) total\nChipotle\nAccept",
+            controls = listOf(CapturedControlNode("ub_accept", "Accept", true, true)),
+            capturedAt = now
+        )
+        coordinator.processLiveScreenSnapshot(firstUber)
+        val firstOverlay = coordinator.liveOverlay.value!!
+        coordinator.dispatchManualOverlayAction(firstOverlay, accept = true)
+        val waitActive = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < waitActive && repository.getActiveDeliverySession() == null) {
+            Thread.sleep(20L)
+        }
+        val activeUber = repository.getActiveDeliverySession()!!
+
+        // 2. Uber add-on card slides over the active "Confirm pickup / Start delivery" screen
+        val uberAddOnOverActive = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = """
+                Confirm pickup
+                Start delivery
+                Add delivery
+                +$5.70
+                Includes expected tip
+                +8 mins (+2.1 mi)
+                Taco Bell
+                Accept
+            """.trimIndent(),
+            controls = listOf(CapturedControlNode("ub_accept_addon", "Accept", true, true)),
+            capturedAt = now + 20_000L
+        )
+        assertTrue("Add-on over active Uber delivery screen must be recognized", uberAdapter.isOfferScreen(uberAddOnOverActive))
+        assertTrue(uberAdapter.isAddOnScreen(uberAddOnOverActive))
+
+        coordinator.processLiveScreenSnapshot(uberAddOnOverActive)
+        val addOnOverlay = coordinator.liveOverlay.value
+        assertNotNull(addOnOverlay)
+        coordinator.dispatchManualOverlayAction(addOnOverlay!!, accept = true)
+
+        val waitMerge = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < waitMerge && repository.getStopsForSession(activeUber.id).size < 2) {
+            Thread.sleep(20L)
+        }
+        val visible = repository.visibleHistoryOffers.first()
+        assertEquals("Accepted Uber add-on must merge into the single active stack card", 1, visible.size)
+        val merged = visible.first()
+        assertTrue(merged.isStacked)
+        assertEquals(16.20, merged.offeredPayout, 0.01)
+        assertEquals(6.1, merged.listedMileage, 0.01)
+        assertEquals(2, repository.getStopsForSession(merged.id).size)
+    }
+
+    // 52. Uber Driver full live delivery lifecycle + post-delivery tip notification reconciliation
+    @Test
+    fun test52_uberLiveDeliveryLifecycleAndPostDeliveryTipNotificationReconciliation() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Uber offer captured
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.UBER_EATS.packageName,
+                screenText = "Delivery\nExclusive\n$9.20\nIncludes expected tip\n18 mins (3.1 mi) total\nChick-fil-A\nAccept",
+                controls = listOf(CapturedControlNode("ub_accept", "Accept", true, true)),
+                capturedAt = now
+            )
+        )
+        val cardId = repository.getAllOffersSnapshot().first().id
+
+        // 2. Driver accepts directly in Uber Driver -> Verify order screen (starts arrival stopwatch)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.UBER_EATS.packageName,
+                screenText = "Verify order\nChick-fil-A\nConfirm pickup",
+                capturedAt = now + 120_000L
+            )
+        )
+        val arrived = repository.getOfferById(cardId)!!
+        assertEquals(OfferStatus.ARRIVED_AT_MERCHANT, arrived.status)
+        assertNotNull(arrived.arrivedAtMerchantAt)
+
+        // 3. Driver swipes Start delivery -> Meet at door (stops arrival stopwatch)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.UBER_EATS.packageName,
+                screenText = "Start delivery\nMeet at door\nComplete delivery",
+                capturedAt = now + 420_000L
+            )
+        )
+        val pickedUp = repository.getOfferById(cardId)!!
+        assertEquals(OfferStatus.PICKUP_COMPLETED, pickedUp.status)
+        assertNotNull(pickedUp.pickedUpAt)
+
+        // 4. Post-delivery completion summary reconciles final payout ($10.20)
+        val completionSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.UBER_EATS.packageName,
+            screenText = "Trip complete\nThanks for delivering!\nYou earned $10.20",
+            capturedAt = now + 900_000L
+        )
+        assertTrue(uberAdapter.isEarningsSummaryScreen(completionSnap))
+        assertEquals(10.20, uberAdapter.extractCompletedOfferPayout(completionSnap)!!, 0.01)
+
+        coordinator.processLiveScreenSnapshot(completionSnap)
+        val reconciled = repository.getOfferById(cardId)!!
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, reconciled.status)
+        assertEquals(10.20, reconciled.effectivePayout, 0.01)
+
+        // 5. One hour later, Uber posts "You received a $4.50 tip!" notification
+        coordinator.onPlatformNotificationReceived(
+            platform = DeliveryPlatform.UBER_EATS,
+            notificationKey = "uber_tip_991",
+            title = "Uber Driver",
+            text = "Nice! You received a $4.50 tip!"
+        )
+        val tipDeadline = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < tipDeadline &&
+            (repository.getOfferById(cardId)?.additionalTip ?: 0.0) < 4.50
+        ) {
+            Thread.sleep(25L)
+        }
+        val withTip = repository.getOfferById(cardId)!!
+        assertEquals(4.50, withTip.additionalTip, 0.01)
+        assertEquals(14.70, withTip.effectivePayout, 0.01)
     }
 }

@@ -32,11 +32,13 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     companion object {
         private val SUPPORTED_PACKAGES: Set<String> = DeliveryPlatform.ALL_SUPPORTED_PACKAGES
-        private const val MAX_TREE_DEPTH = 26
-        private const val MAX_NODES_PER_WINDOW = 260
-        private const val MAX_TOTAL_NODES = 480
+        private const val MAX_TREE_DEPTH = 30
+        private const val MAX_NODES_PER_WINDOW = 420
+        private const val MAX_TOTAL_NODES = 760
         private val ACTION_TEXT_HINTS = listOf(
-            "accept", "decline", "confirm", "match", "claim", "dismiss", "reject", "close", "no thanks", "yes", "go back", "cancel", "x", "✕", "×"
+            "accept", "tap to accept", "decline", "confirm", "match", "tap to match", "request",
+            "claim", "dismiss", "reject", "close", "no thanks", "pass", "skip", "yes", "go back", "cancel",
+            "x", "✕", "×"
         )
         private val COUNTDOWN_TIMER_REGEX = Regex("""\s*\b\d{1,2}:\d{2}\b\s*""")
     }
@@ -53,8 +55,12 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         if (event == null) return
         val eventPkg = event.packageName?.toString()
         val activeWindowPkg = rootInActiveWindow?.packageName?.toString()
+        // If Uber Driver's "Appear on top" floating offer overlay is currently visible above another app
+        // (including DoorDash or Maps), prioritize scanning the floating overlay window so offers aren't masked!
+        val overlayPkg = findVisiblePlatformOverlayPackage()
         val pkg = when {
             eventPkg != null && eventPkg in SUPPORTED_PACKAGES -> eventPkg
+            overlayPkg != null -> overlayPkg
             activeWindowPkg != null && activeWindowPkg in SUPPORTED_PACKAGES -> activeWindowPkg
             else -> eventPkg ?: activeWindowPkg
         } ?: return
@@ -78,10 +84,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             coordinator?.onPlatformInteractionEvent(pkg, eventText, isSlideGesture = true)
         }
 
+        val targetPkg = if (overlayPkg != null && overlayPkg != pkg) overlayPkg else pkg
         val snapshot = captureCurrentSnapshotSync(
-            preferredPackage = pkg,
-            preferredWindowId = event.windowId,
-            eventSourceRoot = resolveRootNode(event.source)
+            preferredPackage = targetPkg,
+            preferredWindowId = if (targetPkg == eventPkg) event.windowId else -1,
+            eventSourceRoot = if (targetPkg == eventPkg) resolveRootNode(event.source) else null
         )
         if (snapshot.isReadableForeground && !snapshot.isBlankOrError) {
             coordinator?.onLiveScreenSnapshot(snapshot)
@@ -220,6 +227,30 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         }
     }
 
+    private fun isFloatingPlatformOverlay(
+        w: AccessibilityWindowInfo,
+        activeWindowLayer: Int,
+        activePkg: String?
+    ): Boolean {
+        val pkg = w.root?.packageName?.toString() ?: return false
+        if (pkg !in SUPPORTED_PACKAGES) return false
+        if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM) return true
+        return activePkg != null &&
+            !pkg.equals(activePkg, ignoreCase = true) &&
+            w.layer > activeWindowLayer
+    }
+
+    private fun findVisiblePlatformOverlayPackage(): String? {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        val activeWindow = windowList.firstOrNull { it.isActive }
+        val activeLayer = activeWindow?.layer ?: 0
+        val activePkg = activeWindow?.root?.packageName?.toString() ?: rootInActiveWindow?.packageName?.toString()
+        return windowList
+            .filter { w -> isFloatingPlatformOverlay(w, activeLayer, activePkg) }
+            .maxByOrNull { it.layer }
+            ?.root?.packageName?.toString()
+    }
+
     private fun hasAnyVisibleSupportedPlatformWindow(): Boolean {
         val activePkg = rootInActiveWindow?.packageName?.toString()
         if (activePkg != null && activePkg in SUPPORTED_PACKAGES) return true
@@ -253,8 +284,9 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     /**
      * Collects all interactive root nodes belonging to the target delivery platform,
-     * prioritizing floating offer overlay windows, the event's source window, and highest z-layer
-     * so offer cards and decline confirmation sheets are always scanned before underlying map views.
+     * prioritizing floating offer overlay windows (e.g. Uber Driver "Appear on top"),
+     * highest z-layer modal sheets, and the event's source window so offer cards and decline
+     * confirmation sheets are always scanned BEFORE underlying map views.
      */
     private fun collectTargetRoots(
         preferredPackage: String?,
@@ -263,9 +295,18 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     ): Pair<String, List<AccessibilityNodeInfo>> {
         val activeRoot = rootInActiveWindow
         val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        val activeWindow = allWindows.firstOrNull { it.isActive }
+        val activeLayer = activeWindow?.layer ?: 0
+        val activePkg = activeWindow?.root?.packageName?.toString() ?: activeRoot?.packageName?.toString()
+
+        val topPlatformOverlayPkg = allWindows
+            .filter { w -> isFloatingPlatformOverlay(w, activeLayer, activePkg) }
+            .maxByOrNull { it.layer }
+            ?.root?.packageName?.toString()
 
         val resolvedPackage = when {
             preferredPackage != null && preferredPackage in SUPPORTED_PACKAGES -> preferredPackage
+            topPlatformOverlayPkg != null -> topPlatformOverlayPkg
             activeRoot?.packageName?.toString() in SUPPORTED_PACKAGES -> activeRoot?.packageName?.toString().orEmpty()
             else -> allWindows
                 .sortedByDescending { it.layer }
@@ -282,15 +323,17 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         val roots = mutableListOf<AccessibilityNodeInfo>()
         val seenWindowIds = mutableSetOf<Int>()
 
-        // 1. Scan matching interactive windows sorted: event window first, then highest z-layer, then active
+        // 1. Scan matching interactive windows sorted: floating system overlays FIRST, then highest z-layer
+        //    (offer modal/sheet above background map), then event window, then active
         val matchingWindows = allWindows
             .filter { w ->
                 val pkg = w.root?.packageName?.toString()
                 pkg != null && (pkg.equals(resolvedPackage, ignoreCase = true) || platform?.matchesPackage(pkg) == true)
             }
             .sortedWith(
-                compareByDescending<AccessibilityWindowInfo> { it.id == preferredWindowId }
+                compareByDescending<AccessibilityWindowInfo> { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }
                     .thenByDescending { it.layer }
+                    .thenByDescending { it.id == preferredWindowId }
                     .thenByDescending { it.isActive }
             )
 
@@ -388,10 +431,19 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
                 val isNodeClickable = node.isClickable || hasClickAction(node)
                 if (isNodeClickable && node.isEnabled) {
-                    // Aggregate descendant labels for wrapper buttons (DoorDash / Uber Compose & FrameLayout buttons!)
-                    val effectiveLabel = ownLabel.ifEmpty { collectDescendantLabel(node, maxDepth = 4) }
+                    // Aggregate descendant labels for wrapper buttons (DoorDash / Uber Compose & full-card offer containers!)
+                    val effectiveLabel = ownLabel.ifEmpty { collectDescendantLabel(node, maxDepth = 6) }
                     if (effectiveLabel.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty()) {
                         recordControl(node, effectiveLabel, totalVisited)
+                    } else {
+                        // Capture unlabeled small clickable icon buttons (e.g. Uber Driver's top-right X decline icon)
+                        val iconRect = Rect()
+                        node.getBoundsInScreen(iconRect)
+                        val w = iconRect.width()
+                        val h = iconRect.height()
+                        if (w in 32..260 && h in 32..260) {
+                            recordControl(node, "", totalVisited)
+                        }
                     }
                 } else if (ownLabel.isNotEmpty() && isLikelyActionLabel(ownLabel)) {
                     // Non-clickable TextView inside a clickable parent button -> capture clickable parent or self bounds
@@ -439,13 +491,19 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     private fun collectDescendantLabel(root: AccessibilityNodeInfo, maxDepth: Int): String {
         val parts = mutableListOf<String>()
+        val actionParts = mutableListOf<String>()
         fun walk(n: AccessibilityNodeInfo?, d: Int) {
-            if (n == null || d > maxDepth || parts.size >= 4) return
+            if (n == null || d > maxDepth || (parts.size >= 10 && actionParts.size >= 2)) return
             val t = n.text?.toString()?.trim().orEmpty()
             val c = n.contentDescription?.toString()?.trim().orEmpty()
             val best = t.ifEmpty { c }
-            if (best.isNotEmpty() && parts.none { it.equals(best, ignoreCase = true) }) {
-                parts.add(best)
+            if (best.isNotEmpty()) {
+                if (isLikelyActionLabel(best) && actionParts.none { it.equals(best, ignoreCase = true) }) {
+                    actionParts.add(best)
+                }
+                if (parts.size < 10 && parts.none { it.equals(best, ignoreCase = true) }) {
+                    parts.add(best)
+                }
             }
             for (i in 0 until n.childCount) {
                 walk(n.getChild(i), d + 1)
@@ -454,7 +512,9 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         for (i in 0 until root.childCount) {
             walk(root.getChild(i), 1)
         }
-        return parts.joinToString(" ").trim()
+        // Always include discovered action labels (e.g. "Accept", "Tap to accept", "Match") even on dense full-card containers
+        val combined = (parts + actionParts).distinctBy { it.lowercase() }
+        return combined.joinToString(" ").trim()
     }
 
     private fun findMatchingClickableNode(

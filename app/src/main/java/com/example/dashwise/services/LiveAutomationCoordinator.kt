@@ -154,7 +154,7 @@ class LiveAutomationCoordinator(
         private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 900_000L
         private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
-        private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned)\D*\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
+        private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned|trip earnings|delivery earnings|your earnings)\D{0,18}\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
 
     fun refreshPermissionStatus() {
@@ -227,8 +227,24 @@ class LiveAutomationCoordinator(
             val combined = "$title\n$text"
             val lower = combined.lowercase(Locale.US)
 
-            // 1. Check for post-delivery additional tip notification
-            if (lower.contains("tip") && (lower.contains("added") || lower.contains("extra") || lower.contains("additional"))) {
+            // 1. Check for post-delivery additional tip notification (DoorDash + Uber Driver + Shipt)
+            val isOfferTipEstimate = lower.contains("expected tip") ||
+                lower.contains("est. tip") ||
+                lower.contains("est tip") ||
+                lower.contains("incl. tip") ||
+                lower.contains("upfront tip")
+            val isPostDeliveryTipNotice = !isOfferTipEstimate && (
+                (lower.contains("tip") && (
+                    lower.contains("added") ||
+                        lower.contains("extra") ||
+                        lower.contains("additional") ||
+                        lower.contains("received") ||
+                        lower.contains("got a") ||
+                        lower.contains("increased")
+                    )) ||
+                    lower.contains("tipped you")
+                )
+            if (isPostDeliveryTipNotice) {
                 val match = TIP_AMOUNT_REGEX.find(combined)
                 val tipAmount = match?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                 if (tipAmount != null && tipAmount > 0.0) {
@@ -237,14 +253,19 @@ class LiveAutomationCoordinator(
                 }
             }
 
-            // 2. Wake accessibility reader for incoming offer notification (with brief retry as offer card animates in)
+            // 2. Wake accessibility reader for incoming offer notification (with retries as Uber/DoorDash offer card animates in)
             if (lower.contains("new order") ||
+                lower.contains("new delivery") ||
                 lower.contains("delivery") ||
                 lower.contains("offer") ||
                 lower.contains("trip") ||
+                lower.contains("trip radar") ||
                 lower.contains("request") ||
                 lower.contains("opportunity") ||
                 lower.contains("exclusive") ||
+                lower.contains("shop & pay") ||
+                lower.contains("shop and pay") ||
+                lower.contains("package") ||
                 lower.contains("$")
             ) {
                 performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
@@ -255,10 +276,17 @@ class LiveAutomationCoordinator(
                     if (snapshot.isReadableForeground && !snapshot.isBlankOrError && adapter?.isOfferScreen(snapshot) == true) {
                         processLiveScreenSnapshot(snapshot)
                     } else {
-                        kotlinx.coroutines.delay(450L)
+                        kotlinx.coroutines.delay(350L)
                         val delayed = access.readCurrentSnapshot()
-                        if (delayed.isReadableForeground && !delayed.isBlankOrError) {
+                        val delayedAdapter = platformRegistry.resolveByPackage(delayed.packageName)
+                        if (delayed.isReadableForeground && !delayed.isBlankOrError && delayedAdapter?.isOfferScreen(delayed) == true) {
                             processLiveScreenSnapshot(delayed)
+                        } else {
+                            kotlinx.coroutines.delay(450L)
+                            val retry = access.readCurrentSnapshot()
+                            if (retry.isReadableForeground && !retry.isBlankOrError) {
+                                processLiveScreenSnapshot(retry)
+                            }
                         }
                     }
                 }
@@ -1110,14 +1138,32 @@ class LiveAutomationCoordinator(
         val isActiveDeliveryScreen = lower.contains("waiting for order") ||
             lower.contains("confirm pickup") ||
             lower.contains("pick up order") ||
+            lower.contains("pick up at") ||
+            lower.contains("pickup at") ||
+            lower.contains("verify order") ||
             lower.contains("arrived at store") ||
+            lower.contains("arrived at pickup") ||
+            lower.contains("arrived at restaurant") ||
             lower.contains("start shopping") ||
+            lower.contains("proceed to checkout") ||
+            lower.contains("start delivery") ||
+            lower.contains("picked up") ||
             lower.contains("deliver to") ||
             lower.contains("head to customer") ||
             lower.contains("drop-off instructions") ||
+            lower.contains("drop off at") ||
+            lower.contains("drop-off at") ||
             lower.contains("complete delivery steps") ||
+            lower.contains("complete delivery") ||
+            lower.contains("confirm dropoff") ||
             lower.contains("leave at door") ||
             lower.contains("hand it to me") ||
+            lower.contains("meet at door") ||
+            lower.contains("meet outside") ||
+            lower.contains("enter pin") ||
+            lower.contains("pin required") ||
+            lower.contains("verify id") ||
+            lower.contains("waybill") ||
             lower.contains("jump to this task") ||
             lower.contains("current task")
 
@@ -1134,9 +1180,20 @@ class LiveAutomationCoordinator(
         val sig = "${activeSession.id}|stop$nextIncompleteStopIdx|${lower.take(120).hashCode()}"
         if (sig == lastLifecycleSignature) return
 
-        // 1. Arrived at merchant -> start waiting stopwatch
+        // 1. Arrived at merchant -> start waiting stopwatch (DoorDash + Uber Driver + Shipt)
         if (activeSession.arrivedAtMerchantAt == null &&
-            (lower.contains("waiting for order") || lower.contains("confirm pickup") || lower.contains("pick up order") || lower.contains("arrived at store") || lower.contains("start shopping") || lower.contains("start shop"))
+            (lower.contains("waiting for order") ||
+                lower.contains("confirm pickup") ||
+                lower.contains("pick up order") ||
+                lower.contains("pick up at") ||
+                lower.contains("pickup at") ||
+                lower.contains("verify order") ||
+                lower.contains("order not ready") ||
+                lower.contains("arrived at store") ||
+                lower.contains("arrived at pickup") ||
+                lower.contains("arrived at restaurant") ||
+                lower.contains("start shopping") ||
+                lower.contains("start shop"))
         ) {
             lastLifecycleSignature = sig
             val res = lifecycleEngine.transitionTo(activeSession, OfferStatus.ARRIVED_AT_MERCHANT, now)
@@ -1145,9 +1202,25 @@ class LiveAutomationCoordinator(
             return
         }
 
-        // 2. Verified pickup -> stop waiting stopwatch
+        // 2. Verified pickup -> stop waiting stopwatch (DoorDash + Uber Driver + Shipt)
         if (activeSession.pickedUpAt == null &&
-            (lower.contains("deliver to") || lower.contains("head to customer") || lower.contains("drop-off instructions") || lower.contains("complete delivery steps") || lower.contains("deliver order") || lower.contains("leave at door") || lower.contains("hand it to me"))
+            (lower.contains("start delivery") ||
+                lower.contains("picked up") ||
+                lower.contains("deliver to") ||
+                lower.contains("head to customer") ||
+                lower.contains("drop-off instructions") ||
+                lower.contains("drop off at") ||
+                lower.contains("drop-off at") ||
+                lower.contains("complete delivery steps") ||
+                lower.contains("complete delivery") ||
+                lower.contains("confirm dropoff") ||
+                lower.contains("deliver order") ||
+                lower.contains("leave at door") ||
+                lower.contains("hand it to me") ||
+                lower.contains("meet at door") ||
+                lower.contains("meet outside") ||
+                lower.contains("enter pin") ||
+                lower.contains("pin required"))
         ) {
             lastLifecycleSignature = sig
             val res = lifecycleEngine.transitionTo(activeSession, OfferStatus.PICKUP_COMPLETED, now)
@@ -1159,7 +1232,10 @@ class LiveAutomationCoordinator(
         // 3. Positive earnings summary / delivery completed screen corroboration
         val earningsMatch = FINAL_EARNINGS_REGEX.find(snapshot.screenText)
         val hasCompletionEvidence = earningsMatch != null ||
+            lower.contains("trip complete") ||
             lower.contains("delivery complete") ||
+            lower.contains("delivery completed") ||
+            lower.contains("thanks for delivering") ||
             lower.contains("dropoff complete") ||
             lower.contains("drop-off complete") ||
             lower.contains("completed delivery") ||
@@ -1213,6 +1289,15 @@ class LiveAutomationCoordinator(
             lowerScreenText.contains("3 orders") ||
             lowerScreenText.contains("2 deliveries") ||
             lowerScreenText.contains("3 deliveries") ||
+            lowerScreenText.contains("2 pickups") ||
+            lowerScreenText.contains("3 pickups") ||
+            lowerScreenText.contains("2 stops") ||
+            lowerScreenText.contains("3 stops") ||
+            lowerScreenText.contains("stop 1 of 2") ||
+            lowerScreenText.contains("stop 2 of 2") ||
+            lowerScreenText.contains("upcoming stop") ||
+            lowerScreenText.contains("next pickup") ||
+            lowerScreenText.contains("next dropoff") ||
             lowerScreenText.contains("next stop") ||
             lowerScreenText.contains("switch task")
 
@@ -1221,6 +1306,7 @@ class LiveAutomationCoordinator(
             now > candidate.createdAt &&
             (lowerScreenText.contains("waiting for order") ||
                 lowerScreenText.contains("confirm pickup") ||
+                lowerScreenText.contains("verify order") ||
                 lowerScreenText.contains("pick up order") ||
                 lowerScreenText.contains("arrived at store"))
 

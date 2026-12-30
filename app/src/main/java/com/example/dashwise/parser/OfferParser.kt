@@ -94,7 +94,11 @@ class OfferParser {
             RegexOption.IGNORE_CASE
         )
         private val UBER_PAREN_STACK_REGEX = Regex(
-            """(?:delivery|deliveries|shop\s*&\s*pay|package)\s*\(\s*(\d)\s*\)""",
+            """(?:delivery|deliveries|shop\s*(?:&|and)\s*pay|package|connect|courier)\s*\(\s*(\d)\s*\)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val UBER_TIME_MILE_PAIR_REGEX = Regex(
+            """(\d{1,3})\s*(?:min|mins|minute|minutes)\s*\(\s*(\d{1,3}(?:\.\d{1,2})?)\s*(?:mi|miles|mile)\s*\)""",
             RegexOption.IGNORE_CASE
         )
         private val PICKUP_COUNT_REGEX = Regex("""\b(\d)\s*pickups?\b""", RegexOption.IGNORE_CASE)
@@ -123,7 +127,12 @@ class OfferParser {
             """^\d{2,6}\s+[A-Za-z0-9.\s]+\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl|hwy|highway|rte|route|tpke|turnpike|pike|expy|loop|sq|ter|terrace|plz|plaza|ste|suite)\b""",
             RegexOption.IGNORE_CASE
         )
+        private val CROSS_STREET_REGEX = Regex(
+            """\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|ct|court|blvd|way|pkwy|pl|cir|trl|hwy|highway|rte|route|tpke|turnpike|pike|expy|loop|ter|terrace)\b[^,\n]{0,6}\s*(?:&|and|/)\s*[A-Za-z0-9.\s]{2,}""",
+            RegexOption.IGNORE_CASE
+        )
         private val CITY_STATE_ZIP_REGEX = Regex("""^[A-Za-z.\s]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$""")
+        private val CITY_STATE_NO_ZIP_REGEX = Regex("""^[A-Za-z.\s]{2,32},\s*[A-Z]{2}$""")
         private val GENERIC_CUSTOMER_DROPOFF_REGEX = Regex(
             """^(?:customer\s+drop-?off|customer\s+drop\s+off|drop-?off\s*#?\d*)$""",
             RegexOption.IGNORE_CASE
@@ -174,11 +183,14 @@ class OfferParser {
         val hasAddonMiles = ADDON_MILES_REGEX.containsMatchIn(normalized)
         // Guard against DoorDash/Uber map "+$1.00" Peak Pay / Surge badges falsely triggering add-on mode!
         val isAddOn = explicitAddOnHint ||
+            lower.contains("add delivery") ||
+            lower.contains("add to route") ||
             lower.contains("add to your route") ||
             lower.contains("add-on") ||
             lower.contains("on your route") ||
             lower.contains("additional delivery") ||
             lower.contains("additional order") ||
+            lower.contains("+1 delivery") ||
             (hasAddonPay && hasAddonMiles) ||
             (hasAddonMiles && !lower.contains("peak pay") && !lower.contains("promo"))
 
@@ -186,7 +198,7 @@ class OfferParser {
         val payoutExtraction = extractPayout(normalized, isAddOn)
 
         // 2. Mileage extraction + Incorrect OCR Mileage sanity validation (never invents if absent)
-        val mileageExtraction = extractMileage(normalized, isAddOn)
+        val mileageExtraction = extractMileage(normalized, isAddOn, platform)
 
         // 3. Shopping item & unit counts (parsed before duration fallback so items inform shopping time)
         val (itemCount, unitCount) = extractShoppingItemsAndUnits(normalized)
@@ -201,7 +213,7 @@ class OfferParser {
             (hasShoppingMerchant && !hasRestaurantKeywords)
 
         // 4. Duration extraction (accounts for shopping item workload when duration is not explicitly listed)
-        val extractedMinutes = extractMinutes(normalized)
+        val extractedMinutes = extractMinutes(normalized, platform)
         val estimatedMinutes = when {
             extractedMinutes != null && extractedMinutes in 2..240 -> extractedMinutes
             mileageExtraction.miles != null && mileageExtraction.miles > 0.0 -> {
@@ -325,7 +337,8 @@ class OfferParser {
             OrderRequirement.SIGNATURE_REQUIRED in requirements ||
                 OrderRequirement.ID_VERIFICATION in requirements -> DeliveryWorkflowType.SIGNATURE_DELIVERY
             isShopping -> DeliveryWorkflowType.SHOPPING_CHECKOUT
-            lower.contains("hand it to me") || lower.contains("hand to customer") || lower.contains("handoff") ->
+            lower.contains("hand it to me") || lower.contains("hand to customer") || lower.contains("handoff") ||
+                lower.contains("meet at door") || lower.contains("meet outside") ->
                 DeliveryWorkflowType.HANDOFF_DELIVERY
             OrderRequirement.PHOTO_REQUIRED in requirements -> DeliveryWorkflowType.PHOTO_DELIVERY
             else -> DeliveryWorkflowType.STANDARD
@@ -334,6 +347,10 @@ class OfferParser {
         val potentialAdditionalTip = payoutExtraction.hasPlusIndicator ||
             lower.contains("total will be higher") ||
             lower.contains("incl. tips") ||
+            lower.contains("includes expected tip") ||
+            lower.contains("incl. expected tip") ||
+            lower.contains("expected tip") ||
+            lower.contains("upfront tip") ||
             lower.contains("hidden tip") ||
             lower.contains("additional tip") ||
             lower.contains("est tip") ||
@@ -384,7 +401,9 @@ class OfferParser {
     }
 
     private fun detectPlatform(lower: String, hint: DeliveryPlatform): DeliveryPlatform = when {
-        lower.contains("ubereats") || lower.contains("uber eats") -> DeliveryPlatform.UBER_EATS
+        lower.contains("ubereats") || lower.contains("uber eats") || lower.contains("uber driver") ||
+            lower.contains("trip radar") || lower.contains("includes expected tip") || lower.contains("incl. expected tip") ->
+            DeliveryPlatform.UBER_EATS
         lower.contains("shipt") -> DeliveryPlatform.SHIPT
         lower.contains("doordash") || lower.contains("dasher") -> DeliveryPlatform.DOORDASH
         else -> hint
@@ -466,9 +485,15 @@ class OfferParser {
             // Strong positive offer-payout anchors (DoorDash, Uber Driver, Shipt)
             if (afterCtx.contains("guaranteed") || beforeCtx.contains("guaranteed") ||
                 afterCtx.contains("incl. tips") || afterCtx.contains("includes expected tip") ||
-                afterCtx.contains("total will be higher") || afterCtx.contains("total may be higher") ||
-                beforeCtx.contains("this offer") || afterCtx.contains("est. pay") || afterCtx.contains("est pay") ||
-                beforeCtx.contains("new order") || beforeCtx.contains("exclusive") || beforeCtx.contains("trip radar")
+                afterCtx.contains("incl. expected tip") || afterCtx.contains("expected tip") ||
+                afterCtx.contains("upfront tip") || afterCtx.contains("total will be higher") ||
+                afterCtx.contains("total may be higher") || beforeCtx.contains("this offer") ||
+                afterCtx.contains("est. pay") || afterCtx.contains("est pay") ||
+                beforeCtx.contains("new order") || beforeCtx.contains("exclusive") ||
+                beforeCtx.contains("trip radar") || beforeCtx.contains("delivery") ||
+                beforeCtx.contains("shop & pay") || beforeCtx.contains("shop and pay") ||
+                beforeCtx.contains("package") || afterCtx.contains("mi) total") ||
+                afterCtx.contains("mins (") || afterCtx.contains("min (")
             ) {
                 score += 60
             }
@@ -480,17 +505,22 @@ class OfferParser {
             }
             // Penalize promo / peak pay / surge / per-order pills
             if (nearCtx.contains("peak pay") || nearCtx.contains("promo") || nearCtx.contains("surge") ||
-                nearCtx.contains("bonus") || afterCtx.contains("/order") || afterCtx.contains("per order") ||
-                afterCtx.contains("extra")
+                nearCtx.contains("bonus") || nearCtx.contains("boost") || afterCtx.contains("/order") ||
+                afterCtx.contains("per order") || afterCtx.contains("extra")
             ) {
                 score -= 80
             }
-            // Penalize cumulative dash/day earnings totals & sub-line breakdowns when a main offer amount exists
-            if (beforeCtx.contains("this dash") || beforeCtx.contains("dash total") ||
-                beforeCtx.contains("today") || beforeCtx.contains("so far") ||
-                beforeCtx.contains("wallet") || beforeCtx.contains("balance")
+            // Penalize Uber Driver persistent top map earnings pill ("$48.20 Today's earnings" / "Last trip")
+            // as well as cumulative dash/day earnings totals & wallet balances (both before AND after the amount!)
+            if (nearCtx.contains("today's earnings") || nearCtx.contains("last trip") ||
+                nearCtx.contains("finding trips") || nearCtx.contains("you're online") ||
+                nearCtx.contains("uber pro") || nearCtx.contains("quest") ||
+                beforeCtx.contains("this dash") || beforeCtx.contains("dash total") ||
+                beforeCtx.contains("today") || afterCtx.contains("today's") ||
+                beforeCtx.contains("so far") || beforeCtx.contains("wallet") ||
+                beforeCtx.contains("balance")
             ) {
-                score -= 70
+                score -= 85
             }
             if (beforeCtx.contains("base pay") || beforeCtx.contains("customer tip") || beforeCtx.contains("doordash pay")) {
                 score -= 35
@@ -569,7 +599,11 @@ class OfferParser {
         val holdReason: String?
     )
 
-    private fun extractMileage(text: String, isAddOn: Boolean): MileageParseResult {
+    private fun extractMileage(
+        text: String,
+        isAddOn: Boolean,
+        platform: DeliveryPlatform = DeliveryPlatform.DOORDASH
+    ): MileageParseResult {
         if (!isAddOn) {
             // Prefer explicit "X.X mi total" or "(X.X mi) total" shown on DoorDash and Uber Eats
             TOTAL_MILES_REGEX.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { totalMiles ->
@@ -587,8 +621,21 @@ class OfferParser {
             )
         }
 
-        // Uber Eats 2-part distance format: e.g. "4 mins (0.8 mi) away" + "22 mins (5.1 mi) trip"
+        // Uber Driver 2-part distance format:
+        // e.g. "4 mins (0.8 mi) away" + "22 mins (5.1 mi) trip" OR two "X mins (Y.Y mi)" pickup+dropoff legs
         val lower = text.lowercase(Locale.US)
+        val uberPairs = if (!isAddOn && platform == DeliveryPlatform.UBER_EATS) {
+            UBER_TIME_MILE_PAIR_REGEX.findAll(text).toList()
+        } else {
+            emptyList()
+        }
+        if (uberPairs.size == 2) {
+            val leg1 = uberPairs[0].groupValues[2].toDoubleOrNull()
+            val leg2 = uberPairs[1].groupValues[2].toDoubleOrNull()
+            if (leg1 != null && leg2 != null && leg1 > 0.0 && leg2 > 0.0 && (leg1 + leg2) <= 85.0) {
+                return MileageParseResult(miles = leg1 + leg2, holdReason = null)
+            }
+        }
         if (!isAddOn && matches.size == 2 && (lower.contains("away") || lower.contains("pickup")) && (lower.contains("trip") || lower.contains("drop"))) {
             val part1 = matches[0].groupValues[2].toDoubleOrNull()
             val part2 = matches[1].groupValues[2].toDoubleOrNull()
@@ -659,7 +706,10 @@ class OfferParser {
         return 0 to 0
     }
 
-    private fun extractMinutes(text: String): Int? {
+    private fun extractMinutes(
+        text: String,
+        platform: DeliveryPlatform = DeliveryPlatform.DOORDASH
+    ): Int? {
         TOTAL_MINUTES_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { totalMin ->
             if (totalMin in 2..240) return totalMin
         }
@@ -674,6 +724,16 @@ class OfferParser {
             val mins = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
             val total = hrs * 60 + mins
             if (total in 2..240) return total
+        }
+        if (platform == DeliveryPlatform.UBER_EATS) {
+            val uberPairs = UBER_TIME_MILE_PAIR_REGEX.findAll(text).toList()
+            if (uberPairs.size == 2) {
+                val m1 = uberPairs[0].groupValues.getOrNull(1)?.toIntOrNull()
+                val m2 = uberPairs[1].groupValues.getOrNull(1)?.toIntOrNull()
+                if (m1 != null && m2 != null && (m1 + m2) in 2..240) {
+                    return m1 + m2
+                }
+            }
         }
         val minMatches = MINUTES_REGEX.findAll(text).toList()
         val lower = text.lowercase(Locale.US)
@@ -731,7 +791,12 @@ class OfferParser {
             "this dash so far", "continue dashing", "offers accepted", "total online time",
             "this offer", "doordash pay", "base pay", "customer tips", "contains a priority offer",
             "does not lower acceptance rate", "are you sure you want to decline", "dasher rewards",
-            "accept offer", "decline offer"
+            "accept offer", "decline offer",
+            "uber", "uber pro", "today's earnings", "last trip", "go online", "you're offline",
+            "boost+", "boost", "surge", "add delivery", "add to route", "additional delivery",
+            "includes upfront tip", "incl. expected tip", "upfront tip", "meet at door", "meet outside",
+            "verify order", "verify id", "pin code", "multiple pickups", "tap to match", "request",
+            "trip details", "see details", "no thanks", "skip", "pass", "courier"
         )
 
         val candidates = lines.filter { line ->
@@ -744,9 +809,12 @@ class OfferParser {
                 !SHOPPING_UNIQUE_TOTAL_REGEX.containsMatchIn(line) &&
                 !STACK_COUNT_REGEX.containsMatchIn(line) &&
                 !STOPS_COUNT_REGEX.containsMatchIn(line) &&
+                !UBER_PAREN_STACK_REGEX.containsMatchIn(line) &&
                 !TIME_WINDOW_LINE_REGEX.matches(line) &&
                 !STREET_ADDRESS_REGEX.containsMatchIn(line) &&
+                !CROSS_STREET_REGEX.containsMatchIn(line) &&
                 !CITY_STATE_ZIP_REGEX.matches(line) &&
+                !CITY_STATE_NO_ZIP_REGEX.matches(line) &&
                 !GENERIC_CUSTOMER_DROPOFF_REGEX.matches(line) &&
                 !line.all { it.isDigit() || it == ':' || it == '.' || it == '%' || it == ' ' } &&
                 ignoredExactOrPrefix.none { tok ->
