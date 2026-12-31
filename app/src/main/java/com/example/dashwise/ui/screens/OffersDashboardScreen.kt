@@ -112,10 +112,12 @@ fun OffersDashboardScreen(
     onResetStaleDelivery: () -> Unit,
     onMergeIntoActiveStack: (String) -> Unit = {},
     onPauseCompanionPlatform: (DeliveryPlatform, String) -> Unit = { _, _ -> },
+    onRestoreBackup: (() -> Unit)? = null,
     onOfferClick: (OfferEntity) -> Unit
 ) {
     val latestOffer = recentOffers.firstOrNull()
     var showEraseTodayDialog by remember { mutableStateOf(false) }
+    var dismissedRestoreHint by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -144,6 +146,66 @@ fun OffersDashboardScreen(
                 isPaused = settings.isPaused,
                 onTogglePause = onTogglePause
             )
+        }
+
+        // 2b. Fresh-install 1-tap Restore Backup hint
+        if (onRestoreBackup != null &&
+            !dismissedRestoreHint &&
+            recentOffers.isEmpty() &&
+            activeSession == null &&
+            todaySummary.grossEarnings == 0.0
+        ) {
+            item {
+                MidnightCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("restore_backup_prompt_card"),
+                    borderColor = DashCyan.copy(alpha = 0.45f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "RESTORE PREVIOUS DATA",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = DashCyan
+                        )
+                        Text(
+                            text = "Installed a fresh build? Restore your saved rules, profiles, settings, and earnings from Downloads/DashWise/dashwise_auto_backup.json.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MidnightTextSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRestoreBackup,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("btn_offers_restore_backup"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = DashCyan,
+                                    contentColor = MidnightBackground
+                                )
+                            ) {
+                                Text("Restore Backup", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { dismissedRestoreHint = true },
+                                modifier = Modifier.height(48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MidnightOutline)
+                            ) {
+                                Text("Dismiss", color = MidnightTextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 3. Quick On-Device OCR Capture Action

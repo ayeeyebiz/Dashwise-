@@ -52,6 +52,9 @@ interface OfferDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(offer: OfferEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(offers: List<OfferEntity>)
+
     @Update
     suspend fun update(offer: OfferEntity)
 
@@ -87,6 +90,9 @@ interface DeliveryStopDao {
 
     @Query("SELECT * FROM delivery_stops ORDER BY sessionId, stopIndex ASC")
     fun observeAllStops(): Flow<List<DeliveryStopEntity>>
+
+    @Query("SELECT * FROM delivery_stops ORDER BY sessionId, stopIndex ASC")
+    suspend fun getAllStopsSnapshot(): List<DeliveryStopEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(stops: List<DeliveryStopEntity>)
@@ -160,6 +166,9 @@ interface EarningsAdjustmentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(adjustment: EarningsAdjustmentEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(adjustments: List<EarningsAdjustmentEntity>)
+
     @Query("DELETE FROM earnings_adjustments WHERE id = :id")
     suspend fun deleteById(id: String)
 
@@ -225,6 +234,9 @@ interface MerchantObservationDao {
 
     @Insert
     suspend fun insert(observation: MerchantObservationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(observations: List<MerchantObservationEntity>)
 
     @Query("DELETE FROM merchant_observations WHERE offerId = :offerId")
     suspend fun deleteForOffer(offerId: String)

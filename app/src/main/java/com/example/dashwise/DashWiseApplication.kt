@@ -6,6 +6,7 @@ import com.example.dashwise.addon.AddonOrderManager
 import com.example.dashwise.automation.AutomationStateMachine
 import com.example.dashwise.capture.OfferSoundAlertManager
 import com.example.dashwise.capture.PlatformAdapterRegistry
+import com.example.dashwise.data.DashWiseBackupManager
 import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.DashWiseDatabase
@@ -26,6 +27,11 @@ class AppContainer(context: Context) {
     val database: DashWiseDatabase = DashWiseDatabase.build(appContext)
     val repository: DashWiseRepository = DashWiseRepository(database)
     val settingsDataStore: SettingsDataStore = SettingsDataStore(appContext)
+    val backupManager: DashWiseBackupManager = DashWiseBackupManager(
+        context = appContext,
+        repository = repository,
+        settingsStore = settingsDataStore
+    )
 
     val ocrEngine: MlKitOcrEngine = MlKitOcrEngine()
     val offerParser: OfferParser = OfferParser()

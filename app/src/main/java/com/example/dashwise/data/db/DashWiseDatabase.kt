@@ -148,6 +148,7 @@ abstract class DashWiseDatabase : RoomDatabase() {
                 DashWiseDatabase::class.java,
                 DATABASE_NAME
             )
+                .setJournalMode(JournalMode.TRUNCATE)
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }

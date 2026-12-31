@@ -8,8 +8,8 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val baseVersionCode = 3
-val baseVersionName = "1.1.1"
+val baseVersionCode = 100
+val baseVersionName = "1.1.2"
 val ciVersionCode = (project.findProperty("dashwiseVersionCode") as String?)?.toIntOrNull()
 val ciVersionName = (project.findProperty("dashwiseVersionName") as String?)?.takeIf { it.isNotBlank() }
 

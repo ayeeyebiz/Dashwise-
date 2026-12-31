@@ -28,29 +28,42 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,8 +76,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.dashwise.data.BackupStatus
 import com.example.dashwise.data.db.DiagnosticSessionEntity
 import com.example.dashwise.data.db.LifecycleEventEntity
 import com.example.dashwise.model.AutomationMode
@@ -88,6 +104,7 @@ import com.example.ui.theme.MidnightTextSecondary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun LiveSetupScreen(
@@ -104,7 +121,11 @@ fun LiveSetupScreen(
     onEndDiagnosticSession: () -> Unit,
     onCopyDiagnosticReport: (DiagnosticSessionEntity) -> Unit,
     onPreviewAutoAcceptSound: () -> Unit = {},
-    onPreviewAutoDeclineSound: () -> Unit = {}
+    onPreviewAutoDeclineSound: () -> Unit = {},
+    backupStatus: BackupStatus = BackupStatus(),
+    onBackupNow: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onRestoreBackup: () -> Unit = {}
 ) {
     var showPerformanceMonitor by remember { mutableStateOf(false) }
 
@@ -421,6 +442,8 @@ fun LiveSetupScreen(
                     Column {
                         var isDraggingVolume by remember { mutableStateOf(false) }
                         var volumeSlider by remember { mutableFloatStateOf(settings.soundVolume.coerceIn(0f, 1f)) }
+                        var showVolumeInputDialog by remember { mutableStateOf(false) }
+                        var volumeInputText by remember { mutableStateOf("") }
                         LaunchedEffect(settings.soundVolume, isDraggingVolume) {
                             if (!isDraggingVolume) {
                                 volumeSlider = settings.soundVolume.coerceIn(0f, 1f)
@@ -428,29 +451,163 @@ fun LiveSetupScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Alert sound volume", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
-                            Text("${(volumeSlider * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+                            Surface(
+                                onClick = {
+                                    volumeInputText = (volumeSlider * 100f).roundToInt().toString()
+                                    showVolumeInputDialog = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MidnightCardElevated,
+                                border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("badge_sound_volume")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${(volumeSlider * 100f).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = DashGreen,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Type exact alert sound volume",
+                                        tint = DashGreen.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
                         }
-                        Slider(
-                            value = volumeSlider,
-                            onValueChange = { v ->
-                                isDraggingVolume = true
-                                volumeSlider = v.coerceIn(0f, 1f)
-                            },
-                            onValueChangeFinished = {
-                                isDraggingVolume = false
-                                val committed = volumeSlider
-                                onUpdateSettings { it.copy(soundVolume = committed) }
-                            },
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = DashGreen,
-                                activeTrackColor = DashGreen,
-                                inactiveTrackColor = MidnightCardElevated
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val next = ((volumeSlider * 20f).roundToInt() - 1).coerceIn(0, 20) / 20f
+                                    volumeSlider = next
+                                    onUpdateSettings { it.copy(soundVolume = next) }
+                                },
+                                enabled = volumeSlider > 0f,
+                                modifier = Modifier.testTag("btn_volume_minus")
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MidnightCardElevated,
+                                    border = BorderStroke(1.dp, MidnightOutline)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Remove,
+                                        contentDescription = "Decrease alert sound volume",
+                                        tint = if (volumeSlider > 0f) MidnightTextPrimary else MidnightTextMuted,
+                                        modifier = Modifier.padding(6.dp).size(18.dp)
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = volumeSlider,
+                                onValueChange = { v ->
+                                    isDraggingVolume = true
+                                    volumeSlider = v.coerceIn(0f, 1f)
+                                },
+                                onValueChangeFinished = {
+                                    isDraggingVolume = false
+                                    val committed = volumeSlider
+                                    onUpdateSettings { it.copy(soundVolume = committed) }
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).testTag("slider_sound_volume"),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = DashGreen,
+                                    activeTrackColor = DashGreen,
+                                    inactiveTrackColor = MidnightCardElevated
+                                )
                             )
-                        )
+                            IconButton(
+                                onClick = {
+                                    val next = ((volumeSlider * 20f).roundToInt() + 1).coerceIn(0, 20) / 20f
+                                    volumeSlider = next
+                                    onUpdateSettings { it.copy(soundVolume = next) }
+                                },
+                                enabled = volumeSlider < 1f,
+                                modifier = Modifier.testTag("btn_volume_plus")
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MidnightCardElevated,
+                                    border = BorderStroke(1.dp, MidnightOutline)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "Increase alert sound volume",
+                                        tint = if (volumeSlider < 1f) MidnightTextPrimary else MidnightTextMuted,
+                                        modifier = Modifier.padding(6.dp).size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (showVolumeInputDialog) {
+                            val commitVolume = {
+                                val pct = volumeInputText.trim().toIntOrNull()?.coerceIn(0, 100)
+                                if (pct != null) {
+                                    val next = pct / 100f
+                                    volumeSlider = next
+                                    onUpdateSettings { it.copy(soundVolume = next) }
+                                }
+                                showVolumeInputDialog = false
+                            }
+                            AlertDialog(
+                                onDismissRequest = { showVolumeInputDialog = false },
+                                containerColor = MidnightCard,
+                                title = { Text("Alert sound volume", color = MidnightTextPrimary) },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Enter a value between 0 and 100%",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MidnightTextSecondary
+                                        )
+                                        OutlinedTextField(
+                                            value = volumeInputText,
+                                            onValueChange = { raw -> volumeInputText = raw.filter { it.isDigit() } },
+                                            singleLine = true,
+                                            label = { Text("Volume (%)") },
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Number,
+                                                imeAction = ImeAction.Done
+                                            ),
+                                            keyboardActions = KeyboardActions(onDone = { commitVolume() }),
+                                            modifier = Modifier.fillMaxWidth().testTag("volume_numeric_input_field")
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = commitVolume,
+                                        enabled = volumeInputText.trim().toIntOrNull() != null,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = DashGreen,
+                                            contentColor = MidnightBackground
+                                        ),
+                                        modifier = Modifier.testTag("btn_volume_numeric_apply")
+                                    ) {
+                                        Text("Apply", fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showVolumeInputDialog = false }) {
+                                        Text("Cancel", color = MidnightTextSecondary)
+                                    }
+                                }
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -487,6 +644,98 @@ fun LiveSetupScreen(
                         checked = settings.diagnosticRecordingEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(diagnosticRecordingEnabled = v) } }
                     )
+                }
+            }
+        }
+
+        // 3b. Automatic Data Retention & Local Backup / Restore
+        item {
+            val backupFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+            MidnightCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("data_backup_card"),
+                borderColor = DashGreen.copy(alpha = 0.35f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Backup,
+                                contentDescription = null,
+                                tint = DashGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "DATA RETENTION & AUTO-BACKUP",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = DashGreen
+                            )
+                        }
+                        StatusPill(
+                            text = if (backupStatus.lastBackupAt != null) "SAVED" else "AUTO ON",
+                            color = DashGreen
+                        )
+                    }
+                    Text(
+                        text = if (backupStatus.lastBackupAt != null) {
+                            "Auto-synced ${backupFmt.format(Date(backupStatus.lastBackupAt))} • ${backupStatus.profileCount} profiles, ${backupStatus.offerCount} orders saved to ${backupStatus.locationLabel}."
+                        } else {
+                            "Android Auto Backup + automatic mirror to Downloads/DashWise/dashwise_auto_backup.json keep your profiles, rules, settings, and earnings safe across app updates and reinstalls."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onBackupNow,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("btn_backup_now"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.65f))
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, tint = DashGreen, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Backup Now", color = DashGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = onRestoreBackup,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("btn_restore_backup"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DashCyan,
+                                contentColor = MidnightBackground
+                            )
+                        ) {
+                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restore", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_export_backup"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MidnightOutline)
+                    ) {
+                        Text("Export Backup Copy to Custom Folder", color = MidnightTextPrimary)
+                    }
                 }
             }
         }

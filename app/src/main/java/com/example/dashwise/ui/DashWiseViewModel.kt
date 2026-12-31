@@ -94,8 +94,10 @@ class DashWiseViewModel(
     private val daiEngine = container.adaptiveIntelligence
     private val soundManager = container.soundAlertManager
     private val liveCoordinator = container.liveCoordinator
+    private val backupManager = container.backupManager
 
     val liveServiceStatus = liveCoordinator.serviceStatus
+    val backupStatus = backupManager.backupStatus
 
     val settings: StateFlow<DashWiseSettings> = settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashWiseSettings())
@@ -283,6 +285,7 @@ class DashWiseViewModel(
         viewModelScope.launch {
             repository.ensureDefaultProfilesSeeded()
             repository.purgeSimulatedOrders()
+            reconcileAutomationModeAndSelectedProfile()
             val seeded = repository.getAllProfilesSnapshot()
             if (seeded.isNotEmpty() && pendingProfileMutations.get() == 0) {
                 _profilesState.value = seeded
@@ -295,7 +298,30 @@ class DashWiseViewModel(
                 }
             }
         }
+        // Automatically mirror profiles, rules, settings, offers, adjustments & DAI to
+        // Downloads/DashWise/dashwise_auto_backup.json whenever user data changes (debounced 2s).
+        viewModelScope.launch {
+            var autoBackupJob: kotlinx.coroutines.Job? = null
+            combine(
+                repository.allProfiles,
+                repository.allOffers,
+                repository.allAdjustments,
+                repository.allMerchantObservations,
+                settingsStore.settingsFlow
+            ) { profiles, offers, adjustments, observations, currentSettings ->
+                "${profiles.hashCode()}|${offers.size}:${offers.firstOrNull()?.updatedAtKey()}|${adjustments.size}|${observations.size}|${currentSettings.hashCode()}"
+            }.collect {
+                autoBackupJob?.cancel()
+                autoBackupJob = viewModelScope.launch {
+                    kotlinx.coroutines.delay(2_000L)
+                    backupManager.autoBackupToDownloads(force = false)
+                }
+            }
+        }
     }
+
+    private fun OfferEntity.updatedAtKey(): String =
+        "$id:$status:$effectivePayout:$isHistoryCleared:${completedAt ?: 0L}"
 
     fun clearBanner() {
         _statusBannerMessage.value = null
@@ -1066,6 +1092,39 @@ class DashWiseViewModel(
         }
     }
 
+    /**
+     * Guarantees DataStore's `automationMode` and the selected profile's `autoAcceptEnabled` /
+     * `autoDeclineEnabled` switches never silently disagree after startup, profile deletion,
+     * or backup restore (which would otherwise cause RuleEvaluator to block automation).
+     */
+    private suspend fun reconcileAutomationModeAndSelectedProfile() {
+        profilePersistMutex.withLock {
+            val active = repository.getSelectedProfileOrDefault()
+            val currentSettings = settingsStore.settingsFlow.first()
+            val profileHasAuto = active.autoAcceptEnabled || active.autoDeclineEnabled
+            val modeHasAuto = currentSettings.automationMode == AutomationMode.AUTO_ACCEPT ||
+                currentSettings.automationMode == AutomationMode.AUTO_DECLINE ||
+                currentSettings.automationMode == AutomationMode.FULL_AUTOMATION
+
+            when {
+                profileHasAuto -> {
+                    syncAutomationModeWithProfile(active, unpauseIfEnabled = false)
+                }
+                modeHasAuto -> {
+                    val aligned = when (currentSettings.automationMode) {
+                        AutomationMode.AUTO_ACCEPT -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = false)
+                        AutomationMode.AUTO_DECLINE -> active.copy(autoAcceptEnabled = false, autoDeclineEnabled = true)
+                        AutomationMode.FULL_AUTOMATION -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = true)
+                        else -> active
+                    }
+                    if (aligned != active) {
+                        repository.saveProfile(aligned.copy(updatedAt = System.currentTimeMillis()))
+                    }
+                }
+            }
+        }
+    }
+
     // Rule Profiles
     fun selectProfile(profileId: String) {
         var newlySelected: RuleProfileEntity? = null
@@ -1182,6 +1241,7 @@ class DashWiseViewModel(
                 profilePersistMutex.withLock {
                     val created = repository.createProfile(name, base)
                     repository.selectProfile(created.id)
+                    syncAutomationModeWithProfile(created, unpauseIfEnabled = false)
                     _statusBannerMessage.value = "Created profile '${created.name}'"
                 }
             } finally {
@@ -1199,6 +1259,7 @@ class DashWiseViewModel(
                 profilePersistMutex.withLock {
                     val copy = repository.duplicateProfile(profile)
                     repository.selectProfile(copy.id)
+                    syncAutomationModeWithProfile(copy, unpauseIfEnabled = false)
                     _statusBannerMessage.value = "Duplicated '${profile.name}'"
                 }
             } finally {
@@ -1236,6 +1297,10 @@ class DashWiseViewModel(
             try {
                 profilePersistMutex.withLock {
                     val deleted = repository.deleteProfile(profile)
+                    if (deleted) {
+                        val active = repository.getSelectedProfileOrDefault()
+                        syncAutomationModeWithProfile(active, unpauseIfEnabled = false)
+                    }
                     _statusBannerMessage.value = if (deleted) "Deleted '${profile.name}'" else "At least one profile must remain"
                 }
             } finally {
@@ -1357,6 +1422,48 @@ class DashWiseViewModel(
 
     fun pauseCompanionPlatform(activePlatform: DeliveryPlatform, sessionId: String? = null) {
         liveCoordinator.pauseCompanionPlatformNow(activePlatform, sessionId)
+    }
+
+    fun backupDataNow() {
+        viewModelScope.launch {
+            val status = backupManager.autoBackupToDownloads(force = true)
+            _statusBannerMessage.value = if (status.lastError == null) {
+                "Saved backup (${status.profileCount} profiles, ${status.offerCount} orders) to ${status.locationLabel}"
+            } else {
+                "Backup failed: ${status.lastError}"
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { backupManager.exportBackupToUri(uri) }
+                .onSuccess { status ->
+                    _statusBannerMessage.value =
+                        "Exported backup (${status.profileCount} profiles, ${status.offerCount} orders)"
+                }
+                .onFailure { err ->
+                    _statusBannerMessage.value = "Export failed: ${err.message ?: "Unable to save file"}"
+                }
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { backupManager.restoreFromUri(uri) }
+                .onSuccess { summary ->
+                    reconcileAutomationModeAndSelectedProfile()
+                    val refreshed = repository.getAllProfilesSnapshot()
+                    if (refreshed.isNotEmpty()) {
+                        _profilesState.value = refreshed
+                    }
+                    _statusBannerMessage.value =
+                        "Restored ${summary.profileCount} profiles, ${summary.offerCount} orders, ${summary.adjustmentCount} adjustments"
+                }
+                .onFailure { err ->
+                    _statusBannerMessage.value = "Restore failed: ${err.message ?: "Invalid backup file"}"
+                }
+        }
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

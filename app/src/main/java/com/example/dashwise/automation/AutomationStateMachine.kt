@@ -55,7 +55,7 @@ class AutomationStateMachine(
     private val declineVerificationIntervalMs: Long = 1_800L,
     private val transitionPollIntervalMs: Long = 250L,
     private val confirmDialogWaitMs: Long = 2_250L,
-    private val acceptTransitionWaitMs: Long = 2_500L,
+    private val acceptTransitionWaitMs: Long = 3_500L,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     @Volatile
@@ -225,7 +225,7 @@ class AutomationStateMachine(
 
         val tapAt = clock()
         val dispatched = bridge.dispatchTap(acceptControl)
-        timeline += "TAP" to "Dispatched Accept tap once ('${acceptControl.label}', success=$dispatched)"
+        timeline += "TAP" to "Dispatched Accept tap once ('${acceptControl.label}', id=${acceptControl.controlId}, ${acceptControl.boundsWidth}x${acceptControl.boundsHeight}, success=$dispatched)"
         if (!dispatched) {
             return AutomationExecutionResult(
                 finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
@@ -342,7 +342,7 @@ class AutomationStateMachine(
         val tapAt = clock()
         val dispatched = bridge.dispatchTap(declineControl)
         var dispatchCount = 1
-        timeline += "TAP" to "Dispatched Decline tap once ('${declineControl.label}', success=$dispatched)"
+        timeline += "TAP" to "Dispatched Decline tap once ('${declineControl.label}', id=${declineControl.controlId}, ${declineControl.boundsWidth}x${declineControl.boundsHeight}, success=$dispatched)"
         if (!dispatched) {
             return AutomationExecutionResult(
                 finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
@@ -442,7 +442,7 @@ class AutomationStateMachine(
             confirmDispatchedAt = clock()
             val confirmOk = bridge.dispatchTap(confirmControl)
             dispatchCount += 1
-            timeline += "DECLINE_CONFIRM" to "Dispatched decline confirmation once ('${confirmControl.label}', success=$confirmOk)"
+            timeline += "DECLINE_CONFIRM" to "Dispatched decline confirmation once ('${confirmControl.label}', id=${confirmControl.controlId}, ${confirmControl.boundsWidth}x${confirmControl.boundsHeight}, success=$confirmOk)"
             if (!confirmOk) {
                 return AutomationExecutionResult(
                     finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,

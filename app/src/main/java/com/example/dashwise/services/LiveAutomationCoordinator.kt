@@ -221,6 +221,12 @@ class LiveAutomationCoordinator(
         )
     }
 
+    fun ensureAccessibilityServiceAttached(access: LivePlatformHardwareAccess) {
+        if (hardwareAccess !== access || !_serviceStatus.value.accessibilityConnected) {
+            onAccessibilityServiceConnected(access)
+        }
+    }
+
     fun onAccessibilityServiceDisconnected() {
         hardwareAccess = null
         hideAllOverlays()
@@ -543,7 +549,7 @@ class LiveAutomationCoordinator(
                         }
                         append(ocrRes.text)
                     }.trim()
-                    val synthesizedControls = synthesizeControlsFromOcrLines(ocrRes.lines)
+                    val synthesizedControls = synthesizeControlsFromOcrLines(ocrRes.lines, snapshot.packageName)
                     snapshot.copy(
                         screenText = mergedText,
                         controls = snapshot.controls + synthesizedControls,
@@ -565,7 +571,10 @@ class LiveAutomationCoordinator(
         }
     }
 
-    private fun synthesizeControlsFromOcrLines(lines: List<OcrTextLine>): List<CapturedControlNode> {
+    private fun synthesizeControlsFromOcrLines(
+        lines: List<OcrTextLine>,
+        packageName: String
+    ): List<CapturedControlNode> {
         if (lines.isEmpty()) return emptyList()
         val result = mutableListOf<CapturedControlNode>()
         lines.forEachIndexed { idx, line ->
@@ -622,7 +631,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
                 isDeclineButton -> result.add(
@@ -634,7 +644,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
                 isStopRequestsButton -> result.add(
@@ -646,7 +657,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
                 isGoOfflineButton -> result.add(
@@ -658,7 +670,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
                 isPauseDashButton -> result.add(
@@ -670,7 +683,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
                 isResumeButton -> result.add(
@@ -682,7 +696,8 @@ class LiveAutomationCoordinator(
                         boundsLeft = line.left,
                         boundsTop = line.top,
                         boundsRight = line.right,
-                        boundsBottom = line.bottom
+                        boundsBottom = line.bottom,
+                        packageName = packageName
                     )
                 )
             }
@@ -860,7 +875,15 @@ class LiveAutomationCoordinator(
         adapter: com.example.dashwise.capture.PlatformAdapter
     ): PlatformActionBridge {
         if (adapter.platform != DeliveryPlatform.UBER_EATS) {
-            return access
+            return object : PlatformActionBridge {
+                override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
+                    return access.readCurrentSnapshotForPlatform(adapter.platform)
+                }
+
+                override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                    return access.dispatchTap(control)
+                }
+            }
         }
         return object : PlatformActionBridge {
             override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
@@ -1074,7 +1097,8 @@ class LiveAutomationCoordinator(
                     OfferStatus.OFFER_VERIFIED,
                     OfferStatus.NEEDS_REVIEW
                 )
-                if (isStillActionable && upgradedRating != null && !upgradedRating.isRatingWithheld) {
+                val automationInFlight = activeAutomationJob?.isActive == true
+                if (isStillActionable && !automationInFlight && upgradedRating != null && !upgradedRating.isRatingWithheld) {
                     val ruleEval = ruleEvaluator.evaluate(
                         parsed = parsed,
                         rating = upgradedRating,
@@ -1083,7 +1107,6 @@ class LiveAutomationCoordinator(
                         isReliablyLinkedAddOn = isAddOnContext
                     )
                     val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) &&
-                        activeAutomationJob?.isActive != true &&
                         (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
                             ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE)
                     val upgradedSummary = if (isAddOnContext && activeSession != null) {

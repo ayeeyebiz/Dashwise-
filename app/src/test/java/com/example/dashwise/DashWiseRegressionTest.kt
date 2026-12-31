@@ -21,6 +21,9 @@ import com.example.dashwise.capture.UberEatsAdapter
 import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.DashWiseDatabase
+import com.example.dashwise.data.db.DeliveryStopEntity
+import com.example.dashwise.data.db.EarningsAdjustmentEntity
+import com.example.dashwise.data.db.MerchantObservationEntity
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.diagnostics.PerformanceMonitor
@@ -4125,7 +4128,380 @@ class DashWiseRegressionTest {
             safetyLaunched
         )
     }
+
+    @Test
+    fun test60_losslessBackupAndRestorePreservesAllDataAcrossReinstall() = runTest {
+        val settingsStore = SettingsDataStore(context)
+        val sourceBackup = com.example.dashwise.data.DashWiseBackupManager(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore
+        )
+
+        // 1. Customize profiles, sliders, optional filters, settings, offers, stops, adjustments & DAI observations
+        val customProfile = repository.createProfile("Dinner Rush Custom", repository.getSelectedProfileOrDefault())
+        repository.saveProfile(
+            customProfile.copy(
+                autoAcceptEnabled = true,
+                autoDeclineEnabled = true,
+                autoAcceptMinScore = 84,
+                autoDeclineBelowScore = 62,
+                deliveryTargetHourly = 28.5,
+                deliveryTargetDollarsPerMile = 2.45,
+                customRatingBalanceEnabled = true,
+                deliveryWeightHourly = 45,
+                deliveryWeightMileage = 35,
+                deliveryWeightPayout = 15,
+                deliveryWeightFuel = 5,
+                filterMinPayout = 7.50,
+                filterMaxListedDistance = 8.0
+            )
+        )
+        repository.selectProfile(customProfile.id)
+
+        settingsStore.updateSettings {
+            it.copy(
+                automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
+                autoPauseDoorDashOnUber = true,
+                autoStopUberOnDoorDash = true,
+                autoResumeOtherAppAfterDelivery = true,
+                soundVolume = 0.65f,
+                dailyEarningsGoal = 275.0
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val sampleOffer = OfferEntity(
+            id = "offer_backup_1",
+            anonymousOrderId = "ORD-BK-1",
+            fingerprint = "fp_backup_1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Sonic Drive-In",
+            merchantLocationId = "sonic_chester",
+            offeredPayout = 11.75,
+            verifiedFinalPayout = 13.25,
+            additionalTip = 2.00,
+            listedMileage = 3.6,
+            estimatedMinutes = 16,
+            smartRating = 91,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 3.26,
+            estimatedHourly = 44.06,
+            estimatedExpense = 1.26,
+            estimatedProfit = 10.49,
+            status = OfferStatus.EARNINGS_RECONCILED,
+            notes = "Fast pickup",
+            createdAt = now - 600_000L,
+            completedAt = now - 120_000L
+        )
+        repository.upsertOffer(sampleOffer)
+        repository.upsertStops(
+            listOf(
+                DeliveryStopEntity(
+                    id = "stop_backup_1",
+                    sessionId = sampleOffer.id,
+                    stopIndex = 0,
+                    merchantName = "Sonic Drive-In",
+                    customerLabel = "Customer 1",
+                    status = StopStatus.DELIVERED,
+                    completedAt = now - 120_000L,
+                    sourceOfferId = sampleOffer.id
+                )
+            )
+        )
+        repository.addEarningsAdjustment(
+            EarningsAdjustmentEntity(
+                id = "adj_backup_1",
+                amount = 5.00,
+                dateEpochMillis = now,
+                merchantName = "Peak Pay Bonus",
+                reason = "Promo bonus",
+                createdAt = now
+            )
+        )
+        repository.recordMerchantObservation(
+            MerchantObservationEntity(
+                offerId = sampleOffer.id,
+                merchantName = "Sonic Drive-In",
+                merchantLocationId = "sonic_chester",
+                dayOfWeek = 3,
+                hourOfDay = 18,
+                waitSeconds = 210,
+                isShopping = false,
+                estimatedMinutes = 16,
+                actualMinutes = 14,
+                offeredPayout = 11.75,
+                finalPayout = 13.25,
+                listedMileage = 3.6,
+                observedAt = now - 120_000L
+            )
+        )
+
+        assertTrue("Populated install must be recognized as having meaningful user data", sourceBackup.hasMeaningfulUserData())
+        val backupJson = sourceBackup.createBackupJson()
+
+        // 2. Simulate a completely fresh reinstall with a brand-new empty Room database + reset settings
+        val freshDb = DashWiseDatabase.buildInMemory(context)
+        try {
+            val freshRepo = DashWiseRepository(freshDb)
+            freshRepo.ensureDefaultProfilesSeeded()
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+
+            val freshBackup = com.example.dashwise.data.DashWiseBackupManager(
+                context = context,
+                repository = freshRepo,
+                settingsStore = settingsStore
+            )
+            assertFalse(
+                "Brand-new empty reinstall must NOT report meaningful user data (so auto-backup never overwrites prior backup)",
+                freshBackup.hasMeaningfulUserData()
+            )
+
+            // 3. Restore from JSON snapshot and verify every single entity & setting survived 100%
+            val summary = freshBackup.restoreFromJson(backupJson)
+            assertTrue(summary.settingsRestored)
+            assertEquals(3, summary.profileCount)
+            assertEquals(1, summary.offerCount)
+            assertEquals(1, summary.stopCount)
+            assertEquals(1, summary.adjustmentCount)
+            assertEquals(1, summary.observationCount)
+
+            val restoredSelected = freshRepo.getSelectedProfileOrDefault()
+            assertEquals("Dinner Rush Custom", restoredSelected.name)
+            assertTrue(restoredSelected.autoAcceptEnabled)
+            assertEquals(84, restoredSelected.autoAcceptMinScore)
+            assertEquals(62, restoredSelected.autoDeclineBelowScore)
+            assertEquals(28.5, restoredSelected.deliveryTargetHourly, 0.01)
+            assertEquals(2.45, restoredSelected.deliveryTargetDollarsPerMile, 0.01)
+            assertEquals(45, restoredSelected.deliveryWeightHourly)
+            assertEquals(7.50, restoredSelected.filterMinPayout!!, 0.01)
+            assertEquals(8.0, restoredSelected.filterMaxListedDistance!!, 0.01)
+
+            val restoredOffer = freshRepo.getOfferById("offer_backup_1")
+            assertNotNull(restoredOffer)
+            assertEquals("Sonic Drive-In", restoredOffer!!.merchantName)
+            assertEquals(15.25, restoredOffer.effectivePayout, 0.01)
+            assertEquals("Fast pickup", restoredOffer.notes)
+
+            val restoredStops = freshRepo.getStopsForSession("offer_backup_1")
+            assertEquals(1, restoredStops.size)
+            assertEquals(StopStatus.DELIVERED, restoredStops.first().status)
+
+            val restoredAdjustments = freshRepo.getAllAdjustments()
+            assertEquals(1, restoredAdjustments.size)
+            assertEquals(5.00, restoredAdjustments.first().amount, 0.01)
+
+            val restoredObs = freshRepo.getAllMerchantObservations()
+            assertEquals(1, restoredObs.size)
+            assertEquals(210, restoredObs.first().waitSeconds)
+
+            val restoredSettings = settingsStore.settingsFlow.first()
+            assertEquals(com.example.dashwise.model.AutomationMode.FULL_AUTOMATION, restoredSettings.automationMode)
+            assertTrue(restoredSettings.autoPauseDoorDashOnUber)
+            assertTrue(restoredSettings.autoStopUberOnDoorDash)
+            assertTrue(restoredSettings.autoResumeOtherAppAfterDelivery)
+            assertEquals(0.65f, restoredSettings.soundVolume, 0.01f)
+            assertEquals(275.0, restoredSettings.dailyEarningsGoal, 0.01)
+        } finally {
+            freshDb.close()
+        }
+    }
+
+    @Test
+    fun outerClickableContainerWrappersNeverStealCompactAcceptOrDeclineButtons() {
+        val dd = DoorDashAdapter()
+        val offerSnapshot = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "McDonald's\n$4.25 (incl. tips)\n6.8 mi\n22 min\nDecline\nAccept 0:34",
+            controls = listOf(
+                // Pre-order DFS outer clickable containers appear FIRST with huge screen/sheet bounds
+                CapturedControlNode(
+                    controlId = "node_4",
+                    label = "Decline",
+                    isClickable = true,
+                    isEnabled = true,
+                    boundsLeft = 0,
+                    boundsTop = 0,
+                    boundsRight = 1080,
+                    boundsBottom = 700,
+                    packageName = DeliveryPlatform.DOORDASH.packageName
+                ),
+                CapturedControlNode(
+                    controlId = "node_6",
+                    label = "McDonald's $4.25 6.8 mi Accept 0:34",
+                    isClickable = true,
+                    isEnabled = true,
+                    boundsLeft = 0,
+                    boundsTop = 1200,
+                    boundsRight = 1080,
+                    boundsBottom = 2350,
+                    packageName = DeliveryPlatform.DOORDASH.packageName
+                ),
+                // Actual compact buttons appear deeper in DFS
+                CapturedControlNode(
+                    controlId = "com.doordash.driverapp:id/btn_decline",
+                    label = "Decline",
+                    isClickable = true,
+                    isEnabled = true,
+                    boundsLeft = 830,
+                    boundsTop = 132,
+                    boundsRight = 1044,
+                    boundsBottom = 228,
+                    packageName = DeliveryPlatform.DOORDASH.packageName
+                ),
+                CapturedControlNode(
+                    controlId = "com.doordash.driverapp:id/btn_accept",
+                    label = "Accept 0:34",
+                    isClickable = true,
+                    isEnabled = true,
+                    boundsLeft = 48,
+                    boundsTop = 2040,
+                    boundsRight = 1032,
+                    boundsBottom = 2196,
+                    packageName = DeliveryPlatform.DOORDASH.packageName
+                )
+            )
+        )
+
+        val pickedDecline = dd.findDeclineControl(offerSnapshot)
+        val pickedAccept = dd.findAcceptControl(offerSnapshot)
+
+        assertNotNull(pickedDecline)
+        assertEquals("com.doordash.driverapp:id/btn_decline", pickedDecline!!.controlId)
+        assertFalse("Picked Decline control must be compact, never an oversized wrapper", pickedDecline.isOversizedContainer)
+
+        assertNotNull(pickedAccept)
+        assertEquals("com.doordash.driverapp:id/btn_accept", pickedAccept!!.controlId)
+        assertFalse("Picked Accept control must be compact, never an oversized wrapper", pickedAccept.isOversizedContainer)
+    }
+
+    @Test
+    fun doorDashAutoDeclineAndAutoAcceptSucceedWithWrappersCountdownAndMultiWindowSheet() = runTest {
+        val dd = DoorDashAdapter()
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 10L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 60L,
+            acceptTransitionWaitMs = 60L
+        )
+
+        // --- A. Auto Decline with outer wrapper + multi-window confirmation sheet (underlying Accept still visible!) ---
+        val declineOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Burger King\n$3.50\n7.4 mi\n24 min\nDecline\nAccept 0:29",
+            controls = listOf(
+                CapturedControlNode("node_2", "Decline", true, true, 0, 0, 1080, 900, DeliveryPlatform.DOORDASH.packageName),
+                CapturedControlNode("dd_decline_btn", "Decline", true, true, 840, 140, 1040, 232, DeliveryPlatform.DOORDASH.packageName),
+                CapturedControlNode("dd_accept_btn", "Accept 0:29", true, true, 48, 2040, 1032, 2196, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+        val multiWindowConfirmSheet = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "View offer details\nAre you sure?\nDecline offer 0:14\nAccept 0:14",
+            controls = listOf(
+                // Oversized confirmation sheet wrapper
+                CapturedControlNode("node_10", "Decline offer 0:14", true, true, 0, 1200, 1080, 2380, DeliveryPlatform.DOORDASH.packageName),
+                // Underlying offer window's Accept button still present in multi-window scan
+                CapturedControlNode("dd_accept_btn", "Accept 0:14", true, true, 48, 2040, 1032, 2196, DeliveryPlatform.DOORDASH.packageName),
+                // Top-right offer Decline still present behind sheet
+                CapturedControlNode("dd_decline_btn", "Decline", true, true, 840, 140, 1040, 232, DeliveryPlatform.DOORDASH.packageName),
+                // Actual bottom confirm button on the modal sheet
+                CapturedControlNode("dd_confirm_btn", "Decline offer 0:14", true, true, 48, 1960, 1032, 2110, DeliveryPlatform.DOORDASH.packageName),
+                CapturedControlNode("dd_view_details", "View offer details", true, true, 48, 2130, 1032, 2260, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+        assertTrue(
+            "Confirmation sheet must be detected even when underlying offer window exposes Accept",
+            dd.isDeclineConfirmationDialog(multiWindowConfirmSheet)
+        )
+        val idleMapSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Looking for orders\nHotspots nearby\n$69.15 This dash",
+            controls = listOf(
+                CapturedControlNode("dd_menu", "Side Menu", true, true, 32, 120, 160, 248, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+
+        val declineSnaps = ArrayDeque(listOf(declineOfferSnap, multiWindowConfirmSheet, idleMapSnap, idleMapSnap))
+        val tappedDeclineControls = mutableListOf<CapturedControlNode>()
+        val declineBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
+                if (declineSnaps.size > 1) declineSnaps.removeFirst() else declineSnaps.first()
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedDeclineControls.add(control)
+                return true
+            }
+        }
+        val declineParsed = parser.parse(declineOfferSnap.screenText, DeliveryPlatform.DOORDASH)
+        val declineRes = machine.executeDecision(
+            offerId = "offer_decline_wrapper_test",
+            expectedFingerprint = declineParsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = dd,
+            bridge = declineBridge,
+            requireDeclineConfirmation = true,
+            extractFingerprint = { snap ->
+                if (dd.isOfferScreen(snap)) parser.parse(snap.screenText, DeliveryPlatform.DOORDASH).fingerprint else null
+            }
+        )
+        assertEquals(AutomationState.VERIFIED_DECLINED, declineRes.finalState)
+        assertEquals(2, tappedDeclineControls.size)
+        assertEquals("dd_decline_btn", tappedDeclineControls[0].controlId)
+        assertEquals("dd_confirm_btn", tappedDeclineControls[1].controlId)
+
+        // --- B. Auto Accept with outer wrapper + countdown Accept button + Sonic Drive-In post-accept screen ---
+        val acceptOfferSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Sonic Drive-In (5625)\n$11.50 (incl. tips)\n3.2 mi\n14 min\nDecline\nAccept 0:31",
+            controls = listOf(
+                CapturedControlNode("node_3", "Accept 0:31", true, true, 0, 1000, 1080, 2360, DeliveryPlatform.DOORDASH.packageName),
+                CapturedControlNode("dd_decline_btn", "Decline", true, true, 840, 140, 1040, 232, DeliveryPlatform.DOORDASH.packageName),
+                CapturedControlNode("dd_accept_btn", "Accept 0:31", true, true, 48, 2040, 1032, 2196, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+        val postAcceptSonicSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "$69.15\nThis dash\nSonic Drive-In (5625)\nStore notes\nArrived",
+            controls = listOf(
+                CapturedControlNode("dd_arrived_btn", "Arrived", true, true, 48, 2040, 1032, 2196, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+        assertTrue(
+            "DoorDash post-accept screen with Store notes + Arrived must verify acceptance",
+            dd.isAcceptedPickupTransition(postAcceptSonicSnap)
+        )
+
+        val acceptSnaps = ArrayDeque(listOf(acceptOfferSnap, postAcceptSonicSnap))
+        val tappedAcceptControls = mutableListOf<CapturedControlNode>()
+        val acceptBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
+                if (acceptSnaps.size > 1) acceptSnaps.removeFirst() else acceptSnaps.first()
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedAcceptControls.add(control)
+                return true
+            }
+        }
+        val acceptParsed = parser.parse(acceptOfferSnap.screenText, DeliveryPlatform.DOORDASH)
+        val acceptRes = machine.executeDecision(
+            offerId = "offer_accept_wrapper_test",
+            expectedFingerprint = acceptParsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_ACCEPT,
+            adapter = dd,
+            bridge = acceptBridge,
+            requireAcceptanceVerification = true,
+            extractFingerprint = { snap ->
+                if (dd.isOfferScreen(snap)) parser.parse(snap.screenText, DeliveryPlatform.DOORDASH).fingerprint else null
+            }
+        )
+        assertEquals(AutomationState.VERIFIED_ACCEPTED, acceptRes.finalState)
+        assertEquals(1, tappedAcceptControls.size)
+        assertEquals("dd_accept_btn", tappedAcceptControls[0].controlId)
+    }
 }
+
 
 
 

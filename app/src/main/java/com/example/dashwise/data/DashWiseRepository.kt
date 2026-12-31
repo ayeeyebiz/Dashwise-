@@ -425,4 +425,49 @@ class DashWiseRepository(
 
     suspend fun getObservationsForMerchant(locationId: String): List<MerchantObservationEntity> =
         observationDao.getObservationsForMerchant(locationId)
+
+    suspend fun getAllStopsSnapshot(): List<DeliveryStopEntity> = stopDao.getAllStopsSnapshot()
+
+    /**
+     * Losslessly merges restored profiles, offers, stops, adjustments, and DAI observations
+     * into Room without erasing any existing records that are not part of the backup.
+     */
+    suspend fun restoreFromBackup(
+        profiles: List<RuleProfileEntity>,
+        offers: List<OfferEntity>,
+        stops: List<DeliveryStopEntity>,
+        adjustments: List<EarningsAdjustmentEntity>,
+        observations: List<MerchantObservationEntity>
+    ) {
+        profileMutex.withLock {
+            if (profiles.isNotEmpty()) {
+                profileDao.upsertAll(profiles)
+                val selected = profiles.firstOrNull { it.isSelected } ?: profiles.first()
+                profileDao.selectProfileAtomically(selected.id)
+            } else {
+                ensureDefaultProfilesSeededLocked()
+            }
+        }
+        if (offers.isNotEmpty()) {
+            offerDao.upsertAll(offers)
+        }
+        if (stops.isNotEmpty()) {
+            stopDao.upsertAll(stops)
+        }
+        if (adjustments.isNotEmpty()) {
+            adjustmentDao.upsertAll(adjustments)
+        }
+        if (observations.isNotEmpty()) {
+            val existingObsKeys = observationDao.getAllObservations()
+                .map { "${it.offerId}|${it.observedAt}|${it.merchantLocationId}" }
+                .toHashSet()
+            val newObs = observations.filter {
+                "${it.offerId}|${it.observedAt}|${it.merchantLocationId}" !in existingObsKeys
+            }.map { it.copy(id = 0) }
+            if (newObs.isNotEmpty()) {
+                observationDao.upsertAll(newObs)
+            }
+        }
+    }
 }
+

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -49,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,8 +63,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.ui.components.MidnightCard
@@ -274,6 +278,8 @@ fun RulesScreen(
                         sliderTestTag = "slider_auto_accept_score",
                         minusTestTag = "btn_auto_accept_minus",
                         plusTestTag = "btn_auto_accept_plus",
+                        valueBadgeTestTag = "badge_auto_accept_score",
+                        inputUnit = "pts",
                         formatValue = { v -> "${v.roundToInt()}–100" },
                         onValueCommit = { raw ->
                             val next = raw.roundToInt().coerceIn(70, 100)
@@ -313,6 +319,8 @@ fun RulesScreen(
                         sliderTestTag = "slider_auto_decline_score",
                         minusTestTag = "btn_auto_decline_minus",
                         plusTestTag = "btn_auto_decline_plus",
+                        valueBadgeTestTag = "badge_auto_decline_score",
+                        inputUnit = "pts",
                         formatValue = { v -> "< ${v.roundToInt()}" },
                         onValueCommit = { raw ->
                             val next = raw.roundToInt().coerceIn(30, 85)
@@ -373,6 +381,11 @@ fun RulesScreen(
                                 range = 12f..50f,
                                 stepSize = 0.5f,
                                 enabled = true,
+                                inputUnit = "$/hr",
+                                sliderTestTag = "slider_target_hourly",
+                                minusTestTag = "btn_target_hourly_minus",
+                                plusTestTag = "btn_target_hourly_plus",
+                                valueBadgeTestTag = "badge_target_hourly",
                                 formatValue = { v ->
                                     val snapped = (v * 2f).roundToInt() / 2.0
                                     String.format(Locale.US, "$%.2f/hr", snapped)
@@ -389,6 +402,7 @@ fun RulesScreen(
                                 range = 1.0f..5.0f,
                                 stepSize = 0.05f,
                                 enabled = true,
+                                inputUnit = "$/mi",
                                 formatValue = { v ->
                                     val snapped = (v * 20f).roundToInt() / 20.0
                                     val eff = snapped / (1.0 + selectedProfile.returnTravelAdjustmentPercent.coerceAtLeast(0.0) / 100.0)
@@ -406,6 +420,7 @@ fun RulesScreen(
                                 range = 1f..12f,
                                 stepSize = 0.5f,
                                 enabled = true,
+                                inputUnit = "mi",
                                 formatValue = { v ->
                                     val snapped = (v * 2f).roundToInt() / 2.0
                                     String.format(Locale.US, "%.1f mi", snapped)
@@ -422,6 +437,7 @@ fun RulesScreen(
                                 range = 3f..15f,
                                 stepSize = 0.25f,
                                 enabled = true,
+                                inputUnit = "$",
                                 formatValue = { v ->
                                     val snapped = (v * 4f).roundToInt() / 4.0
                                     String.format(Locale.US, "$%.2f", snapped)
@@ -438,6 +454,7 @@ fun RulesScreen(
                                 range = 50f..90f,
                                 stepSize = 1f,
                                 enabled = true,
+                                inputUnit = "pts",
                                 formatValue = { v -> "${v.roundToInt()}/100" },
                                 onValueCommit = { v ->
                                     val snapped = v.roundToInt().coerceIn(50, 90)
@@ -552,6 +569,7 @@ fun RulesScreen(
                                 range = 0.5f..5.0f,
                                 stepSize = 0.5f,
                                 enabled = true,
+                                inputUnit = "min",
                                 formatValue = { v ->
                                     val snapped = (v * 2f).roundToInt() / 2.0
                                     String.format(Locale.US, "%.1f min", snapped)
@@ -568,6 +586,8 @@ fun RulesScreen(
                                 range = 0f..2.0f,
                                 stepSize = 0.25f,
                                 enabled = true,
+                                inputScale = 60f,
+                                inputUnit = "sec",
                                 formatValue = { v ->
                                     val snapped = (v * 4f).roundToInt() / 4.0
                                     "${(snapped * 60.0).roundToInt()} sec"
@@ -584,6 +604,7 @@ fun RulesScreen(
                                 range = 0f..15f,
                                 stepSize = 1f,
                                 enabled = true,
+                                inputUnit = "min",
                                 formatValue = { v -> "${v.roundToInt()} min" },
                                 onValueCommit = { v ->
                                     onUpdateSelectedProfile { it.copy(shoppingCheckoutMinutes = v.roundToInt().toDouble()) }
@@ -596,6 +617,7 @@ fun RulesScreen(
                                 range = 20f..90f,
                                 stepSize = 5f,
                                 enabled = true,
+                                inputUnit = "min",
                                 formatValue = { v -> "${((v / 5f).roundToInt() * 5)} min" },
                                 onValueCommit = { v ->
                                     onUpdateSelectedProfile { it.copy(shoppingMaxDuration = (v / 5f).roundToInt() * 5) }
@@ -608,6 +630,7 @@ fun RulesScreen(
                                 range = 0f..30f,
                                 stepSize = 1f,
                                 enabled = true,
+                                inputUnit = "pts",
                                 formatValue = { v -> "-${v.roundToInt()} pts" },
                                 onValueCommit = { v ->
                                     onUpdateSelectedProfile { it.copy(heavyItemPenaltyPoints = v.roundToInt()) }
@@ -748,6 +771,11 @@ fun RulesScreen(
                                 range = 0f..100f,
                                 stepSize = 1f,
                                 enabled = selectedProfile.customRatingBalanceEnabled,
+                                inputUnit = "pts",
+                                sliderTestTag = "slider_delivery_weight_hourly",
+                                minusTestTag = "btn_delivery_weight_hourly_minus",
+                                plusTestTag = "btn_delivery_weight_hourly_plus",
+                                valueBadgeTestTag = "badge_delivery_weight_hourly",
                                 formatValue = { v -> "${v.roundToInt()} pts" },
                                 onValueCommit = { updateDeliveryWeight(0, it.roundToInt()) }
                             )
@@ -1132,15 +1160,21 @@ private fun RuleSlider(
     formatValue: (Float) -> String,
     onValueCommit: (Float) -> Unit,
     stepSize: Float = 1f,
-    showSteppers: Boolean = false,
+    showSteppers: Boolean = true,
+    allowDirectInput: Boolean = true,
+    inputScale: Float = 1f,
+    inputUnit: String = "",
     sliderTestTag: String? = null,
     minusTestTag: String? = null,
-    plusTestTag: String? = null
+    plusTestTag: String? = null,
+    valueBadgeTestTag: String? = null
 ) {
     val clampedExternal = value.coerceIn(range.start, range.endInclusive)
     var isDragging by remember(resetKey) { mutableStateOf(false) }
     var sliderPosition by remember(resetKey) { mutableFloatStateOf(clampedExternal) }
     var lastCommitted by remember(resetKey) { mutableFloatStateOf(clampedExternal) }
+    var showNumberDialog by remember(resetKey) { mutableStateOf(false) }
+    var numberInputText by remember(resetKey) { mutableStateOf("") }
 
     LaunchedEffect(clampedExternal, isDragging) {
         if (!isDragging) {
@@ -1156,6 +1190,29 @@ private fun RuleSlider(
         return (range.start + steps * stepSize).coerceIn(range.start, range.endInclusive)
     }
 
+    fun formatEditableNumber(v: Float): String {
+        val scaled = v * inputScale
+        val scaledStep = stepSize * inputScale
+        return when {
+            scaledStep >= 1f && kotlin.math.abs(scaled - scaled.roundToInt()) < 0.001f ->
+                scaled.roundToInt().toString()
+            scaledStep >= 0.1f -> String.format(Locale.US, "%.1f", scaled)
+            else -> String.format(Locale.US, "%.2f", scaled)
+        }
+    }
+
+    fun commitTypedInput() {
+        val parsed = numberInputText.trim().toFloatOrNull()
+        if (parsed != null) {
+            val unscaled = if (inputScale != 0f) parsed / inputScale else parsed
+            val next = snapValue(unscaled)
+            sliderPosition = next
+            lastCommitted = next
+            onValueCommit(next)
+        }
+        showNumberDialog = false
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1168,12 +1225,50 @@ private fun RuleSlider(
                 color = if (enabled) MidnightTextPrimary else MidnightTextSecondary,
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            Text(
-                text = formatValue(sliderPosition),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (enabled) DashGreen else MidnightTextSecondary,
-                fontWeight = FontWeight.Bold
-            )
+            if (allowDirectInput) {
+                Surface(
+                    onClick = {
+                        numberInputText = formatEditableNumber(sliderPosition)
+                        showNumberDialog = true
+                    },
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (enabled) MidnightCardElevated else MidnightCard,
+                    border = BorderStroke(
+                        1.dp,
+                        if (enabled) DashGreen.copy(alpha = 0.45f) else MidnightOutline
+                    ),
+                    modifier = if (valueBadgeTestTag != null) Modifier.testTag(valueBadgeTestTag) else Modifier
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = formatValue(sliderPosition),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (enabled) DashGreen else MidnightTextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (enabled) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Type exact value for $label",
+                                tint = DashGreen.copy(alpha = 0.8f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = formatValue(sliderPosition),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled) DashGreen else MidnightTextSecondary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1265,5 +1360,75 @@ private fun RuleSlider(
                 }
             }
         }
+    }
+
+    if (showNumberDialog) {
+        val minDisplay = formatEditableNumber(range.start)
+        val maxDisplay = formatEditableNumber(range.endInclusive)
+        val unitSuffix = if (inputUnit.isNotBlank()) " $inputUnit" else ""
+        val isIntegerOnly = (stepSize * inputScale) >= 1f
+        AlertDialog(
+            onDismissRequest = { showNumberDialog = false },
+            properties = DialogProperties(decorFitsSystemWindows = true),
+            containerColor = MidnightCard,
+            title = { Text(label, color = MidnightTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a value between $minDisplay and $maxDisplay$unitSuffix",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+                    OutlinedTextField(
+                        value = numberInputText,
+                        onValueChange = { raw ->
+                            val filtered = if (isIntegerOnly) {
+                                raw.filter { it.isDigit() }
+                            } else {
+                                var sawDot = false
+                                buildString {
+                                    for (ch in raw) {
+                                        if (ch.isDigit()) append(ch)
+                                        else if (ch == '.' && !sawDot) {
+                                            sawDot = true
+                                            append(ch)
+                                        }
+                                    }
+                                }
+                            }
+                            numberInputText = filtered
+                        },
+                        singleLine = true,
+                        label = { Text(if (inputUnit.isNotBlank()) "Value ($inputUnit)" else "Value") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (isIntegerOnly) KeyboardType.Number else KeyboardType.Decimal,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { commitTypedInput() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("slider_numeric_input_field")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { commitTypedInput() },
+                    enabled = numberInputText.trim().toFloatOrNull() != null,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DashGreen,
+                        contentColor = MidnightBackground
+                    ),
+                    modifier = Modifier.testTag("btn_slider_numeric_apply")
+                ) {
+                    Text("Apply", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNumberDialog = false }) {
+                    Text("Cancel", color = MidnightTextSecondary)
+                }
+            }
+        )
     }
 }

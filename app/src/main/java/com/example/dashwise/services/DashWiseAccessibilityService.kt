@@ -177,6 +177,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     private fun processEventOnWorker(signal: PendingEventSignal) {
         lastContentCaptureUptimeMs = SystemClock.uptimeMillis()
+        coordinator?.ensureAccessibilityServiceAttached(this)
 
         val windowEntries = snapshotWindowsOnce()
         val activeWindow = windowEntries.firstOrNull { it.window.isActive }
@@ -198,8 +199,12 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
         // Hide floating overlay only if user truly left all supported delivery platform windows
         if (pkg !in SUPPORTED_PACKAGES) {
-            if (pkg != applicationContext.packageName &&
-                pkg != "com.android.systemui" &&
+            val isTransientInputOrSystem = pkg == applicationContext.packageName ||
+                pkg == "com.android.systemui" ||
+                pkg.contains("inputmethod", ignoreCase = true) ||
+                pkg.contains("keyboard", ignoreCase = true)
+            if (!isTransientInputOrSystem &&
+                windowEntries.isNotEmpty() &&
                 !hasAnyVisibleSupportedPlatformWindow(windowEntries, activeWindowPkg)
             ) {
                 coordinator?.onPlatformLeftForeground()
@@ -327,8 +332,9 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 return@withContext dispatchSingleTapGesture(control.centerX, control.centerY)
             }
 
+            val preferredPkg = control.packageName.ifBlank { null }
             val roots = collectTargetRoots(
-                preferredPackage = null,
+                preferredPackage = preferredPkg,
                 preferredWindowId = -1,
                 preloadedWindows = null,
                 preloadedActiveRoot = null
@@ -351,31 +357,79 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 if (rect.width() > 0 && rect.height() > 0) {
                     matchedBoundsRect = rect
                 }
-                val clicked = performClickUpTree(bestTarget)
+            }
+
+            // Never click an oversized screen/sheet wrapper when we captured a compact button control;
+            // fall straight through to a precise gesture tap on the button's exact coordinates instead.
+            val matchedIsOversizedWrapper = matchedBoundsRect != null &&
+                control.hasValidBounds &&
+                !control.isOversizedContainer &&
+                (isOversizedWrapperRect(matchedBoundsRect) ||
+                    (matchedBoundsRect.width().toLong() * matchedBoundsRect.height().toLong()) >
+                    maxOf(control.boundsArea * 3L, 260_000L))
+
+            val gestureX: Float?
+            val gestureY: Float?
+            if (matchedBoundsRect != null && !matchedIsOversizedWrapper &&
+                matchedBoundsRect.width() > 0 && matchedBoundsRect.height() > 0
+            ) {
+                gestureX = matchedBoundsRect.exactCenterX()
+                gestureY = matchedBoundsRect.exactCenterY()
+            } else if (control.hasValidBounds) {
+                gestureX = control.centerX
+                gestureY = control.centerY
+            } else {
+                gestureX = null
+                gestureY = null
+            }
+
+            // Uber Driver custom/Compose offer cards routinely return true on ACTION_CLICK without acting;
+            // prefer a real single-finger gesture tap on verified live button coordinates, falling back to ACTION_CLICK.
+            val isUberControl = DeliveryPlatform.fromPackage(control.packageName) == DeliveryPlatform.UBER_EATS
+            if (isUberControl && gestureX != null && gestureY != null) {
+                if (dispatchSingleTapGesture(gestureX, gestureY)) {
+                    return@withContext true
+                }
+            }
+
+            if (bestTarget != null && !matchedIsOversizedWrapper) {
+                val clicked = performClickUpTree(bestTarget, maxHops = 2)
                 if (clicked) return@withContext true
             }
 
             // Fallback: dispatch a precise single-finger accessibility gesture tap at the control's center bounds
             // (essential for custom DoorDash / Uber Driver Compose & animated buttons that ignore ACTION_CLICK)
-            val cx: Float
-            val cy: Float
-            if (matchedBoundsRect != null && matchedBoundsRect.width() > 0 && matchedBoundsRect.height() > 0) {
-                cx = matchedBoundsRect.exactCenterX()
-                cy = matchedBoundsRect.exactCenterY()
-            } else if (control.hasValidBounds) {
-                cx = control.centerX
-                cy = control.centerY
-            } else {
-                return@withContext false
+            if (gestureX != null && gestureY != null) {
+                return@withContext dispatchSingleTapGesture(gestureX, gestureY)
             }
-
-            dispatchSingleTapGesture(cx, cy)
+            false
         }
 
-    private fun performClickUpTree(startNode: AccessibilityNodeInfo): Boolean {
+    private fun isOversizedWrapperRect(rect: Rect): Boolean {
+        val w = rect.width()
+        val h = rect.height()
+        if (w <= 0 || h <= 0) return false
+        return (h > 420 && w > 650) || (w.toLong() * h.toLong() > 420_000L)
+    }
+
+    private fun performClickUpTree(startNode: AccessibilityNodeInfo, maxHops: Int = 2): Boolean {
+        val startRect = Rect()
+        startNode.getBoundsInScreen(startRect)
+        val startCompact = startRect.width() > 0 && startRect.height() > 0 && !isOversizedWrapperRect(startRect)
+        val startArea = if (startCompact) startRect.width().toLong() * startRect.height().toLong() else 0L
+
         var current: AccessibilityNodeInfo? = startNode
         var hops = 0
-        while (current != null && hops < 4) {
+        while (current != null && hops < maxHops) {
+            if (hops > 0 && startCompact) {
+                val parentRect = Rect()
+                current.getBoundsInScreen(parentRect)
+                val parentArea = parentRect.width().toLong() * parentRect.height().toLong()
+                if (isOversizedWrapperRect(parentRect) || (startArea > 0L && parentArea > maxOf(startArea * 4L, 260_000L))) {
+                    // Never climb into a giant outer container that swallows ACTION_CLICK without activating the button
+                    break
+                }
+            }
             if (current.isEnabled && (current.isClickable || hasClickAction(current))) {
                 val ok = runCatching {
                     current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -674,11 +728,14 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                             boundsLeft = rect.left,
                             boundsTop = rect.top,
                             boundsRight = rect.right,
-                            boundsBottom = rect.bottom
+                            boundsBottom = rect.bottom,
+                            packageName = pkg
                         )
                     )
                 }
             }
+
+            val isUberPackage = DeliveryPlatform.fromPackage(pkg) == DeliveryPlatform.UBER_EATS
 
             fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
                 if (node == null ||
@@ -717,27 +774,35 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
                 val isNodeClickable = node.isClickable || hasClickAction(node)
                 if (isNodeClickable && node.isEnabled) {
-                    // Aggregate descendant labels for wrapper buttons (DoorDash / Uber Compose & full-card offer containers!)
-                    val effectiveLabel = ownLabel.ifEmpty { collectDescendantLabel(node, maxDepth = 6) }
-                    if (effectiveLabel.isNotEmpty() || !node.viewIdResourceName.isNullOrEmpty()) {
+                    val nodeRect = Rect()
+                    node.getBoundsInScreen(nodeRect)
+                    val isGiantWrapper = isOversizedWrapperRect(nodeRect)
+                    // Aggregate descendant labels ONLY on compact button containers (depth <= 3) —
+                    // or Uber's full-card offer containers — so giant DoorDash sheet/header wrappers
+                    // NEVER steal "Accept" / "Decline" labels from the real compact buttons inside them!
+                    val effectiveLabel = when {
+                        ownLabel.isNotEmpty() -> ownLabel
+                        !isGiantWrapper -> collectDescendantLabel(node, maxDepth = 3)
+                        isUberPackage -> collectDescendantLabel(node, maxDepth = 4)
+                        else -> ""
+                    }
+                    if (effectiveLabel.isNotEmpty() || (!isGiantWrapper && !node.viewIdResourceName.isNullOrEmpty())) {
                         recordControl(node, effectiveLabel, totalVisited)
-                    } else {
+                    } else if (!isGiantWrapper) {
                         // Capture unlabeled small clickable icon buttons (e.g. Uber Driver's top-right X decline icon)
-                        val iconRect = Rect()
-                        node.getBoundsInScreen(iconRect)
-                        val w = iconRect.width()
-                        val h = iconRect.height()
+                        val w = nodeRect.width()
+                        val h = nodeRect.height()
                         if (w in 32..260 && h in 32..260) {
                             recordControl(node, "", totalVisited)
                         }
                     }
                 } else if (ownLabel.isNotEmpty() && isLikelyActionLabel(ownLabel)) {
-                    // Non-clickable TextView inside a clickable parent button -> capture clickable parent or self bounds
-                    val clickableParent = findClickableSelfOrParent(node)
+                    // Non-clickable TextView inside a compact clickable button parent -> capture compact parent,
+                    // or fall back to the TextView's own compact screen bounds (NEVER attach to a giant wrapper!).
+                    val clickableParent = findCompactClickableSelfOrParent(node)
                     if (clickableParent != null && clickableParent.isEnabled) {
                         recordControl(clickableParent, ownLabel, totalVisited)
                     } else if (node.isEnabled) {
-                        // Even if custom view doesn't report isClickable, capture its screen bounds for gesture tap fallback
                         recordControl(node, ownLabel, totalVisited)
                     }
                 }
@@ -845,8 +910,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             val ownLabel = (node.text?.toString()?.trim().orEmpty())
                 .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
             val isSelfClickable = node.isClickable || hasClickAction(node)
-            val descendantLabel = if (ownLabel.isEmpty() && isSelfClickable) {
-                collectDescendantLabel(node, maxDepth = 4)
+            val nodeRect = Rect()
+            node.getBoundsInScreen(nodeRect)
+            val nodeIsGiant = isOversizedWrapperRect(nodeRect)
+            val descendantLabel = if (ownLabel.isEmpty() && isSelfClickable && (!nodeIsGiant || target.isOversizedContainer)) {
+                collectDescendantLabel(node, maxDepth = 3)
             } else {
                 ""
             }
@@ -873,8 +941,6 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 )
             val labelMatches = exactOwnLabelMatch || exactEffectiveLabelMatch || partialLabelMatch
 
-            val nodeRect = Rect()
-            node.getBoundsInScreen(nodeRect)
             val boundsMatch = if (target.hasValidBounds && nodeRect.width() > 0 && nodeRect.height() > 0) {
                 kotlin.math.abs(nodeRect.left - targetBounds.left) <= 56 &&
                     kotlin.math.abs(nodeRect.top - targetBounds.top) <= 56 &&
@@ -888,7 +954,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 labelMatches ||
                 (boundsMatch && isSelfClickable)
             ) {
-                val clickable = findClickableSelfOrParent(node)
+                val clickable = if (target.isOversizedContainer) {
+                    findClickableSelfOrParent(node)
+                } else {
+                    findCompactClickableSelfOrParent(node)
+                }
                 if (clickable != null && clickable.isEnabled) {
                     val clickRect = Rect()
                     clickable.getBoundsInScreen(clickRect)
@@ -912,8 +982,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     if (targetArea > 0L && clickRect.width() > 0 && clickRect.height() > 0) {
                         val clickArea = clickRect.width().toLong() * clickRect.height().toLong()
                         if (clickArea > targetArea * 3L) {
-                            score -= 90
+                            score -= 140
                         }
+                    }
+                    if (!target.isOversizedContainer && isOversizedWrapperRect(clickRect)) {
+                        score -= 220
                     }
                     if (score > bestScore) {
                         bestScore = score
@@ -933,6 +1006,36 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     private fun stripCountdownTimer(label: String): String {
         return label.replace(COUNTDOWN_TIMER_REGEX, " ").replace(WHITESPACE_REGEX, " ").trim()
+    }
+
+    private fun findCompactClickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val nodeRect = Rect()
+        node.getBoundsInScreen(nodeRect)
+        val nodeValid = nodeRect.width() > 0 && nodeRect.height() > 0
+        val nodeArea = if (nodeValid) nodeRect.width().toLong() * nodeRect.height().toLong() else 0L
+
+        var current: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (current != null && hops < 4) {
+            if ((current.isClickable || hasClickAction(current)) && current.isEnabled) {
+                val curRect = Rect()
+                current.getBoundsInScreen(curRect)
+                if (hops == 0) return current
+                val curValid = curRect.width() > 0 && curRect.height() > 0
+                if (!curValid) return current
+                val curArea = curRect.width().toLong() * curRect.height().toLong()
+                val tooLargeForButton = isOversizedWrapperRect(curRect) ||
+                    (nodeArea > 0L && curArea > maxOf(nodeArea * 14L, 220_000L) && curRect.height() > 360)
+                if (!tooLargeForButton) {
+                    return current
+                }
+                // Stop walking once we hit an oversized wrapper container
+                return null
+            }
+            current = current.parent
+            hops++
+        }
+        return null
     }
 
     private fun findClickableSelfOrParent(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {

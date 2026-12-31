@@ -17,10 +17,23 @@ data class CapturedControlNode(
     val boundsLeft: Int = 0,
     val boundsTop: Int = 0,
     val boundsRight: Int = 0,
-    val boundsBottom: Int = 0
+    val boundsBottom: Int = 0,
+    val packageName: String = ""
 ) {
     val hasValidBounds: Boolean
         get() = boundsRight > boundsLeft && boundsBottom > boundsTop
+
+    val boundsWidth: Int
+        get() = (boundsRight - boundsLeft).coerceAtLeast(0)
+
+    val boundsHeight: Int
+        get() = (boundsBottom - boundsTop).coerceAtLeast(0)
+
+    val boundsArea: Long
+        get() = boundsWidth.toLong() * boundsHeight.toLong()
+
+    val isOversizedContainer: Boolean
+        get() = hasValidBounds && ((boundsHeight > 420 && boundsWidth > 650) || boundsArea > 420_000L)
 
     val centerX: Float
         get() = (boundsLeft + boundsRight) / 2f
@@ -38,6 +51,21 @@ data class CapturedScreenSnapshot(
     val capturedAt: Long = System.currentTimeMillis(),
     val isFloatingOverlay: Boolean = false
 ) {
+    companion object {
+        private val COUNTDOWN_TIMER_SUFFIX_REGEX = Regex(
+            """(?:\s*\(?\s*\d{1,2}:\d{2}\s*\)?|\s*\(?\s*\d{1,3}\s*s\s*\)?)\s*$""",
+            RegexOption.IGNORE_CASE
+        )
+        private val MULTI_WHITESPACE_REGEX = Regex("""\s+""")
+
+        internal fun normalizeActionLabel(raw: String): String {
+            return raw.trim()
+                .replace(COUNTDOWN_TIMER_SUFFIX_REGEX, "")
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+                .trim()
+        }
+    }
+
     fun findControl(vararg keywords: String): CapturedControlNode? {
         return findControlExcluding(keywords = keywords.toList(), excludeKeywords = emptyList())
     }
@@ -52,19 +80,58 @@ data class CapturedScreenSnapshot(
                     node.controlId.contains(ex, ignoreCase = true)
             }
         }
-        // Prefer exact label match first, then substring/viewId match
-        for (kw in keywords) {
-            val exact = eligible.firstOrNull { it.label.trim().equals(kw, ignoreCase = true) }
-            if (exact != null) return exact
-        }
-        for (kw in keywords) {
-            val partial = eligible.firstOrNull { node ->
-                node.label.contains(kw, ignoreCase = true) ||
-                    node.controlId.contains(kw, ignoreCase = true)
+        if (eligible.isEmpty() || keywords.isEmpty()) return null
+
+        // Score every matching candidate so compact, exact-label leaf buttons (including countdown
+        // variants like "Accept 0:34" / "Decline 0:28") ALWAYS beat outer clickable wrapper containers
+        // encountered earlier in pre-order accessibility DFS.
+        var bestNode: CapturedControlNode? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (node in eligible) {
+            val trimmedLabel = node.label.trim()
+            val normalizedLabel = normalizeActionLabel(trimmedLabel)
+            var nodeBestMatchScore = Int.MIN_VALUE
+
+            for ((kwIndex, kw) in keywords.withIndex()) {
+                val matchTier = when {
+                    trimmedLabel.equals(kw, ignoreCase = true) -> 400
+                    normalizedLabel.isNotEmpty() && normalizedLabel.equals(kw, ignoreCase = true) -> 360
+                    node.controlId.contains(kw, ignoreCase = true) && trimmedLabel.length <= 28 -> 240
+                    trimmedLabel.contains(kw, ignoreCase = true) || node.controlId.contains(kw, ignoreCase = true) -> 130
+                    else -> continue
+                }
+                val kwPriorityBonus = ((keywords.size - kwIndex).coerceAtLeast(0)) * 12
+                val candidateMatchScore = matchTier + kwPriorityBonus
+                if (candidateMatchScore > nodeBestMatchScore) {
+                    nodeBestMatchScore = candidateMatchScore
+                }
             }
-            if (partial != null) return partial
+
+            if (nodeBestMatchScore == Int.MIN_VALUE) continue
+
+            var totalScore = nodeBestMatchScore
+            if (node.isOversizedContainer) {
+                totalScore -= 300
+            } else if (node.hasValidBounds) {
+                totalScore += 80
+                totalScore -= (node.boundsArea / 15_000L).toInt().coerceAtMost(45)
+            }
+            if (trimmedLabel.length > 36) {
+                totalScore -= 120
+            } else {
+                totalScore += (36 - trimmedLabel.length).coerceAtLeast(0)
+            }
+            if (node.controlId.isNotBlank() && !node.controlId.startsWith("node_")) {
+                totalScore += 25
+            }
+
+            if (totalScore > bestScore) {
+                bestScore = totalScore
+                bestNode = node
+            }
         }
-        return null
+        return bestNode
     }
 }
 
@@ -238,9 +305,12 @@ class DoorDashAdapter : PlatformAdapter {
 
     override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
+        val hasConfirmControl = findDeclineConfirmControl(snapshot) != null
         val hasExplicitPrompt = lower.contains("are you sure you want to decline") ||
             lower.contains("decline this order") ||
             lower.contains("decline this offer") ||
+            lower.contains("declining this order") ||
+            lower.contains("declining this offer") ||
             lower.contains("confirm decline") ||
             lower.contains("acceptance rate will drop") ||
             lower.contains("does not lower acceptance rate") ||
@@ -250,13 +320,18 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("why are you declining") ||
             lower.contains("reason for declining") ||
             lower.contains("if you decline") ||
+            (lower.contains("are you sure") && hasConfirmControl) ||
+            ((lower.contains("view offer details") ||
+                lower.contains("keep this offer") ||
+                lower.contains("keep this order") ||
+                lower.contains("keep offer") ||
+                lower.contains("keep order")) && hasConfirmControl) ||
             snapshot.findControl("confirm_decline", "decline_confirm", "decline order", "decline offer", "yes, decline") != null
 
         if (hasExplicitPrompt) return true
 
         // Modern DoorDash Dasher bottom sheet: shows a "Decline" / "Decline offer 0:14" button paired with
         // "View offer details" / "Go back" / "Keep" / "Cancel" and NO "Accept" button
-        val hasDeclineBtn = findDeclineConfirmControl(snapshot) != null
         val hasBackOrCancel = lower.contains("view offer details") ||
             lower.contains("go back") ||
             lower.contains("keep offer") ||
@@ -264,19 +339,34 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("keep dashing") ||
             snapshot.findControl("view offer details", "go back", "cancel") != null
         val hasAcceptOfferBtn = findAcceptControl(snapshot) != null
-        return hasDeclineBtn && hasBackOrCancel && !hasAcceptOfferBtn
+        return hasConfirmControl && hasBackOrCancel && !hasAcceptOfferBtn
     }
 
     override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
         return lower.contains("directions") ||
             lower.contains("arrived at store") ||
+            lower.contains("arrived at merchant") ||
+            lower.contains("arrived at restaurant") ||
+            lower.contains("arrived at pickup") ||
             lower.contains("head to") ||
             lower.contains("pickup by") ||
             lower.contains("pick up by") ||
+            lower.contains("pickup at") ||
+            lower.contains("pick up at") ||
+            lower.contains("store notes") ||
+            lower.contains("confirm pickup") ||
+            lower.contains("jump to this task") ||
+            lower.contains("current task") ||
+            lower.contains("waiting for order") ||
+            lower.contains("order accepted") ||
             lower.contains("start shopping") ||
             lower.contains("navigate") ||
-            (lower.contains("deliver by") && !isOfferScreen(snapshot))
+            (lower.contains("deliver by") && !isOfferScreen(snapshot)) ||
+            ((lower.contains("arrived") || snapshot.findControl("arrived") != null) &&
+                !isOfferScreen(snapshot) &&
+                !isDeclineConfirmationDialog(snapshot) &&
+                !isEarningsSummaryScreen(snapshot))
     }
 
     override fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
@@ -321,13 +411,15 @@ class DoorDashAdapter : PlatformAdapter {
         if (explicit != null) return explicit
 
         // On DoorDash's bottom confirmation sheet, the confirm button is often labeled "Decline" or "Decline offer 0:14"
-        // and positioned lower on screen than the top-right Decline text; prefer the bottom-most matching control when bounds exist.
+        // and positioned lower on screen than the top-right Decline text; prefer the bottom-most compact button.
         val matchingDeclines = snapshot.controls.filter { node ->
+            val normalized = CapturedScreenSnapshot.normalizeActionLabel(node.label)
             node.isClickable && node.isEnabled &&
-                (node.label.trim().equals("decline", ignoreCase = true) ||
+                node.label.length <= 36 &&
+                (normalized.equals("decline", ignoreCase = true) ||
                     node.label.contains("decline", ignoreCase = true) ||
-                    node.label.trim().equals("confirm", ignoreCase = true) ||
-                    node.label.trim().equals("yes", ignoreCase = true) ||
+                    normalized.equals("confirm", ignoreCase = true) ||
+                    normalized.equals("yes", ignoreCase = true) ||
                     node.controlId.contains("decline", ignoreCase = true) ||
                     node.controlId.contains("confirm", ignoreCase = true)) &&
                 !node.label.contains("view offer", ignoreCase = true) &&
@@ -338,7 +430,9 @@ class DoorDashAdapter : PlatformAdapter {
                 !node.label.contains("accept", ignoreCase = true) &&
                 !node.label.contains("dasher rewards", ignoreCase = true)
         }
-        return matchingDeclines.maxByOrNull { it.boundsTop } ?: matchingDeclines.firstOrNull()
+        val compactMatches = matchingDeclines.filterNot { it.isOversizedContainer }
+        val pool = compactMatches.ifEmpty { matchingDeclines }
+        return pool.maxByOrNull { it.boundsTop } ?: pool.firstOrNull()
     }
 
     override fun parseOffer(snapshot: CapturedScreenSnapshot, parser: OfferParser): ParsedOffer {

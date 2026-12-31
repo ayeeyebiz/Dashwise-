@@ -9,12 +9,15 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.dashwise.data.DashWiseRepository
 import com.example.dashwise.data.db.DashWiseDatabase
@@ -32,6 +35,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
@@ -261,4 +265,85 @@ class RulesScreenInteractionTest {
             assertEquals(80, persisted.autoDeclineBelowScore)
         }
     }
+
+    @Test
+    fun allDeliveryAndAdvancedWeightSlidersSupportSteppersAndDirectNumericInput() {
+        val getSelected = mountRulesScreen()
+
+        // 1. Standard Delivery slider: use + button and then direct numeric entry
+        composeRule.onNodeWithTag("btn_target_hourly_plus").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(20.5, getSelected().deliveryTargetHourly, 0.01)
+
+        composeRule.onNodeWithTag("badge_target_hourly").performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("badge_target_hourly").performClick()
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.onNodeWithTag("slider_numeric_input_field").performTextReplacement("27.5")
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.onNodeWithTag("btn_slider_numeric_apply").performClick()
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertEquals(27.5, getSelected().deliveryTargetHourly, 0.01)
+        composeRule.onNodeWithText("$27.50/hr").assertExists()
+
+        // 2. Advanced Custom Rating Balance weight slider: enable balance, click +, then type 50
+        composeRule.onNodeWithTag("rules_screen_list")
+            .performScrollToNode(hasTestTag("tab_filters_weights"))
+        composeRule.onNodeWithTag("tab_filters_weights").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rules_screen_list")
+            .performScrollToNode(hasTestTag("switch_custom_rating_balance"))
+        composeRule.onNodeWithTag("switch_custom_rating_balance").performClick()
+        composeRule.waitForIdle()
+
+        val initialWeight = getSelected().deliveryWeightHourly
+        composeRule.onNodeWithTag("rules_screen_list")
+            .performScrollToNode(hasTestTag("btn_delivery_weight_hourly_plus"))
+        composeRule.onNodeWithTag("btn_delivery_weight_hourly_plus").performClick()
+        composeRule.waitForIdle()
+        assertEquals(initialWeight + 1, getSelected().deliveryWeightHourly)
+
+        composeRule.onNodeWithTag("rules_screen_list")
+            .performScrollToNode(hasTestTag("badge_delivery_weight_hourly"))
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("badge_delivery_weight_hourly").performClick()
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.onNodeWithTag("slider_numeric_input_field").performTextReplacement("50")
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.onNodeWithTag("btn_slider_numeric_apply").performClick()
+        repeat(4) {
+            composeRule.mainClock.advanceTimeByFrame()
+            ShadowLooper.runUiThreadTasks()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        val updated = getSelected()
+        assertEquals(50, updated.deliveryWeightHourly)
+        assertEquals(
+            100,
+            updated.deliveryWeightHourly + updated.deliveryWeightMileage +
+                updated.deliveryWeightPayout + updated.deliveryWeightFuel
+        )
+    }
 }
+

@@ -167,6 +167,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val liveServiceStatus by viewModel.liveServiceStatus.collectAsStateWithLifecycle()
+    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val todaySummary by viewModel.todaySummary.collectAsStateWithLifecycle()
     val selectedPeriodReport by viewModel.selectedPeriodReport.collectAsStateWithLifecycle()
     val selectedProfile by viewModel.selectedProfile.collectAsStateWithLifecycle()
@@ -196,6 +197,26 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
         if (uri != null) {
             viewModel.ingestOfferFromUri(context, uri, DeliveryPlatform.DOORDASH)
         }
+    }
+
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(uri)
+        }
+    }
+
+    val launchRestoreBackup = {
+        backupRestoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
     }
 
     val launchOfferOcrScan = {
@@ -346,6 +367,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onResetStaleDelivery = viewModel::resetStaleActiveDelivery,
                             onMergeIntoActiveStack = viewModel::mergeOfferIntoActiveStack,
                             onPauseCompanionPlatform = viewModel::pauseCompanionPlatform,
+                            onRestoreBackup = launchRestoreBackup,
                             onOfferClick = { inspectedOfferId = it.id }
                         )
 
@@ -379,7 +401,15 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                                 copyToClipboard(context, "DashWise Diagnostic Report", reportText)
                             },
                             onPreviewAutoAcceptSound = viewModel::previewAutoAcceptSound,
-                            onPreviewAutoDeclineSound = viewModel::previewAutoDeclineSound
+                            onPreviewAutoDeclineSound = viewModel::previewAutoDeclineSound,
+                            backupStatus = backupStatus,
+                            onBackupNow = viewModel::backupDataNow,
+                            onExportBackup = {
+                                backupExportLauncher.launch(
+                                    com.example.dashwise.data.DashWiseBackupManager.AUTO_BACKUP_FILENAME
+                                )
+                            },
+                            onRestoreBackup = launchRestoreBackup
                         )
 
                         DashWiseTab.HISTORY -> HistoryScreen(
