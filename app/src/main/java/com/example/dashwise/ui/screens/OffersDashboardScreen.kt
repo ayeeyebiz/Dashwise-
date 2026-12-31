@@ -717,33 +717,35 @@ private fun ActiveDeliveryCard(
             val companionActionLabel = when (session.platform) {
                 DeliveryPlatform.UBER_EATS -> "Pause DoorDash"
                 DeliveryPlatform.DOORDASH -> "Stop Uber Requests"
-                DeliveryPlatform.SHIPT -> "Pause DoorDash & Uber"
+                DeliveryPlatform.SHIPT -> null
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onPauseCompanionPlatform,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("btn_pause_companion_platform"),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Pause,
-                    contentDescription = companionActionLabel,
-                    tint = DashOrange,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = companionActionLabel,
-                    color = DashOrange,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2
-                )
+            if (companionActionLabel != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onPauseCompanionPlatform,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_pause_companion_platform"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Pause,
+                        contentDescription = companionActionLabel,
+                        tint = DashOrange,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = companionActionLabel,
+                        color = DashOrange,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+                }
             }
 
             // Individual customer stops

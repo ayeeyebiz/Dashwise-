@@ -139,6 +139,7 @@ interface PlatformAdapter {
     val platform: DeliveryPlatform
     val packageName: String
     val expectsTwoStepDecline: Boolean get() = false
+    val supportsAutoAccept: Boolean get() = true
     val supportsAutoDecline: Boolean get() = true
     val expectsMultiStepAccept: Boolean get() = false
     fun matchesPackage(packageName: String): Boolean = platform.matchesPackage(packageName)
@@ -788,8 +789,9 @@ class UberEatsAdapter : PlatformAdapter {
 class ShiptAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.SHIPT
     override val packageName: String = DeliveryPlatform.SHIPT.packageName
+    override val supportsAutoAccept: Boolean = false
     override val supportsAutoDecline: Boolean = false
-    override val expectsMultiStepAccept: Boolean = true
+    override val expectsMultiStepAccept: Boolean = false
 
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
@@ -989,6 +991,44 @@ class ShiptAdapter : PlatformAdapter {
             lower.contains("nice work") ||
             lower.contains("delivery confirmed") ||
             lower.contains("pay earned")
+    }
+
+    override fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? {
+        val text = snapshot.screenText
+        if (text.isBlank()) return null
+
+        // 1. Shipt combined pay + est tip line (e.g. "$8.65 pay plus $0 est tip" or "$16.50 est. pay + $5.00 est. tip")
+        val payPlusTipRegex = Regex(
+            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?pay\s*(?:plus|\+)\s*\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?tip""",
+            RegexOption.IGNORE_CASE
+        )
+        payPlusTipRegex.find(text)?.let { match ->
+            val base = match.groupValues[1].toDoubleOrNull()
+            val tip = match.groupValues[2].toDoubleOrNull() ?: 0.0
+            if (base != null && base > 0.0) {
+                return base + tip
+            }
+        }
+
+        // 2. Explicit labeled payout amounts on Shipt completion / receipt screens
+        val labeledRegex = Regex(
+            """(?:pay earned|order pay|total pay|final pay(?:out)?|you earned|total earned|your earnings|delivery earnings|est\.?\s*pay|order total)\D{0,18}\$\s*(\d{1,4}(?:\.\d{1,2})?)""",
+            RegexOption.IGNORE_CASE
+        )
+        labeledRegex.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+            return it
+        }
+
+        // 3. Amount immediately followed by "pay" (e.g. "$18.45 pay")
+        val trailingPayRegex = Regex(
+            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?pay\b""",
+            RegexOption.IGNORE_CASE
+        )
+        trailingPayRegex.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+            return it
+        }
+
+        return null
     }
 
     fun isPostDeliveryHubScreen(snapshot: CapturedScreenSnapshot): Boolean {

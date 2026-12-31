@@ -82,6 +82,21 @@ class AutomationStateMachine(
         val requestedAt = clock()
         cancelledOfferId = null
 
+        if (action == AutomationDecisionAction.AUTO_ACCEPT && !adapter.supportsAutoAccept) {
+            timeline += "ACCEPT_SKIPPED" to "${adapter.platform.displayName} does not use auto-accept"
+            return AutomationExecutionResult(
+                finalState = AutomationState.IDLE,
+                resultingOfferStatus = OfferStatus.OFFER_VERIFIED,
+                decisionRequestedAt = requestedAt,
+                nativeTapDispatchedAt = null,
+                confirmationDispatchedAt = null,
+                outcomeVerifiedAt = null,
+                dispatchCount = 0,
+                timelineEvents = timeline,
+                reason = "Auto-accept disabled for ${adapter.platform.displayName}"
+            )
+        }
+
         if (action == AutomationDecisionAction.AUTO_DECLINE && !adapter.supportsAutoDecline) {
             timeline += "DECLINE_SKIPPED" to "${adapter.platform.displayName} does not use auto-decline"
             return AutomationExecutionResult(

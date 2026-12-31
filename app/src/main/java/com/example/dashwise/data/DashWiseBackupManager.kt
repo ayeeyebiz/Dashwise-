@@ -349,7 +349,6 @@ class DashWiseBackupManager(
         put("weeklyEarningsGoal", s.weeklyEarningsGoal)
         put("autoPauseDoorDashOnUber", s.autoPauseDoorDashOnUber)
         put("autoStopUberOnDoorDash", s.autoStopUberOnDoorDash)
-        put("autoPauseOtherAppsOnShipt", s.autoPauseOtherAppsOnShipt)
         put("autoResumeOtherAppAfterDelivery", s.autoResumeOtherAppAfterDelivery)
     }
 
@@ -373,7 +372,6 @@ class DashWiseBackupManager(
         weeklyEarningsGoal = j.optDouble("weeklyEarningsGoal", 1000.0),
         autoPauseDoorDashOnUber = j.optBoolean("autoPauseDoorDashOnUber", false),
         autoStopUberOnDoorDash = j.optBoolean("autoStopUberOnDoorDash", false),
-        autoPauseOtherAppsOnShipt = j.optBoolean("autoPauseOtherAppsOnShipt", true),
         autoResumeOtherAppAfterDelivery = j.optBoolean("autoResumeOtherAppAfterDelivery", false)
     )
 

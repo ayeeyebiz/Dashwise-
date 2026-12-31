@@ -740,7 +740,7 @@ class LiveAutomationCoordinator(
      * Automatically pauses companion platforms when a delivery starts:
      * - Uber Eats active -> pauses DoorDash (if enabled)
      * - DoorDash active -> stops new Uber Driver requests (if enabled)
-     * - Shipt active -> pauses BOTH DoorDash and Uber Driver (if enabled) and returns to Shipt
+     * Shipt has no cross-app pause automation.
      */
     private fun maybeTriggerCrossAppPauseForActiveDelivery(
         sessionId: String,
@@ -755,8 +755,6 @@ class LiveAutomationCoordinator(
                 listOf(DeliveryPlatform.DOORDASH)
             activePlatform == DeliveryPlatform.DOORDASH && settings.autoStopUberOnDoorDash ->
                 listOf(DeliveryPlatform.UBER_EATS)
-            activePlatform == DeliveryPlatform.SHIPT && settings.autoPauseOtherAppsOnShipt ->
-                listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS)
             else -> emptyList()
         }.filter { access.isPlatformAppInstalled(it) }
 
@@ -778,13 +776,12 @@ class LiveAutomationCoordinator(
      * Manual 1-tap trigger from the Active Delivery card:
      * - Uber Eats -> pauses DoorDash
      * - DoorDash -> stops new Uber Driver requests
-     * - Shipt -> pauses DoorDash & stops Uber Driver requests, then returns to Shipt
      */
     fun pauseCompanionPlatformNow(activePlatform: DeliveryPlatform, sessionId: String? = null) {
         val candidateTargets = when (activePlatform) {
             DeliveryPlatform.UBER_EATS -> listOf(DeliveryPlatform.DOORDASH)
             DeliveryPlatform.DOORDASH -> listOf(DeliveryPlatform.UBER_EATS)
-            DeliveryPlatform.SHIPT -> listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS)
+            DeliveryPlatform.SHIPT -> return
         }
         val access = hardwareAccess
         if (access == null) {
@@ -1162,9 +1159,11 @@ class LiveAutomationCoordinator(
                         effectiveMode = currentSettings.effectiveAutomationMode,
                         isReliablyLinkedAddOn = isAddOnContext
                     )
-                    val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) &&
-                        (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
-                            ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE)
+                    val adapterForAuto = platformRegistry.resolveByPlatform(upgradedOffer.platform)
+                    val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) && (
+                        (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT && adapterForAuto.supportsAutoAccept) ||
+                            (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE && adapterForAuto.supportsAutoDecline)
+                        )
                     val upgradedSummary = if (isAddOnContext && activeSession != null) {
                         val addOnEval = addonManager.evaluateIncrementalAddOn(
                             activeParent = activeSession,
@@ -1411,8 +1410,8 @@ class LiveAutomationCoordinator(
             isCheckingHold = !isReadyForAction,
             holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: rating.withheldReason,
             isPendingAutomation = isReadyForAction && (
-                ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT ||
-                    ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE
+                (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT && adapter.supportsAutoAccept) ||
+                    (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE && adapter.supportsAutoDecline)
                 ),
             pendingAction = ruleEval.recommendedAction,
             projectedCombinedSummary = projectedCombinedSummary
@@ -1533,7 +1532,11 @@ class LiveAutomationCoordinator(
             val access = hardwareAccess
             val currentSettings = settingsStore.settingsFlow.first()
             val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
-            // Shipt does not have a Decline action: dismissing from overlay skips cleanly without tapping Shipt
+            // Rating-only platforms (e.g. Shipt) never receive automated accept/decline taps
+            if (!overlay.offer.isSimulated && !adapter.supportsAutoAccept && !adapter.supportsAutoDecline) {
+                dismissOverlayWithCooldown(overlay.offer.fingerprint)
+                return@launch
+            }
             if (!accept && !adapter.supportsAutoDecline) {
                 dismissOverlayWithCooldown(overlay.offer.fingerprint)
                 return@launch
@@ -1832,6 +1835,13 @@ class LiveAutomationCoordinator(
             lower.contains("arrived at pickup") ||
             lower.contains("arrived at restaurant") ||
             lower.contains("start shopping") ||
+            lower.contains("start shop") ||
+            lower.contains("head to store") ||
+            lower.contains("shopping list") ||
+            lower.contains("process order") ||
+            lower.contains("deliver order") ||
+            lower.contains("drop order") ||
+            lower.contains("release order") ||
             lower.contains("proceed to checkout") ||
             lower.contains("start delivery") ||
             lower.contains("picked up") ||
@@ -2397,7 +2407,9 @@ class LiveAutomationCoordinator(
                 val isNewArm = shiptArmedSessionId != updated.id || shiptArmedAtMs == 0L
                 shiptArmedSessionId = updated.id
                 shiptArmedMerchant = updated.merchantName
-                shiptArmedPayout = parsedScreen.offeredPayout ?: updated.effectivePayout
+                shiptArmedPayout = shiptAdapter.extractCompletedOfferPayout(snapshot)
+                    ?: parsedScreen.offeredPayout
+                    ?: updated.effectivePayout
                 if (isNewArm) {
                     shiptArmedAtMs = now
                 }
@@ -2408,23 +2420,28 @@ class LiveAutomationCoordinator(
 
         val armedId = shiptArmedSessionId
         val isArmed = armedId != null && (now - shiptLastSeenAtMs) <= SHIPT_ARMED_WINDOW_MS
+        val activeShiptSession = repository.getActiveDeliverySession()?.takeIf { it.platform == DeliveryPlatform.SHIPT }
+
+        // Direct Shipt completion confirmation screen ("Order delivered", "Marked as delivered", "Great job", "Pay earned", etc.)
+        // Recognize even if the Mark-as-delivered screen wasn't armed first, so finishing a manually accepted Shipt order always adds its payout.
+        if (shiptAdapter.isCompletionScreen(lower) && (isArmed || activeShiptSession != null)) {
+            val extractedPay = shiptAdapter.extractCompletedOfferPayout(snapshot)
+                ?: FINAL_EARNINGS_REGEX.find(snapshot.screenText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?: shiptArmedPayout
+                ?: activeShiptSession?.effectivePayout
+            completeArmedOrActiveShiptDelivery(
+                verifiedPayout = extractedPay,
+                capturedAt = now,
+                evidenceLabel = "Shipt order completion confirmed"
+            )
+            return true
+        }
+
         if (!isArmed) return false
 
         // Step 2: Intermediate Shipt drop-off photo / confirmation screen after sliding Mark as delivered
         if (lower.contains("drop-off photo") || lower.contains("take photo") || lower.contains("send photo") || lower.contains("confirm delivery")) {
             shiptDropoffPhotoSeenAtMs = now
-            return true
-        }
-
-        // Step 3A: Direct Shipt completion confirmation screen ("Order delivered", "Marked as delivered", "Great job", etc.)
-        if (shiptAdapter.isCompletionScreen(lower)) {
-            val earningsMatch = FINAL_EARNINGS_REGEX.find(snapshot.screenText)
-            val verifiedPay = earningsMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: shiptArmedPayout
-            completeArmedOrActiveShiptDelivery(
-                verifiedPayout = verifiedPay,
-                capturedAt = now,
-                evidenceLabel = "Shipt slide-to-deliver completion confirmed"
-            )
             return true
         }
 
@@ -2568,7 +2585,12 @@ class LiveAutomationCoordinator(
             evidenceKind = CompletionEvidenceKind.HANDOFF_CONFIRMED
         )
         repository.recordLifecycleEvent(target.id, target.anonymousOrderId, "SHIPT_DELIVERED", evidenceLabel, capturedAt)
-        _statusEvent.value = "Shipt order completed (${target.merchantName})"
+        val completedPay = verifiedPayout?.takeIf { it > 0.0 } ?: target.effectivePayout
+        _statusEvent.value = if (completedPay > 0.0) {
+            String.format(Locale.US, "Shipt order completed (%s • $%.2f)", target.merchantName, completedPay)
+        } else {
+            "Shipt order completed (${target.merchantName})"
+        }
         clearShiptArmedState()
     }
 

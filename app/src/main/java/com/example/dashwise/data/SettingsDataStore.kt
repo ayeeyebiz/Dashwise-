@@ -37,7 +37,6 @@ class SettingsDataStore(private val context: Context) {
         val WEEKLY_GOAL = doublePreferencesKey("weekly_goal")
         val AUTO_PAUSE_DOORDASH_ON_UBER = booleanPreferencesKey("auto_pause_doordash_on_uber")
         val AUTO_STOP_UBER_ON_DOORDASH = booleanPreferencesKey("auto_stop_uber_on_doordash")
-        val AUTO_PAUSE_OTHER_APPS_ON_SHIPT = booleanPreferencesKey("auto_pause_other_apps_on_shipt")
         val AUTO_RESUME_OTHER_APP = booleanPreferencesKey("auto_resume_other_app")
     }
 
@@ -63,7 +62,6 @@ class SettingsDataStore(private val context: Context) {
             weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
             autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
             autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
-            autoPauseOtherAppsOnShipt = prefs[Keys.AUTO_PAUSE_OTHER_APPS_ON_SHIPT] ?: true,
             autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
         )
     }
@@ -91,7 +89,6 @@ class SettingsDataStore(private val context: Context) {
                 weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
                 autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
                 autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
-                autoPauseOtherAppsOnShipt = prefs[Keys.AUTO_PAUSE_OTHER_APPS_ON_SHIPT] ?: true,
                 autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
             )
             val updated = transform(current)
@@ -112,7 +109,6 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.WEEKLY_GOAL] = updated.weeklyEarningsGoal
             prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] = updated.autoPauseDoorDashOnUber
             prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] = updated.autoStopUberOnDoorDash
-            prefs[Keys.AUTO_PAUSE_OTHER_APPS_ON_SHIPT] = updated.autoPauseOtherAppsOnShipt
             prefs[Keys.AUTO_RESUME_OTHER_APP] = updated.autoResumeOtherAppAfterDelivery
         }
     }

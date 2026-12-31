@@ -136,6 +136,7 @@ fun SmartRatingBadge(
 fun decisionBadgeColor(decisionLabel: String): Color {
     val lower = decisionLabel.lowercase(Locale.US)
     return when {
+        lower.contains("rating only") -> DashCyan
         lower.contains("accept") -> DashGreen
         lower.contains("reject") || lower.contains("decline") -> DashRed
         else -> DashYellow
@@ -682,7 +683,8 @@ fun LiveOfferOverlayCard(
                 }
             }
 
-            if (state.isPendingAutomation) {
+            val isRatingOnlyPlatform = offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
+            if (!isRatingOnlyPlatform && state.isPendingAutomation) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -725,7 +727,27 @@ fun LiveOfferOverlayCard(
                 }
             }
 
-            if (!state.isCheckingHold) {
+            if (isRatingOnlyPlatform) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Claim or skip manually in Shipt — order amount adds automatically when finished.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MidnightTextSecondary
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("overlay_dismiss_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    border = BorderStroke(1.dp, MidnightOutline)
+                ) {
+                    Text("Dismiss", color = MidnightTextPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (!state.isCheckingHold) {
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

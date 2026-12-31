@@ -201,7 +201,11 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 else if (offer.isStacked && offer.dropoffCount > 1) append(" • ${offer.dropoffCount}x STACK")
                 if (offer.isShopping && offer.shoppingItemCount > 0) append(" • ${offer.shoppingItemCount} ITEMS")
                 else if (offer.isShopping) append(" • SHOP")
-                append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
+                if (offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT) {
+                    append(" • RATING ONLY")
+                } else {
+                    append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
+                }
             }
             setTextColor(accentInt)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -326,7 +330,8 @@ class FloatingOfferOverlayManager(private val context: Context) {
             })
         }
 
-        if (state.isPendingAutomation) {
+        val isRatingOnlyPlatform = offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
+        if (!isRatingOnlyPlatform && state.isPendingAutomation) {
             val autoRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -355,8 +360,28 @@ class FloatingOfferOverlayManager(private val context: Context) {
             card.addView(autoRow)
         }
 
-        // Row 4: Actionable Accept / Decline buttons
-        if (!state.isCheckingHold) {
+        // Row 4: Actionable Accept / Decline buttons (or rating-only guidance for Shipt)
+        if (isRatingOnlyPlatform) {
+            card.addView(TextView(context).apply {
+                text = "Claim or skip manually in Shipt — order amount adds when finished."
+                setTextColor(Color.parseColor("#A1A6B0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(10), 0, dp(8))
+            })
+            card.addView(Button(context).apply {
+                text = "Dismiss"
+                setTextColor(Color.parseColor("#F4F5F7"))
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#232836"))
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), Color.parseColor("#3E4452"))
+                }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
+                setOnClickListener { onDismiss() }
+            })
+        } else if (!state.isCheckingHold) {
             val btnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(12), 0, 0)

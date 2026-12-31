@@ -193,7 +193,7 @@ fun LiveSetupScreen(
         item {
             SetupStatusCard(
                 title = "1. Accessibility Service",
-                subtitle = "Reads live DoorDash, Uber Eats, and Shipt offers and dispatches verified Accept/Decline actions.",
+                subtitle = "Reads live DoorDash, Uber Eats, and Shipt offers (Shipt is rating & completion tracking only).",
                 statusText = if (liveServiceStatus.accessibilityConnected) "Connected" else "Off",
                 isEnabled = liveServiceStatus.accessibilityConnected,
                 actionLabel = "Open Accessibility Settings",
@@ -389,16 +389,6 @@ fun LiveSetupScreen(
                             onUpdateSettings { it.copy(autoStopUberOnDoorDash = enabled) }
                         },
                         testTag = "toggle_auto_stop_uber_on_dd"
-                    )
-
-                    SetupToggleRow(
-                        title = "Pause DoorDash & Uber on Shipt order",
-                        subtitle = "Automatically pauses DoorDash and stops Uber Driver requests after claiming a Shipt order, then returns to Shipt",
-                        checked = settings.autoPauseOtherAppsOnShipt,
-                        onCheckedChange = { enabled ->
-                            onUpdateSettings { it.copy(autoPauseOtherAppsOnShipt = enabled) }
-                        },
-                        testTag = "toggle_auto_pause_others_on_shipt"
                     )
 
                     SetupToggleRow(

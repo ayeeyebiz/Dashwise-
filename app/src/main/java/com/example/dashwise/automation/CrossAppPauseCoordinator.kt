@@ -176,7 +176,6 @@ class CrossAppPauseCoordinator(
                 val after = bridge.readPlatformSnapshot(DeliveryPlatform.DOORDASH)
                 if (isDoorDashPaused(after)) {
                     val activeLabel = when (returnToPlatform) {
-                        DeliveryPlatform.SHIPT -> "Shipt order"
                         DeliveryPlatform.UBER_EATS -> "Uber delivery"
                         else -> "active delivery"
                     }
@@ -294,7 +293,6 @@ class CrossAppPauseCoordinator(
                 val after = bridge.readPlatformSnapshot(DeliveryPlatform.UBER_EATS)
                 if (isUberStoppedOrOffline(after)) {
                     val activeLabel = when (returnToPlatform) {
-                        DeliveryPlatform.SHIPT -> "Shipt"
                         DeliveryPlatform.DOORDASH -> "DoorDash"
                         else -> "active delivery"
                     }
