@@ -129,6 +129,11 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshLiveServiceStatus()
     }
 
+    override fun onStop() {
+        super.onStop()
+        viewModel.flushAutoBackupIfNeeded()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingShareIntent(intent)

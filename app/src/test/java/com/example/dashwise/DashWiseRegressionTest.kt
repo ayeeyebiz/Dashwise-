@@ -4791,6 +4791,278 @@ class DashWiseRegressionTest {
             thirdMerge.updatedParentSession.merchantName.contains("Chipotle Sauce", ignoreCase = true)
         )
     }
+
+    @Test
+    fun testShiptDisablesAutoDeclineAndRunsThreeStepAutoAcceptFlow() = runTest {
+        val shipt = ShiptAdapter()
+        val evaluator = RuleEvaluator()
+        val fullAutoProfile = RuleProfileEntity(
+            id = "profile_shipt_test",
+            name = "Shipt Auto",
+            isSelected = true,
+            autoAcceptEnabled = true,
+            autoDeclineEnabled = true
+        )
+
+        // 1. Poor Shipt offer must NEVER auto-decline even in FULL_AUTOMATION mode
+        val poorShiptParsed = parser.parse(
+            rawText = "Shipt\nOpen Metro\nTarget\n$6.00 Est. pay\n14.5 mi\n28 items",
+            platformHint = DeliveryPlatform.SHIPT
+        )
+        val poorRating = ratingEngine.evaluate(
+            SmartRatingInput(
+                offeredPayout = poorShiptParsed.offeredPayout ?: 6.0,
+                listedMileage = poorShiptParsed.listedMileage ?: 14.5,
+                estimatedMinutes = poorShiptParsed.estimatedMinutes,
+                isShopping = true,
+                shoppingItemCount = poorShiptParsed.shoppingItemCount
+            ),
+            profile = fullAutoProfile
+        )
+        val poorEval = evaluator.evaluate(
+            parsed = poorShiptParsed,
+            rating = poorRating,
+            profile = fullAutoProfile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION
+        )
+        assertEquals(
+            "Shipt must never schedule AUTO_DECLINE",
+            AutomationDecisionAction.NONE,
+            poorEval.recommendedAction
+        )
+        assertEquals("Skip (Shipt)", poorEval.decisionLabel)
+
+        val machine = AutomationStateMachine(
+            cancellationIntervalMs = 10L,
+            declineVerificationIntervalMs = 10L,
+            transitionPollIntervalMs = 10L,
+            confirmDialogWaitMs = 80L,
+            acceptTransitionWaitMs = 80L
+        )
+        val declineAttemptSnaps = ArrayDeque(
+            listOf(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.SHIPT.packageName,
+                    screenText = "Open Metro\nTarget\n$6.00 Est. pay\n14.5 mi\n28 items",
+                    controls = emptyList()
+                )
+            )
+        )
+        var declineTapCount = 0
+        val declineBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = declineAttemptSnaps.first()
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                declineTapCount++
+                return true
+            }
+        }
+        val declineResult = machine.executeDecision(
+            offerId = "shipt_no_decline",
+            expectedFingerprint = poorShiptParsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_DECLINE,
+            adapter = shipt,
+            bridge = declineBridge,
+            extractFingerprint = { poorShiptParsed.fingerprint }
+        )
+        assertEquals(AutomationState.IDLE, declineResult.finalState)
+        assertEquals(0, declineResult.dispatchCount)
+        assertEquals(0, declineTapCount)
+
+        // 2. Great Shipt offer on Open Metro list: Step 1 tap card -> Step 2 tap Claim Order -> Step 3 tap Confirm
+        val metroListSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.SHIPT.packageName,
+            screenText = "Open Metro\nTarget\n$24.50 Est. pay\n3.2 mi\n8 items",
+            controls = listOf(
+                CapturedControlNode("nav_open_metro", "Open Metro", true, true, 0, 120, 400, 210, DeliveryPlatform.SHIPT.packageName),
+                CapturedControlNode("shipt_offer_card", "Target $24.50 Est. pay 8 items 3.2 mi", true, true, 32, 320, 1048, 660, DeliveryPlatform.SHIPT.packageName)
+            )
+        )
+        val orderDetailSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.SHIPT.packageName,
+            screenText = "Order details\nTarget\n$24.50 Est. pay\n3.2 mi\n8 items\nClaim Order",
+            controls = listOf(
+                CapturedControlNode("shipt_claim_btn", "Claim Order", true, true, 48, 2020, 1032, 2180, DeliveryPlatform.SHIPT.packageName)
+            )
+        )
+        val confirmDialogSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.SHIPT.packageName,
+            screenText = "Claim this order?\nConfirm that you're claiming this Target order.\nCancel\nConfirm",
+            controls = listOf(
+                CapturedControlNode("shipt_cancel_claim", "Cancel", true, true, 80, 1400, 480, 1520, DeliveryPlatform.SHIPT.packageName),
+                CapturedControlNode("shipt_confirm_claim", "Confirm", true, true, 540, 1400, 980, 1520, DeliveryPlatform.SHIPT.packageName)
+            )
+        )
+        val claimedActiveSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.SHIPT.packageName,
+            screenText = "Target\nStart shop\nHead to store\nShopping list",
+            controls = listOf(
+                CapturedControlNode("shipt_start_shop", "Start shop", true, true, 48, 2020, 1032, 2180, DeliveryPlatform.SHIPT.packageName)
+            )
+        )
+        assertTrue(shipt.isOfferScreen(metroListSnap))
+        assertTrue(shipt.isAcceptConfirmationDialog(confirmDialogSnap))
+        assertTrue(shipt.isAcceptedPickupTransition(claimedActiveSnap))
+
+        val acceptSnaps = ArrayDeque(listOf(metroListSnap, orderDetailSnap, confirmDialogSnap, claimedActiveSnap))
+        val tappedIds = mutableListOf<String>()
+        val acceptBridge = object : PlatformActionBridge {
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
+                if (acceptSnaps.size > 1) acceptSnaps.removeFirst() else acceptSnaps.first()
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedIds.add(control.controlId)
+                return true
+            }
+        }
+        val goodParsed = shipt.parseOffer(metroListSnap, parser)
+        val acceptResult = machine.executeDecision(
+            offerId = "shipt_3step_accept",
+            expectedFingerprint = goodParsed.fingerprint,
+            action = AutomationDecisionAction.AUTO_ACCEPT,
+            adapter = shipt,
+            bridge = acceptBridge,
+            requireAcceptanceVerification = true,
+            offerMerchantHint = goodParsed.merchantName,
+            offerPayoutHint = goodParsed.offeredPayout,
+            extractFingerprint = { snap ->
+                if (shipt.isOfferScreen(snap)) shipt.parseOffer(snap, parser).fingerprint else null
+            }
+        )
+        assertEquals(AutomationState.VERIFIED_ACCEPTED, acceptResult.finalState)
+        assertEquals(3, acceptResult.dispatchCount)
+        assertEquals(listOf("shipt_offer_card", "shipt_claim_btn", "shipt_confirm_claim"), tappedIds)
+        assertNotNull(acceptResult.confirmationDispatchedAt)
+    }
+
+    @Test
+    fun testShiptActiveOrderPausesBothDoorDashAndUberAndReturnsToShipt() = runTest {
+        val launchedPlatforms = mutableListOf<DeliveryPlatform>()
+        val tappedControls = mutableListOf<String>()
+        var ddPaused = false
+        var uberStopped = false
+
+        val fakeBridge = object : com.example.dashwise.automation.CrossAppSwitchBridge {
+            override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = true
+            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
+                launchedPlatforms.add(platform)
+                return true
+            }
+
+            override suspend fun readPlatformSnapshot(platform: DeliveryPlatform): CapturedScreenSnapshot {
+                return when (platform) {
+                    DeliveryPlatform.DOORDASH -> if (ddPaused) {
+                        CapturedScreenSnapshot(
+                            packageName = DeliveryPlatform.DOORDASH.packageName,
+                            screenText = "Dash Paused\n34:59\nResume Dash",
+                            controls = listOf(CapturedControlNode("dd_resume", "Resume Dash", true, true))
+                        )
+                    } else {
+                        CapturedScreenSnapshot(
+                            packageName = DeliveryPlatform.DOORDASH.packageName,
+                            screenText = "Looking for orders\nPause orders",
+                            controls = listOf(CapturedControlNode("dd_pause", "Pause orders", true, true))
+                        )
+                    }
+                    DeliveryPlatform.UBER_EATS -> if (uberStopped) {
+                        CapturedScreenSnapshot(
+                            packageName = DeliveryPlatform.UBER_EATS.packageName,
+                            screenText = "You're offline\nGo online",
+                            controls = listOf(CapturedControlNode("ub_online", "Go online", true, true))
+                        )
+                    } else {
+                        CapturedScreenSnapshot(
+                            packageName = DeliveryPlatform.UBER_EATS.packageName,
+                            screenText = "You're online\nFinding trips\nStop new requests",
+                            controls = listOf(CapturedControlNode("ub_stop", "Stop new requests", true, true))
+                        )
+                    }
+                    DeliveryPlatform.SHIPT -> CapturedScreenSnapshot(
+                        packageName = DeliveryPlatform.SHIPT.packageName,
+                        screenText = "Target\nStart shop"
+                    )
+                }
+            }
+
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tappedControls.add(control.controlId)
+                when (control.controlId) {
+                    "dd_pause" -> ddPaused = true
+                    "ub_stop" -> uberStopped = true
+                }
+                return true
+            }
+
+            override suspend fun swipeUpBottomSheet(): Boolean = true
+        }
+
+        val fastCrossApp = com.example.dashwise.automation.CrossAppPauseCoordinator(
+            appSwitchWaitMs = 5L,
+            uiStepWaitMs = 5L,
+            verifyPollAttempts = 2,
+            verifyPollIntervalMs = 5L
+        )
+        // Sequence mirroring LiveAutomationCoordinator on Shipt accept: pause DoorDash -> stop Uber -> return to Shipt
+        val ddRes = fastCrossApp.pauseDoorDash(fakeBridge, returnToPlatform = null)
+        val ubRes = fastCrossApp.stopUberRequests(fakeBridge, returnToPlatform = DeliveryPlatform.SHIPT)
+
+        assertEquals(com.example.dashwise.automation.CrossAppPauseOutcome.PAUSED_VERIFIED, ddRes.outcome)
+        assertEquals(com.example.dashwise.automation.CrossAppPauseOutcome.PAUSED_VERIFIED, ubRes.outcome)
+        assertTrue(ddPaused)
+        assertTrue(uberStopped)
+        assertEquals(
+            listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS, DeliveryPlatform.SHIPT),
+            launchedPlatforms
+        )
+        assertEquals(listOf("dd_pause", "ub_stop"), tappedControls)
+    }
+
+    @Test
+    fun testBackupAndRestorePreservesAllAppSettingsIncludingShiptPauseToggle() = runTest {
+        val settingsStore = SettingsDataStore(context)
+        try {
+            val customSettings = com.example.dashwise.model.DashWiseSettings(
+                automationMode = AutomationMode.FULL_AUTOMATION,
+                isPaused = true,
+                autoDeclineConfirmation = false,
+                autoAcceptanceVerification = false,
+                deliveryCompletionTracking = true,
+                addOnRecognition = false,
+                offerSoundsEnabled = false,
+                warningSoundsEnabled = true,
+                soundVolume = 0.45f,
+                diagnosticRecordingEnabled = false,
+                daiObservationEnabled = false,
+                daiAdaptiveRatingEnabled = true,
+                daiPredictiveInsightsEnabled = false,
+                dailyEarningsGoal = 275.0,
+                weeklyEarningsGoal = 1450.0,
+                autoPauseDoorDashOnUber = true,
+                autoStopUberOnDoorDash = true,
+                autoPauseOtherAppsOnShipt = false,
+                autoResumeOtherAppAfterDelivery = true
+            )
+            settingsStore.updateSettings { customSettings }
+
+            val backupManager = com.example.dashwise.data.DashWiseBackupManager(
+                context = context,
+                repository = repository,
+                settingsStore = settingsStore
+            )
+            val json = backupManager.createBackupJson()
+
+            // Reset settings back to factory defaults (simulating a brand-new reinstall)
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+            assertEquals(com.example.dashwise.model.DashWiseSettings(), settingsStore.settingsFlow.first())
+
+            // Restore backup JSON and verify EVERY setting was faithfully restored
+            val summary = backupManager.restoreFromJson(json)
+            assertTrue("Backup restore must report settingsRestored = true", summary.settingsRestored)
+            val restored = settingsStore.settingsFlow.first()
+            assertEquals(customSettings, restored)
+        } finally {
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
 }
 
 

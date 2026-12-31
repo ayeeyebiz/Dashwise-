@@ -163,6 +163,7 @@ data class DashWiseSettings(
     val weeklyEarningsGoal: Double = 1000.0,
     val autoPauseDoorDashOnUber: Boolean = false,
     val autoStopUberOnDoorDash: Boolean = false,
+    val autoPauseOtherAppsOnShipt: Boolean = true,
     val autoResumeOtherAppAfterDelivery: Boolean = false
 ) {
     val effectiveAutomationMode: AutomationMode

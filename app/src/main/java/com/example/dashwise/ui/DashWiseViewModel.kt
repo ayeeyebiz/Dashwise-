@@ -1119,7 +1119,7 @@ class DashWiseViewModel(
      * `autoDeclineEnabled` switches never silently disagree after startup, profile deletion,
      * or backup restore (which would otherwise cause RuleEvaluator to block automation).
      */
-    private suspend fun reconcileAutomationModeAndSelectedProfile() {
+    private suspend fun reconcileAutomationModeAndSelectedProfile(preferSettings: Boolean = false) {
         profilePersistMutex.withLock {
             val active = repository.getSelectedProfileOrDefault()
             val currentSettings = settingsStore.settingsFlow.first()
@@ -1127,6 +1127,21 @@ class DashWiseViewModel(
             val modeHasAuto = currentSettings.automationMode == AutomationMode.AUTO_ACCEPT ||
                 currentSettings.automationMode == AutomationMode.AUTO_DECLINE ||
                 currentSettings.automationMode == AutomationMode.FULL_AUTOMATION
+
+            if (preferSettings) {
+                // When restoring settings from backup, keep restored settings authoritative and align profile toggles
+                val aligned = when (currentSettings.automationMode) {
+                    AutomationMode.MONITORING_ONLY -> active.copy(autoAcceptEnabled = false, autoDeclineEnabled = false)
+                    AutomationMode.AUTO_ACCEPT -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = false)
+                    AutomationMode.AUTO_DECLINE -> active.copy(autoAcceptEnabled = false, autoDeclineEnabled = true)
+                    AutomationMode.FULL_AUTOMATION -> active.copy(autoAcceptEnabled = true, autoDeclineEnabled = true)
+                    AutomationMode.PAUSED -> active
+                }
+                if (aligned != active) {
+                    repository.saveProfile(aligned.copy(updatedAt = System.currentTimeMillis()))
+                }
+                return
+            }
 
             when {
                 profileHasAuto -> {
@@ -1446,11 +1461,17 @@ class DashWiseViewModel(
         liveCoordinator.pauseCompanionPlatformNow(activePlatform, sessionId)
     }
 
+    fun flushAutoBackupIfNeeded() {
+        viewModelScope.launch {
+            backupManager.autoBackupToDownloads(force = false)
+        }
+    }
+
     fun backupDataNow() {
         viewModelScope.launch {
             val status = backupManager.autoBackupToDownloads(force = true)
             _statusBannerMessage.value = if (status.lastError == null) {
-                "Saved backup (${status.profileCount} profiles, ${status.offerCount} orders) to ${status.locationLabel}"
+                "Saved backup (app settings, ${status.profileCount} profiles, ${status.offerCount} orders) to ${status.locationLabel}"
             } else {
                 "Backup failed: ${status.lastError}"
             }
@@ -1462,7 +1483,7 @@ class DashWiseViewModel(
             runCatching { backupManager.exportBackupToUri(uri) }
                 .onSuccess { status ->
                     _statusBannerMessage.value =
-                        "Exported backup (${status.profileCount} profiles, ${status.offerCount} orders)"
+                        "Exported backup (app settings, ${status.profileCount} profiles, ${status.offerCount} orders)"
                 }
                 .onFailure { err ->
                     _statusBannerMessage.value = "Export failed: ${err.message ?: "Unable to save file"}"
@@ -1474,13 +1495,14 @@ class DashWiseViewModel(
         viewModelScope.launch {
             runCatching { backupManager.restoreFromUri(uri) }
                 .onSuccess { summary ->
-                    reconcileAutomationModeAndSelectedProfile()
+                    reconcileAutomationModeAndSelectedProfile(preferSettings = summary.settingsRestored)
                     val refreshed = repository.getAllProfilesSnapshot()
                     if (refreshed.isNotEmpty()) {
                         _profilesState.value = refreshed
                     }
+                    val settingsPrefix = if (summary.settingsRestored) "app settings, " else ""
                     _statusBannerMessage.value =
-                        "Restored ${summary.profileCount} profiles, ${summary.offerCount} orders, ${summary.adjustmentCount} adjustments"
+                        "Restored ${settingsPrefix}${summary.profileCount} profiles, ${summary.offerCount} orders, ${summary.adjustmentCount} adjustments"
                 }
                 .onFailure { err ->
                     _statusBannerMessage.value = "Restore failed: ${err.message ?: "Invalid backup file"}"

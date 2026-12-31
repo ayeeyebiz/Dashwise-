@@ -162,10 +162,12 @@ class RuleEvaluator {
         }
 
         // Separate Auto Accept / Auto Decline switches (disabled until explicitly enabled!)
+        // Shipt does not use auto-decline (unclaimed offers stay in Open Metro / Offers list)
+        val platformSupportsDecline = parsed.platform != com.example.dashwise.model.DeliveryPlatform.SHIPT
         val modeAllowsAccept = effectiveMode == AutomationMode.AUTO_ACCEPT || effectiveMode == AutomationMode.FULL_AUTOMATION
         val modeAllowsDecline = effectiveMode == AutomationMode.AUTO_DECLINE || effectiveMode == AutomationMode.FULL_AUTOMATION
         val canAutoAccept = modeAllowsAccept && profile.autoAcceptEnabled
-        val canAutoDecline = modeAllowsDecline && profile.autoDeclineEnabled
+        val canAutoDecline = platformSupportsDecline && modeAllowsDecline && profile.autoDeclineEnabled
 
         val action = when {
             effectiveMode == AutomationMode.PAUSED || effectiveMode == AutomationMode.MONITORING_ONLY ->
@@ -180,7 +182,11 @@ class RuleEvaluator {
 
         val decisionLabel = when {
             addOnRequiresManualReview -> "Manual Review (Add-On)"
-            eligibleForAutoDecline -> if (action == AutomationDecisionAction.AUTO_DECLINE) "Auto Decline" else "Reject"
+            eligibleForAutoDecline -> when {
+                !platformSupportsDecline -> "Skip (Shipt)"
+                action == AutomationDecisionAction.AUTO_DECLINE -> "Auto Decline"
+                else -> "Reject"
+            }
             eligibleForAutoAccept -> if (action == AutomationDecisionAction.AUTO_ACCEPT) "Auto Accept" else "Accept"
             else -> "Manual Review"
         }

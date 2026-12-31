@@ -139,19 +139,28 @@ interface PlatformAdapter {
     val platform: DeliveryPlatform
     val packageName: String
     val expectsTwoStepDecline: Boolean get() = false
+    val supportsAutoDecline: Boolean get() = true
+    val expectsMultiStepAccept: Boolean get() = false
     fun matchesPackage(packageName: String): Boolean = platform.matchesPackage(packageName)
     fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun shouldProbeWithOcr(snapshot: CapturedScreenSnapshot, recentNotification: Boolean): Boolean = false
     fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean
     fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean
+    fun isAcceptConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean = false
     fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean
     fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean = false
     fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? = null
+    fun findOfferCardControl(
+        snapshot: CapturedScreenSnapshot,
+        merchantHint: String? = null,
+        payoutHint: Double? = null
+    ): CapturedControlNode? = null
     fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
         snapshot.findControlExcluding(
             keywords = listOf("accept", "claim"),
             excludeKeywords = listOf("acceptance rate", "offers accepted", "decline", "cancel", "reject", "dismiss")
         )
+    fun findAcceptConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? = null
     fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? =
         snapshot.findControlExcluding(
             keywords = listOf("decline", "dismiss", "reject", "close"),
@@ -779,10 +788,13 @@ class UberEatsAdapter : PlatformAdapter {
 class ShiptAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.SHIPT
     override val packageName: String = DeliveryPlatform.SHIPT.packageName
+    override val supportsAutoDecline: Boolean = false
+    override val expectsMultiStepAccept: Boolean = true
 
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
+        if (isAcceptConfirmationDialog(snapshot)) return false
         // Never treat active Shipt shopping, review, or drop-off screens as incoming offers
         if (isActiveOrderOrDeliveryScreen(lower) || isCompletionScreen(lower)) {
             return false
@@ -794,6 +806,7 @@ class ShiptAdapter : PlatformAdapter {
             lower.contains("est pay") ||
             lower.contains("open metro") ||
             lower.contains("available order") ||
+            lower.contains("offered order") ||
             (lower.contains("items") && lower.contains("mi"))
         return hasMoney && hasOfferCue
     }
@@ -805,20 +818,159 @@ class ShiptAdapter : PlatformAdapter {
 
     override fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean = false
 
-    override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
+    override fun isAcceptConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
         val lower = snapshot.screenText.lowercase()
+        val hasExplicitClaimConfirmText = lower.contains("confirm claim") ||
+            lower.contains("claim this order") ||
+            lower.contains("claim this bundle") ||
+            lower.contains("claim order?") ||
+            lower.contains("claim bundle?") ||
+            lower.contains("are you sure you want to claim") ||
+            lower.contains("confirm you want to claim") ||
+            lower.contains("confirm that you're claiming") ||
+            lower.contains("confirm order") ||
+            lower.contains("yes, claim") ||
+            lower.contains("by claiming") ||
+            lower.contains("commit to delivering")
+        if (hasExplicitClaimConfirmText) return true
+
+        // Fallback: Shipt modal dialog with both Cancel/Back and Confirm/Yes/Claim buttons
+        val hasCancel = snapshot.findControlExcluding(
+            keywords = listOf("cancel", "never mind", "go back", "no"),
+            excludeKeywords = listOf("claim", "confirm")
+        ) != null
+        val hasConfirm = snapshot.findControlExcluding(
+            keywords = listOf("confirm", "yes, claim", "claim order", "claim bundle", "yes"),
+            excludeKeywords = listOf("cancel", "drop", "release", "unclaim", "decline", "dismiss")
+        ) != null
+        return hasCancel && hasConfirm && (lower.contains("claim") || lower.contains("confirm"))
+    }
+
+    override fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        if (isAcceptConfirmationDialog(snapshot)) return false
+        val lower = snapshot.screenText.lowercase()
+        if (lower.contains("no longer available") ||
+            lower.contains("already claimed") ||
+            lower.contains("order taken") ||
+            lower.contains("unable to claim")
+        ) {
+            return false
+        }
         return lower.contains("start shop") ||
             lower.contains("head to store") ||
             lower.contains("shopping list") ||
-            lower.contains("shopped items")
+            lower.contains("shopped items") ||
+            lower.contains("order claimed") ||
+            lower.contains("you claimed") ||
+            lower.contains("claimed order") ||
+            lower.contains("drop order") ||
+            lower.contains("release order") ||
+            lower.contains("contact member") ||
+            lower.contains("process order") ||
+            (lower.contains("my orders") && findAcceptControl(snapshot) == null && !lower.contains("open metro"))
+    }
+
+    override fun findOfferCardControl(
+        snapshot: CapturedScreenSnapshot,
+        merchantHint: String?,
+        payoutHint: Double?
+    ): CapturedControlNode? {
+        val excludedChrome = listOf(
+            "open metro",
+            "available orders",
+            "my orders",
+            "schedule",
+            "profile",
+            "menu",
+            "filter",
+            "sort",
+            "refresh",
+            "settings",
+            "help",
+            "back",
+            "close",
+            "decline",
+            "cancel",
+            "claim"
+        )
+        val merchantLower = merchantHint?.trim()?.lowercase()?.takeIf {
+            it.length >= 3 && !OfferParser.isUiChromeLabel(it)
+        }
+        val payoutExact = payoutHint?.let { String.format(java.util.Locale.US, "$%.2f", it) }
+        val payoutWhole = payoutHint?.let { "$${it.toInt()}" }
+
+        val candidates = snapshot.controls.filter { node ->
+            if (!node.isClickable || !node.isEnabled) return@filter false
+            val lbl = node.label.trim().lowercase()
+            if (lbl.isEmpty() && !node.controlId.contains("card", ignoreCase = true) &&
+                !node.controlId.contains("offer", ignoreCase = true) &&
+                !node.controlId.contains("order", ignoreCase = true)
+            ) {
+                return@filter false
+            }
+            excludedChrome.none { ex -> lbl == ex || (lbl.length <= ex.length + 4 && lbl.contains(ex)) }
+        }
+        if (candidates.isEmpty()) return null
+
+        var best: CapturedControlNode? = null
+        var bestScore = Int.MIN_VALUE
+        for (node in candidates) {
+            val lbl = node.label.trim().lowercase()
+            val id = node.controlId.lowercase()
+            var score = 0
+            if (merchantLower != null && lbl.contains(merchantLower)) score += 60
+            if (payoutExact != null && lbl.contains(payoutExact)) score += 60
+            else if (payoutWhole != null && lbl.contains(payoutWhole)) score += 35
+            if (lbl.contains("$")) score += 25
+            if (lbl.contains("item") || lbl.contains("mi") || lbl.contains("est")) score += 20
+            if (id.contains("offer") || id.contains("order_card") || id.contains("metro") || id.contains("card")) score += 25
+            // Prefer reasonable card height over full-screen list container
+            if (node.hasValidBounds && node.boundsHeight in 120..900) score += 15
+            if (score > 0 && score > bestScore) {
+                bestScore = score
+                best = node
+            }
+        }
+        return best
     }
 
     override fun findAcceptControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
         return snapshot.findControlExcluding(
-            keywords = listOf("claim", "accept"),
-            excludeKeywords = listOf("decline", "dismiss", "cancel")
+            keywords = listOf("claim order", "claim bundle", "claim offer", "claim", "accept"),
+            excludeKeywords = listOf("decline", "dismiss", "cancel", "drop", "release", "unclaim", "claimed", "claiming")
         )
     }
+
+    override fun findAcceptConfirmControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? {
+        return snapshot.findControlExcluding(
+            keywords = listOf(
+                "confirm claim",
+                "yes, claim",
+                "confirm order",
+                "confirm",
+                "claim order",
+                "claim bundle",
+                "claim",
+                "yes"
+            ),
+            excludeKeywords = listOf(
+                "cancel",
+                "go back",
+                "never mind",
+                "dismiss",
+                "decline",
+                "drop",
+                "release",
+                "unclaim",
+                "no,",
+                "no thanks"
+            )
+        )
+    }
+
+    override fun findDeclineControl(snapshot: CapturedScreenSnapshot): CapturedControlNode? = null
 
     fun isMarkAsDeliveredScreen(snapshot: CapturedScreenSnapshot): Boolean {
         if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false

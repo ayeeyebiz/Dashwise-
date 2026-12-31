@@ -37,6 +37,7 @@ data class BackupStatus(
     val profileCount: Int = 0,
     val offerCount: Int = 0,
     val adjustmentCount: Int = 0,
+    val settingsIncluded: Boolean = true,
     val lastError: String? = null
 )
 
@@ -140,9 +141,9 @@ class DashWiseBackupManager(
 
                 var locationLabel = "App Storage/$AUTO_BACKUP_FILENAME"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val savedToDownloads = writeToMediaStoreDownloads(json)
-                    if (savedToDownloads) {
-                        locationLabel = "Downloads/DashWise/$AUTO_BACKUP_FILENAME"
+                    val savedFileName = writeToMediaStoreDownloads(json)
+                    if (savedFileName != null) {
+                        locationLabel = "Downloads/DashWise/$savedFileName"
                     }
                 }
                 val status = BackupStatus(
@@ -151,6 +152,7 @@ class DashWiseBackupManager(
                     profileCount = profiles.size,
                     offerCount = offers.size,
                     adjustmentCount = adjustments.size,
+                    settingsIncluded = true,
                     lastError = null
                 )
                 _backupStatus.value = status
@@ -263,8 +265,8 @@ class DashWiseBackupManager(
         )
     }
 
-    private fun writeToMediaStoreDownloads(json: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+    private fun writeToMediaStoreDownloads(json: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -272,16 +274,18 @@ class DashWiseBackupManager(
 
             // Reuse existing entry owned by this install to keep a single clean latest file
             var existingUri: Uri? = null
+            var existingDisplayName: String? = null
             resolver.query(
                 collection,
-                arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
-                arrayOf(AUTO_BACKUP_FILENAME, relativePath),
-                null
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                arrayOf("dashwise_auto_backup%", relativePath),
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val id = cursor.getLong(0)
                     existingUri = ContentUris.withAppendedId(collection, id)
+                    existingDisplayName = cursor.getString(1)
                 }
             }
 
@@ -293,7 +297,7 @@ class DashWiseBackupManager(
                     }
                     true
                 }.getOrDefault(false)
-                if (updated) return@runCatching true
+                if (updated) return@runCatching existingDisplayName ?: AUTO_BACKUP_FILENAME
             }
 
             val values = ContentValues().apply {
@@ -302,7 +306,7 @@ class DashWiseBackupManager(
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val insertedUri = resolver.insert(collection, values) ?: return@runCatching false
+            val insertedUri = resolver.insert(collection, values) ?: return@runCatching null
             resolver.openOutputStream(insertedUri, "wt")?.use { out ->
                 out.write(json.toByteArray(Charsets.UTF_8))
                 out.flush()
@@ -310,8 +314,21 @@ class DashWiseBackupManager(
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(insertedUri, values, null, null)
-            true
-        }.getOrDefault(false)
+
+            var actualName: String? = null
+            resolver.query(
+                insertedUri,
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    actualName = c.getString(0)
+                }
+            }
+            actualName ?: AUTO_BACKUP_FILENAME
+        }.getOrNull()
     }
 
     private fun encodeSettings(s: DashWiseSettings): JSONObject = JSONObject().apply {
@@ -332,6 +349,7 @@ class DashWiseBackupManager(
         put("weeklyEarningsGoal", s.weeklyEarningsGoal)
         put("autoPauseDoorDashOnUber", s.autoPauseDoorDashOnUber)
         put("autoStopUberOnDoorDash", s.autoStopUberOnDoorDash)
+        put("autoPauseOtherAppsOnShipt", s.autoPauseOtherAppsOnShipt)
         put("autoResumeOtherAppAfterDelivery", s.autoResumeOtherAppAfterDelivery)
     }
 
@@ -355,6 +373,7 @@ class DashWiseBackupManager(
         weeklyEarningsGoal = j.optDouble("weeklyEarningsGoal", 1000.0),
         autoPauseDoorDashOnUber = j.optBoolean("autoPauseDoorDashOnUber", false),
         autoStopUberOnDoorDash = j.optBoolean("autoStopUberOnDoorDash", false),
+        autoPauseOtherAppsOnShipt = j.optBoolean("autoPauseOtherAppsOnShipt", true),
         autoResumeOtherAppAfterDelivery = j.optBoolean("autoResumeOtherAppAfterDelivery", false)
     )
 

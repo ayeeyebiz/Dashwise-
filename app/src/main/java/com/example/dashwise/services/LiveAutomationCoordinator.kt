@@ -182,8 +182,7 @@ class LiveAutomationCoordinator(
 
     private val crossAppPausedSessionIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
-    @Volatile
-    private var lastAutoPausedPlatform: DeliveryPlatform? = null
+    private val lastAutoPausedPlatforms = java.util.Collections.synchronizedSet(mutableSetOf<DeliveryPlatform>())
 
     @Volatile
     private var lastAutoPausedBySessionId: String? = null
@@ -738,8 +737,10 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Automatically pauses DoorDash when an Uber Eats delivery starts, or stops new Uber Driver
-     * requests when a DoorDash delivery starts (once per delivery session when enabled in Live Setup).
+     * Automatically pauses companion platforms when a delivery starts:
+     * - Uber Eats active -> pauses DoorDash (if enabled)
+     * - DoorDash active -> stops new Uber Driver requests (if enabled)
+     * - Shipt active -> pauses BOTH DoorDash and Uber Driver (if enabled) and returns to Shipt
      */
     private fun maybeTriggerCrossAppPauseForActiveDelivery(
         sessionId: String,
@@ -748,94 +749,117 @@ class LiveAutomationCoordinator(
         settings: DashWiseSettings
     ) {
         if (settings.isPaused) return
-        val shouldPauseDoorDash = activePlatform == DeliveryPlatform.UBER_EATS && settings.autoPauseDoorDashOnUber
-        val shouldStopUber = activePlatform == DeliveryPlatform.DOORDASH && settings.autoStopUberOnDoorDash
-        if (!shouldPauseDoorDash && !shouldStopUber) return
-
         val access = hardwareAccess ?: return
-        val targetPlatform = if (shouldPauseDoorDash) DeliveryPlatform.DOORDASH else DeliveryPlatform.UBER_EATS
-        if (!access.isPlatformAppInstalled(targetPlatform)) return
+        val targetPlatforms = when {
+            activePlatform == DeliveryPlatform.UBER_EATS && settings.autoPauseDoorDashOnUber ->
+                listOf(DeliveryPlatform.DOORDASH)
+            activePlatform == DeliveryPlatform.DOORDASH && settings.autoStopUberOnDoorDash ->
+                listOf(DeliveryPlatform.UBER_EATS)
+            activePlatform == DeliveryPlatform.SHIPT && settings.autoPauseOtherAppsOnShipt ->
+                listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS)
+            else -> emptyList()
+        }.filter { access.isPlatformAppInstalled(it) }
+
+        if (targetPlatforms.isEmpty()) return
         if (!crossAppPausedSessionIds.add(sessionId)) return
 
         scope.launch {
-            executeCrossAppPause(
+            executeCrossAppPauseSequence(
                 sessionId = sessionId,
                 anonymousOrderId = anonymousOrderId,
                 activePlatform = activePlatform,
-                targetPlatform = targetPlatform,
+                targetPlatforms = targetPlatforms,
                 returnToActiveApp = true
             )
         }
     }
 
     /**
-     * Manual 1-tap trigger from the Active Delivery card: pauses DoorDash while on an Uber delivery,
-     * or stops new Uber Driver requests while on a DoorDash delivery.
+     * Manual 1-tap trigger from the Active Delivery card:
+     * - Uber Eats -> pauses DoorDash
+     * - DoorDash -> stops new Uber Driver requests
+     * - Shipt -> pauses DoorDash & stops Uber Driver requests, then returns to Shipt
      */
     fun pauseCompanionPlatformNow(activePlatform: DeliveryPlatform, sessionId: String? = null) {
-        val targetPlatform = when (activePlatform) {
-            DeliveryPlatform.UBER_EATS -> DeliveryPlatform.DOORDASH
-            DeliveryPlatform.DOORDASH -> DeliveryPlatform.UBER_EATS
-            DeliveryPlatform.SHIPT -> return
+        val candidateTargets = when (activePlatform) {
+            DeliveryPlatform.UBER_EATS -> listOf(DeliveryPlatform.DOORDASH)
+            DeliveryPlatform.DOORDASH -> listOf(DeliveryPlatform.UBER_EATS)
+            DeliveryPlatform.SHIPT -> listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS)
         }
         val access = hardwareAccess
         if (access == null) {
-            _statusEvent.value = "Enable Accessibility Service in Live Setup to pause ${targetPlatform.displayName}"
+            val label = candidateTargets.joinToString(" & ") { it.displayName }
+            _statusEvent.value = "Enable Accessibility Service in Live Setup to pause $label"
             return
         }
-        if (!access.isPlatformAppInstalled(targetPlatform)) {
-            _statusEvent.value = "${targetPlatform.displayName} is not installed on this device"
+        val installedTargets = candidateTargets.filter { access.isPlatformAppInstalled(it) }
+        if (installedTargets.isEmpty()) {
+            val label = candidateTargets.joinToString(" or ") { it.displayName }
+            _statusEvent.value = "$label is not installed on this device"
             return
         }
         scope.launch {
             val active = sessionId?.let { repository.getOfferById(it) } ?: repository.getActiveDeliverySession()
-            executeCrossAppPause(
+            executeCrossAppPauseSequence(
                 sessionId = active?.id,
                 anonymousOrderId = active?.anonymousOrderId,
                 activePlatform = activePlatform,
-                targetPlatform = targetPlatform,
+                targetPlatforms = installedTargets,
                 returnToActiveApp = true
             )
         }
     }
 
-    private suspend fun executeCrossAppPause(
+    private suspend fun executeCrossAppPauseSequence(
         sessionId: String?,
         anonymousOrderId: String?,
         activePlatform: DeliveryPlatform,
-        targetPlatform: DeliveryPlatform,
+        targetPlatforms: List<DeliveryPlatform>,
         returnToActiveApp: Boolean
-    ): CrossAppPauseResult? {
-        val access = hardwareAccess ?: return null
+    ): List<CrossAppPauseResult> {
+        val access = hardwareAccess ?: return emptyList()
+        if (targetPlatforms.isEmpty()) return emptyList()
         return crossAppSwitchMutex.withLock {
             isCrossAppSwitching = true
+            val results = mutableListOf<CrossAppPauseResult>()
             try {
                 floatingOverlay.hideAndWait()
                 val bridge = buildCrossAppSwitchBridge(access)
-                val returnTo = if (returnToActiveApp) activePlatform else null
-                val result = when (targetPlatform) {
-                    DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.pauseDoorDash(bridge, returnTo)
-                    DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.stopUberRequests(bridge, returnTo)
-                    DeliveryPlatform.SHIPT -> return@withLock null
+                targetPlatforms.forEachIndexed { idx, targetPlatform ->
+                    val isLast = idx == targetPlatforms.lastIndex
+                    val returnTo = if (returnToActiveApp && isLast) activePlatform else null
+                    val result = when (targetPlatform) {
+                        DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.pauseDoorDash(bridge, returnTo)
+                        DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.stopUberRequests(bridge, returnTo)
+                        DeliveryPlatform.SHIPT -> null
+                    } ?: return@forEachIndexed
+                    results += result
+                    if (result.outcome == CrossAppPauseOutcome.PAUSED_VERIFIED) {
+                        if (lastAutoPausedBySessionId != sessionId) {
+                            lastAutoPausedPlatforms.clear()
+                            lastAutoPausedBySessionId = sessionId
+                        }
+                        lastAutoPausedPlatforms.add(targetPlatform)
+                    }
+                    if (sessionId != null && anonymousOrderId != null) {
+                        repository.recordLifecycleEvent(
+                            offerId = sessionId,
+                            anonymousOrderId = anonymousOrderId,
+                            eventType = "CROSS_APP_PAUSE",
+                            details = "${targetPlatform.displayName}: ${result.outcome.name} (${result.message})"
+                        )
+                    }
                 }
-                if (result.outcome == CrossAppPauseOutcome.PAUSED_VERIFIED) {
-                    lastAutoPausedPlatform = targetPlatform
-                    lastAutoPausedBySessionId = sessionId
+                val meaningfulMessages = results
+                    .filter {
+                        it.outcome != CrossAppPauseOutcome.NOT_INSTALLED &&
+                            it.outcome != CrossAppPauseOutcome.NOT_ONLINE
+                    }
+                    .map { it.message }
+                if (meaningfulMessages.isNotEmpty()) {
+                    _statusEvent.value = meaningfulMessages.joinToString(" • ")
                 }
-                if (sessionId != null && anonymousOrderId != null) {
-                    repository.recordLifecycleEvent(
-                        offerId = sessionId,
-                        anonymousOrderId = anonymousOrderId,
-                        eventType = "CROSS_APP_PAUSE",
-                        details = "${targetPlatform.displayName}: ${result.outcome.name} (${result.message})"
-                    )
-                }
-                if (result.outcome != CrossAppPauseOutcome.NOT_INSTALLED &&
-                    result.outcome != CrossAppPauseOutcome.NOT_ONLINE
-                ) {
-                    _statusEvent.value = result.message
-                }
-                result
+                results
             } finally {
                 isCrossAppSwitching = false
             }
@@ -843,7 +867,8 @@ class LiveAutomationCoordinator(
     }
 
     private fun maybeTriggerAutoResumeAfterCompletion(completedSessionId: String, completedPlatform: DeliveryPlatform) {
-        val pausedPlatform = lastAutoPausedPlatform ?: return
+        val platformsToResume = synchronized(lastAutoPausedPlatforms) { lastAutoPausedPlatforms.toList() }
+        if (platformsToResume.isEmpty()) return
         if (lastAutoPausedBySessionId != null && lastAutoPausedBySessionId != completedSessionId) return
         val access = hardwareAccess ?: return
 
@@ -851,18 +876,26 @@ class LiveAutomationCoordinator(
             val currentSettings = settingsStore.settingsFlow.first()
             if (currentSettings.isPaused || !currentSettings.autoResumeOtherAppAfterDelivery) return@launch
             crossAppSwitchMutex.withLock {
-                if (lastAutoPausedPlatform != pausedPlatform) return@withLock
+                val activeList = synchronized(lastAutoPausedPlatforms) { lastAutoPausedPlatforms.toList() }
+                if (activeList.isEmpty()) return@withLock
                 isCrossAppSwitching = true
                 try {
                     val bridge = buildCrossAppSwitchBridge(access)
-                    val res = when (pausedPlatform) {
-                        DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.resumeDoorDash(bridge, returnToPlatform = completedPlatform)
-                        DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.resumeUberRequests(bridge, returnToPlatform = completedPlatform)
-                        DeliveryPlatform.SHIPT -> return@withLock
+                    val messages = mutableListOf<String>()
+                    activeList.forEachIndexed { idx, pausedPlatform ->
+                        val returnTo = if (idx == activeList.lastIndex) completedPlatform else null
+                        val res = when (pausedPlatform) {
+                            DeliveryPlatform.DOORDASH -> crossAppPauseCoordinator.resumeDoorDash(bridge, returnToPlatform = returnTo)
+                            DeliveryPlatform.UBER_EATS -> crossAppPauseCoordinator.resumeUberRequests(bridge, returnToPlatform = returnTo)
+                            DeliveryPlatform.SHIPT -> null
+                        }
+                        if (res != null) messages += res.message
                     }
-                    lastAutoPausedPlatform = null
+                    lastAutoPausedPlatforms.clear()
                     lastAutoPausedBySessionId = null
-                    _statusEvent.value = res.message
+                    if (messages.isNotEmpty()) {
+                        _statusEvent.value = messages.joinToString(" • ")
+                    }
                 } finally {
                     isCrossAppSwitching = false
                 }
@@ -1431,6 +1464,8 @@ class LiveAutomationCoordinator(
                 bridge = bridge,
                 requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
                 requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
+                offerMerchantHint = overlay.offer.merchantName,
+                offerPayoutHint = overlay.offer.offeredPayout,
                 onBeforeTapDispatch = {
                     // Play distinctive audio feedback right as automated action commits (after cancel window)
                     when (overlay.pendingAction) {
@@ -1497,8 +1532,13 @@ class LiveAutomationCoordinator(
         activeAutomationJob = scope.launch {
             val access = hardwareAccess
             val currentSettings = settingsStore.settingsFlow.first()
+            val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
+            // Shipt does not have a Decline action: dismissing from overlay skips cleanly without tapping Shipt
+            if (!accept && !adapter.supportsAutoDecline) {
+                dismissOverlayWithCooldown(overlay.offer.fingerprint)
+                return@launch
+            }
             if (access != null && !overlay.offer.isSimulated) {
-                val adapter = platformRegistry.resolveByPlatform(overlay.offer.platform)
                 val bridge = buildAutomationBridge(access, adapter)
                 val immediateMachine = AutomationStateMachine(
                     cancellationIntervalMs = 0L,
@@ -1512,6 +1552,8 @@ class LiveAutomationCoordinator(
                     bridge = bridge,
                     requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
                     requireAcceptanceVerification = currentSettings.autoAcceptanceVerification,
+                    offerMerchantHint = overlay.offer.merchantName,
+                    offerPayoutHint = overlay.offer.offeredPayout,
                     onBeforeTapDispatch = {
                         floatingOverlay.hideAndWait()
                         kotlinx.coroutines.delay(120L)

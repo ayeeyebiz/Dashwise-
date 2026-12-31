@@ -175,10 +175,15 @@ class CrossAppPauseCoordinator(
                 delay(verifyPollIntervalMs)
                 val after = bridge.readPlatformSnapshot(DeliveryPlatform.DOORDASH)
                 if (isDoorDashPaused(after)) {
+                    val activeLabel = when (returnToPlatform) {
+                        DeliveryPlatform.SHIPT -> "Shipt order"
+                        DeliveryPlatform.UBER_EATS -> "Uber delivery"
+                        else -> "active delivery"
+                    }
                     return CrossAppPauseResult(
                         targetPlatform = DeliveryPlatform.DOORDASH,
                         outcome = CrossAppPauseOutcome.PAUSED_VERIFIED,
-                        message = "DoorDash paused while on Uber delivery",
+                        message = "DoorDash paused while on $activeLabel",
                         tapsDispatched = taps
                     )
                 }
@@ -288,10 +293,15 @@ class CrossAppPauseCoordinator(
                 delay(verifyPollIntervalMs)
                 val after = bridge.readPlatformSnapshot(DeliveryPlatform.UBER_EATS)
                 if (isUberStoppedOrOffline(after)) {
+                    val activeLabel = when (returnToPlatform) {
+                        DeliveryPlatform.SHIPT -> "Shipt"
+                        DeliveryPlatform.DOORDASH -> "DoorDash"
+                        else -> "active delivery"
+                    }
                     return CrossAppPauseResult(
                         targetPlatform = DeliveryPlatform.UBER_EATS,
                         outcome = CrossAppPauseOutcome.PAUSED_VERIFIED,
-                        message = "Stopped new Uber Driver requests while on DoorDash",
+                        message = "Stopped new Uber Driver requests while on $activeLabel",
                         tapsDispatched = taps
                     )
                 }

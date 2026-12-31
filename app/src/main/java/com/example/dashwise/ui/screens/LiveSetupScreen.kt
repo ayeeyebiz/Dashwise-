@@ -392,8 +392,18 @@ fun LiveSetupScreen(
                     )
 
                     SetupToggleRow(
-                        title = "Auto-resume paused app when done",
-                        subtitle = "Automatically resumes DoorDash or puts Uber Driver back online after verified delivery completion",
+                        title = "Pause DoorDash & Uber on Shipt order",
+                        subtitle = "Automatically pauses DoorDash and stops Uber Driver requests after claiming a Shipt order, then returns to Shipt",
+                        checked = settings.autoPauseOtherAppsOnShipt,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(autoPauseOtherAppsOnShipt = enabled) }
+                        },
+                        testTag = "toggle_auto_pause_others_on_shipt"
+                    )
+
+                    SetupToggleRow(
+                        title = "Auto-resume paused apps when done",
+                        subtitle = "Automatically resumes paused DoorDash or Uber Driver apps after verified delivery completion",
                         checked = settings.autoResumeOtherAppAfterDelivery,
                         onCheckedChange = { enabled ->
                             onUpdateSettings { it.copy(autoResumeOtherAppAfterDelivery = enabled) }
@@ -697,9 +707,9 @@ fun LiveSetupScreen(
                     }
                     Text(
                         text = if (backupStatus.lastBackupAt != null) {
-                            "Auto-synced ${backupFmt.format(Date(backupStatus.lastBackupAt))} • ${backupStatus.profileCount} profiles, ${backupStatus.offerCount} orders saved to ${backupStatus.locationLabel}."
+                            "Auto-synced ${backupFmt.format(Date(backupStatus.lastBackupAt))} • app settings, ${backupStatus.profileCount} profiles, ${backupStatus.offerCount} orders saved to ${backupStatus.locationLabel}."
                         } else {
-                            "Android Auto Backup + automatic mirror to Downloads/DashWise/dashwise_auto_backup.json keep your profiles, rules, settings, and earnings safe across app updates and reinstalls."
+                            "Android Auto Backup + automatic mirror to Downloads/DashWise/dashwise_auto_backup.json keep all app settings, profiles, rules, and earnings safe across app updates and reinstalls."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MidnightTextSecondary

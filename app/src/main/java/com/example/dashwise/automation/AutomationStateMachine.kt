@@ -73,12 +73,29 @@ class AutomationStateMachine(
         bridge: PlatformActionBridge,
         requireDeclineConfirmation: Boolean = true,
         requireAcceptanceVerification: Boolean = true,
+        offerMerchantHint: String? = null,
+        offerPayoutHint: Double? = null,
         onBeforeTapDispatch: (suspend () -> Unit)? = null,
         extractFingerprint: (CapturedScreenSnapshot) -> String?
     ): AutomationExecutionResult {
         val timeline = mutableListOf<Pair<String, String>>()
         val requestedAt = clock()
         cancelledOfferId = null
+
+        if (action == AutomationDecisionAction.AUTO_DECLINE && !adapter.supportsAutoDecline) {
+            timeline += "DECLINE_SKIPPED" to "${adapter.platform.displayName} does not use auto-decline"
+            return AutomationExecutionResult(
+                finalState = AutomationState.IDLE,
+                resultingOfferStatus = OfferStatus.OFFER_VERIFIED,
+                decisionRequestedAt = requestedAt,
+                nativeTapDispatchedAt = null,
+                confirmationDispatchedAt = null,
+                outcomeVerifiedAt = null,
+                dispatchCount = 0,
+                timelineEvents = timeline,
+                reason = "Auto-decline disabled for ${adapter.platform.displayName}"
+            )
+        }
 
         if (action == AutomationDecisionAction.NONE || action == AutomationDecisionAction.HOLD_FOR_VERIFICATION) {
             return AutomationExecutionResult(
@@ -167,6 +184,8 @@ class AutomationStateMachine(
                 bridge = bridge,
                 requestedAt = requestedAt,
                 requireVerification = requireAcceptanceVerification,
+                offerMerchantHint = offerMerchantHint,
+                offerPayoutHint = offerPayoutHint,
                 onBeforeTapDispatch = onBeforeTapDispatch,
                 timeline = timeline
             )
@@ -201,30 +220,81 @@ class AutomationStateMachine(
         bridge: PlatformActionBridge,
         requestedAt: Long,
         requireVerification: Boolean,
+        offerMerchantHint: String?,
+        offerPayoutHint: Double?,
         onBeforeTapDispatch: (suspend () -> Unit)?,
         timeline: MutableList<Pair<String, String>>
     ): AutomationExecutionResult {
-        val acceptControl = adapter.findAcceptControl(preTapSnapshot)
-            ?: run {
-                timeline += "CONTROL_MISSING" to "Accept control missing or disabled"
-                return AutomationExecutionResult(
-                    finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
-                    resultingOfferStatus = OfferStatus.NEEDS_REVIEW,
-                    decisionRequestedAt = requestedAt,
-                    nativeTapDispatchedAt = null,
-                    confirmationDispatchedAt = null,
-                    outcomeVerifiedAt = null,
-                    dispatchCount = 0,
-                    timelineEvents = timeline,
-                    reason = "Accept accessibility control not found"
-                )
+        var dispatchCount = 0
+        var overlayHidden = false
+        var workingSnapshot = preTapSnapshot
+        var acceptControl = adapter.findAcceptControl(workingSnapshot)
+
+        // Multi-step accept Step 1 (Shipt): when on the offer list, tap the offer card first to open order details
+        if (acceptControl == null && adapter.expectsMultiStepAccept) {
+            val cardControl = adapter.findOfferCardControl(
+                snapshot = workingSnapshot,
+                merchantHint = offerMerchantHint,
+                payoutHint = offerPayoutHint
+            )
+            if (cardControl != null) {
+                onBeforeTapDispatch?.invoke()
+                overlayHidden = true
+                val cardOk = bridge.dispatchTap(cardControl)
+                dispatchCount += 1
+                timeline += "TAP_CARD" to "Opened offer card once ('${cardControl.label}', id=${cardControl.controlId}, success=$cardOk)"
+                if (!cardOk) {
+                    return AutomationExecutionResult(
+                        finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                        resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                        decisionRequestedAt = requestedAt,
+                        nativeTapDispatchedAt = clock(),
+                        confirmationDispatchedAt = null,
+                        outcomeVerifiedAt = null,
+                        dispatchCount = dispatchCount,
+                        timelineEvents = timeline,
+                        reason = "Failed to open Shipt offer card"
+                    )
+                }
+
+                // Wait for order detail screen containing "Claim Order" to appear
+                workingSnapshot = bridge.readCurrentSnapshot()
+                acceptControl = adapter.findAcceptControl(workingSnapshot)
+                if (acceptControl == null && transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L) {
+                    var waited = 0L
+                    while (acceptControl == null && waited < confirmDialogWaitMs) {
+                        delay(transitionPollIntervalMs)
+                        waited += transitionPollIntervalMs
+                        workingSnapshot = bridge.readCurrentSnapshot()
+                        acceptControl = adapter.findAcceptControl(workingSnapshot)
+                    }
+                }
             }
+        }
+
+        if (acceptControl == null) {
+            timeline += "CONTROL_MISSING" to "Accept/Claim control missing or disabled"
+            return AutomationExecutionResult(
+                finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                resultingOfferStatus = OfferStatus.NEEDS_REVIEW,
+                decisionRequestedAt = requestedAt,
+                nativeTapDispatchedAt = null,
+                confirmationDispatchedAt = null,
+                outcomeVerifiedAt = null,
+                dispatchCount = dispatchCount,
+                timelineEvents = timeline,
+                reason = "Accept accessibility control not found"
+            )
+        }
 
         // Hide floating overlay before dispatching tap so it can never intercept touches
-        onBeforeTapDispatch?.invoke()
+        if (!overlayHidden) {
+            onBeforeTapDispatch?.invoke()
+        }
 
         val tapAt = clock()
         val dispatched = bridge.dispatchTap(acceptControl)
+        dispatchCount += 1
         timeline += "TAP" to "Dispatched Accept tap once ('${acceptControl.label}', id=${acceptControl.controlId}, ${acceptControl.boundsWidth}x${acceptControl.boundsHeight}, success=$dispatched)"
         if (!dispatched) {
             return AutomationExecutionResult(
@@ -234,10 +304,67 @@ class AutomationStateMachine(
                 nativeTapDispatchedAt = tapAt,
                 confirmationDispatchedAt = null,
                 outcomeVerifiedAt = null,
-                dispatchCount = 1,
+                dispatchCount = dispatchCount,
                 timelineEvents = timeline,
                 reason = "Accept tap dispatch failed — no retry attempted"
             )
+        }
+
+        // Multi-step accept Step 3 (Shipt): wait for Claim Confirmation dialog and tap Confirm once
+        var confirmDispatchedAt: Long? = null
+        if (adapter.expectsMultiStepAccept) {
+            var confirmSnap = bridge.readCurrentSnapshot()
+            if (!adapter.isAcceptConfirmationDialog(confirmSnap) &&
+                !isReliableAcceptTransition(confirmSnap, adapter) &&
+                transitionPollIntervalMs > 0L && confirmDialogWaitMs > 0L
+            ) {
+                var waited = 0L
+                while (waited < confirmDialogWaitMs) {
+                    delay(transitionPollIntervalMs)
+                    waited += transitionPollIntervalMs
+                    confirmSnap = bridge.readCurrentSnapshot()
+                    if (adapter.isAcceptConfirmationDialog(confirmSnap) ||
+                        isReliableAcceptTransition(confirmSnap, adapter)
+                    ) {
+                        break
+                    }
+                }
+            }
+
+            if (adapter.isAcceptConfirmationDialog(confirmSnap)) {
+                val confirmControl = adapter.findAcceptConfirmControl(confirmSnap)
+                if (confirmControl == null) {
+                    timeline += "ACCEPT_CONFIRM_MISSING" to "Claim confirmation control not found"
+                    return AutomationExecutionResult(
+                        finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                        resultingOfferStatus = OfferStatus.NEEDS_REVIEW,
+                        decisionRequestedAt = requestedAt,
+                        nativeTapDispatchedAt = tapAt,
+                        confirmationDispatchedAt = null,
+                        outcomeVerifiedAt = null,
+                        dispatchCount = dispatchCount,
+                        timelineEvents = timeline,
+                        reason = "Claim confirmation button missing"
+                    )
+                }
+                confirmDispatchedAt = clock()
+                val confirmOk = bridge.dispatchTap(confirmControl)
+                dispatchCount += 1
+                timeline += "ACCEPT_CONFIRM" to "Dispatched Claim confirmation once ('${confirmControl.label}', id=${confirmControl.controlId}, success=$confirmOk)"
+                if (!confirmOk) {
+                    return AutomationExecutionResult(
+                        finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                        resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                        decisionRequestedAt = requestedAt,
+                        nativeTapDispatchedAt = tapAt,
+                        confirmationDispatchedAt = confirmDispatchedAt,
+                        outcomeVerifiedAt = null,
+                        dispatchCount = dispatchCount,
+                        timelineEvents = timeline,
+                        reason = "Claim confirmation tap dispatch failed"
+                    )
+                }
+            }
         }
 
         if (!requireVerification) {
@@ -248,9 +375,9 @@ class AutomationStateMachine(
                 resultingOfferStatus = OfferStatus.ACCEPTED,
                 decisionRequestedAt = requestedAt,
                 nativeTapDispatchedAt = tapAt,
-                confirmationDispatchedAt = null,
+                confirmationDispatchedAt = confirmDispatchedAt,
                 outcomeVerifiedAt = verifiedAt,
-                dispatchCount = 1,
+                dispatchCount = dispatchCount,
                 timelineEvents = timeline,
                 reason = "Accepted"
             )
@@ -277,9 +404,9 @@ class AutomationStateMachine(
                 resultingOfferStatus = OfferStatus.ACCEPTED,
                 decisionRequestedAt = requestedAt,
                 nativeTapDispatchedAt = tapAt,
-                confirmationDispatchedAt = null,
+                confirmationDispatchedAt = confirmDispatchedAt,
                 outcomeVerifiedAt = verifiedAt,
-                dispatchCount = 1,
+                dispatchCount = dispatchCount,
                 timelineEvents = timeline,
                 reason = "Verified transition to active pickup screen"
             )
@@ -290,9 +417,9 @@ class AutomationStateMachine(
                 resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
                 decisionRequestedAt = requestedAt,
                 nativeTapDispatchedAt = tapAt,
-                confirmationDispatchedAt = null,
+                confirmationDispatchedAt = confirmDispatchedAt,
                 outcomeVerifiedAt = null,
-                dispatchCount = 1,
+                dispatchCount = dispatchCount,
                 timelineEvents = timeline,
                 reason = "Could not verify transition into pickup screen"
             )
