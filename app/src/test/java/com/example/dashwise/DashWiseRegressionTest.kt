@@ -1279,10 +1279,11 @@ class DashWiseRegressionTest {
         assertFalse("Uber Driver idle/finding trips screen must not trigger offer recognition", uberAdapter.isOfferScreen(uberIdle))
     }
 
-    // 36. Duplicate offer protection prevents catching the same Shipt/platform offer multiple times
+    // 36. Duplicate offer guardrails + Shipt selected-card preview-only until claimed
     @Test
     fun test36_duplicateOfferCaptureProtectionAcrossShiptAndOverlayClose() = runTest {
         val now = System.currentTimeMillis()
+        val shiptAdapter = ShiptAdapter()
         val coordinator = LiveAutomationCoordinator(
             context = context,
             repository = repository,
@@ -1303,7 +1304,8 @@ class DashWiseRegressionTest {
             floatingOverlay = FloatingOfferOverlayManager(context)
         )
 
-        val shiptPass1 = CapturedScreenSnapshot(
+        // 1. Open Metro browse/list screen must NOT be rated or saved
+        val openMetroList = CapturedScreenSnapshot(
             packageName = "com.shipt.shopper",
             screenText = """
                 Open Metro
@@ -1316,46 +1318,104 @@ class DashWiseRegressionTest {
             controls = listOf(CapturedControlNode("claim_btn", "Claim", isClickable = true, isEnabled = true)),
             capturedAt = now
         )
+        assertFalse("Open Metro list must NOT trigger Shipt offer rating", shiptAdapter.isOfferScreen(openMetroList))
+        coordinator.processLiveScreenSnapshot(openMetroList)
+        assertNull(coordinator.liveOverlay.value)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
 
-        // First capture
-        coordinator.processLiveScreenSnapshot(shiptPass1)
-        assertEquals(1, repository.getAllOffersSnapshot().size)
-        val firstOffer = repository.getAllOffersSnapshot().first()
-        assertEquals(0, firstOffer.shoppingItemCount)
-
-        // Overlay closes (e.g. user scrolled away and returned 3 minutes later) -> MUST NOT create a duplicate!
-        coordinator.hideAllOverlays()
-        coordinator.processLiveScreenSnapshot(shiptPass1.copy(capturedAt = now + 180_000L))
-        assertEquals("Re-seeing the same Shipt order after overlay closed must not duplicate it", 1, repository.getAllOffersSnapshot().size)
-
-        // Re-scan with slightly different merchant text ("Target") & newly visible item count (14 unique • 22 total)
-        // -> MUST upgrade existing offer in place instead of inserting a second record!
-        val shiptPass2WithItems = CapturedScreenSnapshot(
+        // 2. Selected Shipt detail card matching real screenshot (with map noise behind sheet)
+        val shiptDetailCard = CapturedScreenSnapshot(
             packageName = "com.shipt.shopper",
             screenText = """
-                Open Metro
-                Target
-                $13.10 est. pay
-                8.8 mi
-                14 unique • 22 total
-                Claim
+                Dutch Gap Conservation Area
+                Cracker Barrel Old Country Store
+                James Ri
+                Shop & deliver
+                $7 plus $0 est tip
+                Promo pay included
+                Deliver 6 pm–7 pm
+                1 total item • 16 min est • 3.0 mi
+                Shop at:
+                Target - Chester
+                2530 Weir Rd
+                Chester, VA 23831
+                Deliver to:
+                Deliver between 6 pm–7 pm
+                1011 Cliffside Dr
+                Chester, VA 23836
+                Claim order
             """.trimIndent(),
-            controls = listOf(CapturedControlNode("claim_btn", "Claim", isClickable = true, isEnabled = true)),
-            capturedAt = now + 240_000L
+            controls = listOf(CapturedControlNode("claim_order_btn", "Claim order", isClickable = true, isEnabled = true)),
+            capturedAt = now + 5_000L
         )
-        coordinator.processLiveScreenSnapshot(shiptPass2WithItems)
-        val allAfterUpgrade = repository.getAllOffersSnapshot()
-        assertEquals("Fuzzy match on same payout+miles must enrich existing offer instead of duplicating", 1, allAfterUpgrade.size)
-        assertEquals(firstOffer.id, allAfterUpgrade.first().id)
-        assertEquals(14, allAfterUpgrade.first().shoppingItemCount)
-        assertEquals(22, allAfterUpgrade.first().shoppingUnitCount)
+        assertTrue("Selected Shipt detail card must trigger offer rating", shiptAdapter.isOfferScreen(shiptDetailCard))
+        val parsedCard = shiptAdapter.parseOffer(shiptDetailCard, parser)
+        assertEquals("Target - Chester", parsedCard.merchantName)
+        assertEquals(7.0, parsedCard.offeredPayout!!, 0.01)
+        assertEquals(3.0, parsedCard.listedMileage!!, 0.01)
+        assertEquals(16, parsedCard.estimatedMinutes)
+        assertEquals(1, parsedCard.shoppingItemCount)
 
-        // Once declined, re-seeing the same offer must NOT duplicate it OR re-open the overlay
-        repository.updateOffer(allAfterUpgrade.first().copy(status = OfferStatus.DECLINED))
+        // Preview shows overlay ONLY — NOT saved to DB until claimed!
+        coordinator.processLiveScreenSnapshot(shiptDetailCard)
+        assertNotNull("Selected Shipt detail card must display Smart Rating overlay", coordinator.liveOverlay.value)
+        assertEquals("Target - Chester", coordinator.liveOverlay.value!!.offer.merchantName)
+        assertEquals("Unclaimed Shipt detail card must NOT be inserted into DB", 0, repository.getAllOffersSnapshot().size)
+
+        // Re-reading / closing overlay without claiming still keeps 0 rows in DB
         coordinator.hideAllOverlays()
-        coordinator.processLiveScreenSnapshot(shiptPass2WithItems.copy(capturedAt = now + 300_000L))
+        coordinator.processLiveScreenSnapshot(shiptDetailCard.copy(capturedAt = now + 10_000L))
+        assertEquals(0, repository.getAllOffersSnapshot().size)
+
+        // 3. Driver claims the order -> NOW saved to DB exactly once!
+        val claimedScreen = CapturedScreenSnapshot(
+            packageName = "com.shipt.shopper",
+            screenText = "Target - Chester\nStart shop\nHead to store\nShopping list",
+            capturedAt = now + 15_000L
+        )
+        coordinator.processLiveScreenSnapshot(claimedScreen)
+        coordinator.processLiveScreenSnapshot(claimedScreen.copy(capturedAt = now + 20_000L))
+        val savedAfterClaim = repository.getAllOffersSnapshot()
+        assertEquals("Claimed Shipt order must be saved exactly once", 1, savedAfterClaim.size)
+        val firstOffer = savedAfterClaim.first()
+        assertEquals("Target - Chester", firstOffer.merchantName)
+        assertEquals(7.0, firstOffer.offeredPayout, 0.01)
+
+        // Re-seeing the same Shipt detail card after claiming/declining must NEVER insert a duplicate or reopen overlay
+        coordinator.hideAllOverlays()
+        coordinator.processLiveScreenSnapshot(shiptDetailCard.copy(capturedAt = now + 300_000L))
         assertEquals(1, repository.getAllOffersSnapshot().size)
-        assertNull("Declined offer must not re-open the floating overlay", coordinator.liveOverlay.value)
+        assertNull("Already-claimed Shipt offer must not re-open overlay", coordinator.liveOverlay.value)
+
+        // 4. General duplicate guardrail (DoorDash): same payout + slightly shifted miles/merchant within 30 min never duplicates
+        val ddOffer1 = CapturedScreenSnapshot(
+            packageName = "com.doordash.driverapp",
+            screenText = "Accept\nDecline\nChipotle\n$11.50\n3.0 mi\n18 min",
+            controls = listOf(
+                CapturedControlNode("dd_accept", "Accept", true, true),
+                CapturedControlNode("dd_decline", "Decline", true, true)
+            ),
+            capturedAt = now + 400_000L
+        )
+        coordinator.processLiveScreenSnapshot(ddOffer1)
+        assertEquals(2, repository.getAllOffersSnapshot().size)
+        val ddId = repository.getAllOffersSnapshot().first { it.platform == DeliveryPlatform.DOORDASH }.id
+        repository.updateOffer(repository.getOfferById(ddId)!!.copy(status = OfferStatus.DECLINED))
+        coordinator.hideAllOverlays()
+
+        // Same offer re-captured 15 minutes later with 0.2 mi rounding shift & noisy merchant text -> MUST NOT duplicate!
+        val ddOfferDup = CapturedScreenSnapshot(
+            packageName = "com.doordash.driverapp",
+            screenText = "Accept\nDecline\nChipotle Mexican Grill\n$11.50\n3.2 mi\n19 min",
+            controls = listOf(
+                CapturedControlNode("dd_accept", "Accept", true, true),
+                CapturedControlNode("dd_decline", "Decline", true, true)
+            ),
+            capturedAt = now + 400_000L + 15 * 60_000L
+        )
+        coordinator.processLiveScreenSnapshot(ddOfferDup)
+        assertEquals("Re-seeing a registered DoorDash offer must never create a duplicate row", 2, repository.getAllOffersSnapshot().size)
+        assertNull("Already-declined DoorDash offer must not re-open overlay", coordinator.liveOverlay.value)
     }
 
     // 37. DoorDash modern 2-step Decline -> Confirm Decline with animation delay
@@ -4928,9 +4988,21 @@ class DashWiseRegressionTest {
             val now = System.currentTimeMillis()
             val offerSnap = CapturedScreenSnapshot(
                 packageName = DeliveryPlatform.SHIPT.packageName,
-                screenText = "Open Metro\nTarget\n$21.75 Est. pay\n3.2 mi\n8 items",
+                screenText = """
+                    Shop & deliver
+                    $21.75 plus $0 est tip
+                    8 total items • 28 min est • 3.2 mi
+                    Shop at:
+                    Target - Chester
+                    2530 Weir Rd
+                    Chester, VA 23831
+                    Deliver to:
+                    1011 Cliffside Dr
+                    Chester, VA 23836
+                    Claim order
+                """.trimIndent(),
                 controls = listOf(
-                    CapturedControlNode("shipt_claim_btn", "Claim Order", true, true, 48, 2020, 1032, 2180, DeliveryPlatform.SHIPT.packageName)
+                    CapturedControlNode("shipt_claim_btn", "Claim order", true, true, 48, 2020, 1032, 2180, DeliveryPlatform.SHIPT.packageName)
                 ),
                 capturedAt = now
             )
@@ -4939,14 +5011,16 @@ class DashWiseRegressionTest {
             assertNotNull("Shipt overlay should display Smart Rating", overlay)
             assertFalse("Shipt must never schedule pending automation", overlay!!.isPendingAutomation)
             assertEquals("Rating Only", overlay.ruleEvaluation.decisionLabel)
+            assertEquals("Shipt preview must NOT save to DB before claim", 0, repository.getAllOffersSnapshot().size)
 
             // Driver manually claims the order inside Shipt -> lands on "Start shop"
             val claimedSnap = CapturedScreenSnapshot(
                 packageName = DeliveryPlatform.SHIPT.packageName,
-                screenText = "Target\nStart shop\nHead to store\nShopping list",
+                screenText = "Target - Chester\nStart shop\nHead to store\nShopping list",
                 capturedAt = now + 2_000L
             )
             coordinator.processLiveScreenSnapshot(claimedSnap)
+            assertEquals("Claimed Shipt order must persist exactly once", 1, repository.getAllOffersSnapshot().size)
             val activeSession = repository.getActiveDeliverySession()
             assertNotNull("Manually claimed Shipt order should be promoted to active", activeSession)
             assertEquals(DeliveryPlatform.SHIPT, activeSession!!.platform)
@@ -4958,13 +5032,14 @@ class DashWiseRegressionTest {
             // Driver finishes the order and sees completion screen with final pay + tip
             val completedSnap = CapturedScreenSnapshot(
                 packageName = DeliveryPlatform.SHIPT.packageName,
-                screenText = "Order delivered\nGreat job!\nTarget\n$21.75 pay plus $4.00 est tip",
+                screenText = "Order delivered\nGreat job!\nTarget - Chester\n$21.75 pay plus $4.00 est tip",
                 capturedAt = now + 18 * 60_000L
             )
             assertEquals(25.75, shipt.extractCompletedOfferPayout(completedSnap)!!, 0.01)
             coordinator.processLiveScreenSnapshot(completedSnap)
 
             assertNull("Active delivery must clear after Shipt completion", repository.getActiveDeliverySession())
+            assertEquals(1, repository.getAllOffersSnapshot().size)
             val reconciled = repository.getOfferById(activeSession.id)
             assertNotNull(reconciled)
             assertEquals(OfferStatus.EARNINGS_RECONCILED, reconciled!!.status)

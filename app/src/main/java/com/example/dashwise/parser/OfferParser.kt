@@ -917,6 +917,33 @@ class OfferParser {
         lines: List<String>,
         expectedPickupsHint: Int = 1
     ): List<String> {
+        // Highest priority for Shipt selected offer cards: "Shop at:\nTarget - Chester"
+        // Prevents map labels behind the sheet (e.g. "Cracker Barrel Old Country Store") from winning.
+        val shopAtPattern = Regex("""^(?:shop\s+at|pickup\s+at|pick\s+up\s+at)\s*:?\s*(.*)$""", RegexOption.IGNORE_CASE)
+        val shopAtMerchants = mutableListOf<String>()
+        for (i in lines.indices) {
+            val match = shopAtPattern.find(lines[i].trim()) ?: continue
+            val inline = match.groupValues[1].trim()
+            val candidate = if (inline.length >= 2) {
+                inline
+            } else {
+                lines.drop(i + 1).firstOrNull { next ->
+                    val t = next.trim()
+                    t.length >= 2 &&
+                        !t.equals("deliver to:", ignoreCase = true) &&
+                        !t.equals("deliver to", ignoreCase = true) &&
+                        !STREET_ADDRESS_REGEX.containsMatchIn(t) &&
+                        !CITY_STATE_ZIP_REGEX.matches(t)
+                }?.trim().orEmpty()
+            }
+            if (candidate.length >= 2 && !isCustomerOrMenuItemLabel(candidate)) {
+                shopAtMerchants.add(candidate)
+            }
+        }
+        if (shopAtMerchants.isNotEmpty()) {
+            return shopAtMerchants.distinctBy { it.lowercase(Locale.US) }
+        }
+
         val explicit = mutableListOf<String>()
         for (line in lines) {
             val match = MERCHANT_EXPLICIT_REGEX.find(line)
@@ -945,7 +972,8 @@ class OfferParser {
             "opportunity", "high paying offer", "priority access", "top dasher", "platinum", "gold", "silver",
             "google map", "google maps", "map", "my location", "zoom in", "zoom out",
             "review your order", "available orders", "open metro", "my orders",
-            "offered orders", "claim", "claim order", "claimed", "prepaid",
+            "offered orders", "claim", "claim order", "claim bundle", "claim offer", "claimed", "prepaid",
+            "shop at", "deliver to", "deliver between", "delivery only", "promo pay", "promo pay included",
             "delivery address", "time estimates", "add note", "save a note",
             "shopping details", "for items not found", "contact member", "shopped items",
             "mark as delivered", "start shop", "head to store", "process order",

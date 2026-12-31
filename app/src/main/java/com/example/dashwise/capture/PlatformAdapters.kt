@@ -802,15 +802,32 @@ class ShiptAdapter : PlatformAdapter {
             return false
         }
         val hasMoney = lower.contains("$")
-        val hasOfferCue = findAcceptControl(snapshot) != null ||
-            lower.contains("claim") ||
-            lower.contains("est. pay") ||
-            lower.contains("est pay") ||
-            lower.contains("open metro") ||
-            lower.contains("available order") ||
-            lower.contains("offered order") ||
-            (lower.contains("items") && lower.contains("mi"))
-        return hasMoney && hasOfferCue
+        if (!hasMoney) return false
+
+        // Shipt must only rate when the driver selects an offer and opens the detail card (not Open Metro / list screens)
+        val hasClaimAction = snapshot.findControlExcluding(
+            keywords = listOf("claim order", "claim bundle", "claim offer"),
+            excludeKeywords = listOf("decline", "dismiss", "cancel", "drop", "release", "unclaim", "claimed", "claiming")
+        ) != null ||
+            lower.contains("claim order") ||
+            lower.contains("claim bundle") ||
+            lower.contains("claim offer")
+
+        val hasDetailSheetMarkers = lower.contains("shop at") ||
+            lower.contains("deliver to") ||
+            lower.contains("deliver between") ||
+            lower.contains("shop & deliver") ||
+            lower.contains("shop and deliver") ||
+            lower.contains("delivery only") ||
+            lower.contains("promo pay") ||
+            lower.contains("total item") ||
+            lower.contains("min est") ||
+            lower.contains("est. total")
+
+        if (hasClaimAction && hasDetailSheetMarkers) {
+            return true
+        }
+        return false
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {

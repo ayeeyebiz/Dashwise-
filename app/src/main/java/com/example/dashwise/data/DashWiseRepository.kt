@@ -174,7 +174,9 @@ class DashWiseRepository(
                 abs(existing.offeredPayout - offeredPayout) <= 0.01
 
             val bothHaveMiles = listedMileage != null && listedMileage > 0.0 && existing.listedMileage > 0.0
-            val sameMiles = bothHaveMiles && abs(existing.listedMileage - listedMileage!!) <= 0.15
+            val mileDiff = if (bothHaveMiles) abs(existing.listedMileage - listedMileage!!) else Double.MAX_VALUE
+            val sameMiles = bothHaveMiles && mileDiff <= 0.25
+            val closeMiles = bothHaveMiles && mileDiff <= 0.6
             val eitherMissingMiles = !bothHaveMiles
             val hasRealMerchant = merchantName != "Unknown Merchant" && existing.merchantName != "Unknown Merchant"
             val merchantCompatible = existing.merchantName.equals(merchantName, ignoreCase = true) ||
@@ -183,8 +185,11 @@ class DashWiseRepository(
                 existing.merchantName.contains(merchantName, ignoreCase = true) ||
                 merchantName.contains(existing.merchantName, ignoreCase = true)
 
-            // 1. Standard duplicate guard (same payout + same miles or compatible merchant across full window)
+            // 1. Standard duplicate guard (same payout + same miles, or same payout + compatible merchant)
             if (samePayout && (sameMiles || (eitherMissingMiles && merchantCompatible))) {
+                return@firstOrNull true
+            }
+            if (samePayout && hasRealMerchant && merchantCompatible && closeMiles && (now - existing.createdAt) <= 10 * 60_000L) {
                 return@firstOrNull true
             }
 

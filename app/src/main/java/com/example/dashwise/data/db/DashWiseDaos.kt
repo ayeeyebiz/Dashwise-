@@ -30,7 +30,7 @@ interface OfferDao {
     @Query("SELECT * FROM offers WHERE fingerprint = :fingerprint AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 1")
     suspend fun findRecentByFingerprint(fingerprint: String, sinceEpochMs: Long): OfferEntity?
 
-    @Query("SELECT * FROM offers WHERE platform = :platform AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 25")
+    @Query("SELECT * FROM offers WHERE platform = :platform AND createdAt >= :sinceEpochMs ORDER BY createdAt DESC LIMIT 100")
     suspend fun getRecentOffersByPlatform(platform: DeliveryPlatform, sinceEpochMs: Long): List<OfferEntity>
 
     @Query(

@@ -187,6 +187,14 @@ class LiveAutomationCoordinator(
     @Volatile
     private var lastAutoPausedBySessionId: String? = null
 
+    @Volatile
+    private var pendingShiptPreviewOffer: OfferEntity? = null
+
+    @Volatile
+    private var pendingShiptPreviewAtMs: Long = 0L
+
+    private val recentlyRegisteredOfferKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
         private const val UBER_RECENT_NOTIFICATION_WINDOW_MS = 15_000L
@@ -194,8 +202,9 @@ class LiveAutomationCoordinator(
         private const val UBER_IDLE_OCR_PROBE_COOLDOWN_MS = 2_400L
         private const val UBER_IDLE_SAME_TREE_SKIP_MS = 5_000L
         private const val SHIPT_ARMED_WINDOW_MS = 180_000L
-        private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 180_000L
-        private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 900_000L
+        private const val SHIPT_PREVIEW_CLAIM_WINDOW_MS = 20 * 60_000L
+        private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 30 * 60_000L
+        private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 2 * 3_600_000L
         private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
         private const val SUMMARY_RECONCILE_COOLDOWN_MS = 45_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
@@ -1262,6 +1271,13 @@ class LiveAutomationCoordinator(
             return
         }
 
+        // Extra in-memory guardrail: never re-register an identical offer fingerprint within the active dedup window
+        val regKey = "${platform.name}|${parsed.fingerprint}"
+        val lastRegAt = recentlyRegisteredOfferKeys[regKey]
+        if (lastRegAt != null && (now - lastRegAt) in 0L..dedupWindowMs) {
+            return
+        }
+
         // Never persist bogus $0.00 ghost cards (e.g., partial/active delivery frames missing payout)
         if (parsed.offeredPayout == null || parsed.offeredPayout <= 0.0) {
             performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
@@ -1390,6 +1406,67 @@ class LiveAutomationCoordinator(
             isSimulated = false,
             createdAt = now
         )
+        // Shipt is preview-only until the driver actually claims the order:
+        // show the Smart Rating overlay without inserting into the database/history.
+        if (platform == DeliveryPlatform.SHIPT) {
+            val isSamePreview = pendingShiptPreviewOffer?.let { prev ->
+                prev.fingerprint == offerEntity.fingerprint || (
+                    kotlin.math.abs(prev.offeredPayout - offerEntity.offeredPayout) <= 0.01 &&
+                        kotlin.math.abs(prev.listedMileage - offerEntity.listedMileage) <= 0.25
+                    )
+            } == true
+            val upgradedPreview = if (isSamePreview) {
+                val prev = pendingShiptPreviewOffer!!
+                val bestMerchant = if (prev.merchantName == "Unknown Merchant" && offerEntity.merchantName != "Unknown Merchant") {
+                    offerEntity.merchantName
+                } else {
+                    prev.merchantName
+                }
+                offerEntity.copy(
+                    id = prev.id,
+                    anonymousOrderId = prev.anonymousOrderId,
+                    merchantName = bestMerchant,
+                    shoppingItemCount = maxOf(prev.shoppingItemCount, offerEntity.shoppingItemCount),
+                    shoppingUnitCount = maxOf(prev.shoppingUnitCount, offerEntity.shoppingUnitCount)
+                )
+            } else {
+                offerEntity
+            }
+            pendingShiptPreviewOffer = upgradedPreview
+            pendingShiptPreviewAtMs = now
+
+            val isReadyForPreview = parsed.isEconomicsValid && !rating.isRatingWithheld
+            val recentlyDismissedPreview = (upgradedPreview.fingerprint == lastDismissedFingerprint || parsed.fingerprint == lastDismissedFingerprint) &&
+                (now - lastDismissedAtMs) < OVERLAY_DISMISS_COOLDOWN_MS
+            if (!recentlyDismissedPreview) {
+                val previewOverlay = LiveOfferOverlayState(
+                    offer = upgradedPreview,
+                    parsed = parsed,
+                    rating = rating,
+                    ruleEvaluation = ruleEval,
+                    isCheckingHold = !isReadyForPreview,
+                    holdReason = parsed.payoutHoldReason ?: parsed.mileageHoldReason ?: rating.withheldReason,
+                    isPendingAutomation = false,
+                    pendingAction = AutomationDecisionAction.NONE,
+                    projectedCombinedSummary = null
+                )
+                _liveOverlay.value = previewOverlay
+                floatingOverlay.showOrUpdate(
+                    state = previewOverlay,
+                    onAccept = { dispatchManualOverlayAction(previewOverlay, accept = true) },
+                    onDecline = { dispatchManualOverlayAction(previewOverlay, accept = false) },
+                    onCancelAutomation = { cancelPendingAutomation() },
+                    onDismiss = { dismissOverlayWithCooldown(upgradedPreview.fingerprint) }
+                )
+                performanceMonitor.increment(DiagnosticCounter.OVERLAY_SHOWN)
+                if (parsed.isEconomicsValid && !isSamePreview) {
+                    soundManager.playForOffer(parsed.fingerprint, rating.score, currentSettings)
+                }
+            }
+            return
+        }
+
+        recentlyRegisteredOfferKeys[regKey] = now
         repository.upsertOffer(offerEntity)
         repository.recordLifecycleEvent(offerId, anonId, "NEW", "Live offer captured (${platform.displayName})", now)
 
@@ -1869,7 +1946,12 @@ class LiveAutomationCoordinator(
             (lower.contains("navigate") && (lower.contains("this dash") || lower.contains("deliver by") || lower.contains("directions")))
 
         if (active == null && isActiveDeliveryScreen) {
-            active = promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
+            active = if (adapter.platform == DeliveryPlatform.SHIPT) {
+                promotePendingShiptPreviewToActive(now, snapshot.screenText)
+                    ?: promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
+            } else {
+                promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
+            }
         } else if (active != null && isActiveDeliveryScreen) {
             active = reconcileActiveStackFromRouteScreen(active, snapshot.screenText, lower)
             active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
@@ -2420,7 +2502,10 @@ class LiveAutomationCoordinator(
 
         val armedId = shiptArmedSessionId
         val isArmed = armedId != null && (now - shiptLastSeenAtMs) <= SHIPT_ARMED_WINDOW_MS
-        val activeShiptSession = repository.getActiveDeliverySession()?.takeIf { it.platform == DeliveryPlatform.SHIPT }
+        var activeShiptSession = repository.getActiveDeliverySession()?.takeIf { it.platform == DeliveryPlatform.SHIPT }
+        if (shiptAdapter.isCompletionScreen(lower) && !isArmed && activeShiptSession == null) {
+            activeShiptSession = promotePendingShiptPreviewToActive(now, snapshot.screenText)
+        }
 
         // Direct Shipt completion confirmation screen ("Order delivered", "Marked as delivered", "Great job", "Pay earned", etc.)
         // Recognize even if the Mark-as-delivered screen wasn't armed first, so finishing a manually accepted Shipt order always adds its payout.
@@ -2482,6 +2567,9 @@ class LiveAutomationCoordinator(
             }
             return existingActive
         }
+
+        // Promote an in-memory Shipt preview (rated when the driver opened the detail card) ONCE when claimed
+        promotePendingShiptPreviewToActive(now, null, parsedScreen)?.let { return it }
 
         // Attach a recently captured Shipt offer if driver claimed it directly in Shipt
         val recentShipt = repository.getAllOffersSnapshot().firstOrNull {
@@ -2592,6 +2680,72 @@ class LiveAutomationCoordinator(
             "Shipt order completed (${target.merchantName})"
         }
         clearShiptArmedState()
+    }
+
+    private suspend fun promotePendingShiptPreviewToActive(
+        now: Long,
+        rawScreenText: String? = null,
+        parsedScreen: com.example.dashwise.parser.ParsedOffer? = null
+    ): OfferEntity? {
+        val preview = pendingShiptPreviewOffer ?: return null
+        if ((now - pendingShiptPreviewAtMs) > SHIPT_PREVIEW_CLAIM_WINDOW_MS) {
+            pendingShiptPreviewOffer = null
+            pendingShiptPreviewAtMs = 0L
+            return null
+        }
+
+        // Duplicate guardrail: never insert the claimed Shipt order if it was already registered in Room
+        val existing = repository.findRecentMatchingOffer(
+            platform = DeliveryPlatform.SHIPT,
+            fingerprint = preview.fingerprint,
+            merchantName = preview.merchantName,
+            offeredPayout = preview.offeredPayout,
+            listedMileage = preview.listedMileage,
+            dropoffCount = preview.dropoffCount,
+            isAddOn = false,
+            windowMs = SHIPT_DUPLICATE_OFFER_WINDOW_MS,
+            now = now
+        )
+        pendingShiptPreviewOffer = null
+        pendingShiptPreviewAtMs = 0L
+        if (existing != null) {
+            return existing
+        }
+
+        val screenMerchant = parsedScreen?.merchantName?.takeIf { it != "Unknown Merchant" }
+            ?: rawScreenText?.let { offerParser.parse(it, DeliveryPlatform.SHIPT).merchantName }
+                ?.takeIf { !OfferParser.isUiChromeLabel(it) && !OfferParser.isCustomerOrMenuItemLabel(it) }
+        val resolvedMerchant = if (preview.merchantName == "Unknown Merchant" && screenMerchant != null) {
+            screenMerchant
+        } else {
+            preview.merchantName
+        }
+        val accepted = preview.copy(
+            merchantName = resolvedMerchant,
+            offeredPayout = parsedScreen?.offeredPayout?.takeIf { it > 0.0 } ?: preview.offeredPayout,
+            status = OfferStatus.ACCEPTED,
+            outcomeVerifiedAt = now,
+            createdAt = now
+        )
+        recentlyRegisteredOfferKeys["${DeliveryPlatform.SHIPT.name}|${accepted.fingerprint}"] = now
+        repository.upsertOffer(accepted)
+        if (repository.getStopsForSession(accepted.id).isEmpty()) {
+            val stops = stackedManager.createInitialStopsForSession(
+                parent = accepted,
+                stopMerchants = listOf(accepted.merchantName),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+            repository.upsertStops(stops)
+        }
+        repository.recordLifecycleEvent(
+            accepted.id,
+            accepted.anonymousOrderId,
+            "ACCEPTED",
+            "Shipt order claimed manually (${accepted.merchantName})",
+            now
+        )
+        return accepted
     }
 
     private fun clearShiptArmedState() {
