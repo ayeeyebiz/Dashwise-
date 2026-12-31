@@ -125,6 +125,16 @@ class AddonOrderManager(
             existingStops
         }
 
+        // Idempotent guard: if this add-on offer was already merged into the active session, never duplicate stops or payout!
+        if (baseStops.any { it.sourceOfferId == addOnOffer.id } || addOnOffer.parentSessionId == activeParent.id) {
+            return AddOnAcceptResult(
+                updatedParentSession = activeParent,
+                linkedAddOnRecord = addOnOffer.copy(isAddOn = true, parentSessionId = activeParent.id, status = OfferStatus.ACCEPTED),
+                newChildStops = emptyList(),
+                allStops = baseStops
+            )
+        }
+
         val isSameStore = activeParent.merchantName.equals(addOnOffer.merchantName, ignoreCase = true)
         val combinedPayout = activeParent.offeredPayout + addOnOffer.offeredPayout
         val combinedMileage = activeParent.listedMileage + addOnOffer.listedMileage
@@ -136,7 +146,9 @@ class AddonOrderManager(
         val combinedShoppingUnits = activeParent.shoppingUnitCount + addOnOffer.shoppingUnitCount
         val isMixed = activeParent.isMixedStack || (activeParent.isShopping != addOnOffer.isShopping)
 
-        val combinedMerchantLabel = if (isSameStore || activeParent.merchantName.contains(addOnOffer.merchantName, ignoreCase = true)) {
+        val validAddOnMerchant = !com.example.dashwise.parser.OfferParser.isUiChromeLabel(addOnOffer.merchantName) &&
+            !com.example.dashwise.parser.OfferParser.isCustomerOrMenuItemLabel(addOnOffer.merchantName)
+        val combinedMerchantLabel = if (isSameStore || !validAddOnMerchant || activeParent.merchantName.contains(addOnOffer.merchantName, ignoreCase = true)) {
             activeParent.merchantName
         } else {
             "${activeParent.merchantName} + ${addOnOffer.merchantName}"

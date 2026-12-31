@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.dashwise.data.db.EarningsAdjustmentEntity
 import com.example.dashwise.earnings.EarningsSummaryReport
@@ -119,8 +120,9 @@ fun ReportsScreen(
             ) {
                 OutlinedButton(
                     onClick = { activeSubTab = 0 },
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("subtab_ledger"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_ledger"),
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     border = BorderStroke(1.5.dp, if (activeSubTab == 0) DashGreen else MidnightOutline),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = if (activeSubTab == 0) DashGreen.copy(alpha = 0.16f) else MidnightCard,
@@ -129,12 +131,13 @@ fun ReportsScreen(
                 ) {
                     Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Financial Ledger", fontWeight = FontWeight.SemiBold)
+                    Text("Financial Ledger", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                 }
                 OutlinedButton(
                     onClick = { activeSubTab = 1 },
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("subtab_dai"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_dai"),
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     border = BorderStroke(1.5.dp, if (activeSubTab == 1) DashCyan else MidnightOutline),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = if (activeSubTab == 1) DashCyan.copy(alpha = 0.16f) else MidnightCard,
@@ -143,7 +146,7 @@ fun ReportsScreen(
                 ) {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Adaptive AI (DAI)", fontWeight = FontWeight.SemiBold)
+                    Text("Adaptive AI (DAI)", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                 }
             }
         }
@@ -230,6 +233,8 @@ fun ReportsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MetricPill("Accepted", "${report.acceptedOrders}", DashGreen, Modifier.weight(1f))
                             MetricPill("Declined", "${report.declinedOrders}", DashRed, Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MetricPill("Canceled", "${report.canceledOrders}", DashOrange, Modifier.weight(1f))
                             MetricPill("Unverified", "${report.unverifiedOutcomes}", DashYellow, Modifier.weight(1f))
                         }
@@ -247,23 +252,25 @@ fun ReportsScreen(
                             adjReason = ""
                             showAdjustmentDialog = true
                         },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_add_adjustment"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_add_adjustment"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Manual Entry", fontWeight = FontWeight.Bold)
+                        Text("Manual Entry", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                     OutlinedButton(
                         onClick = onExportCsv,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_export_csv"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_export_csv"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, DashCyan)
                     ) {
                         Icon(Icons.Filled.FileDownload, contentDescription = null, tint = DashCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export CSV", color = DashCyan, fontWeight = FontWeight.SemiBold)
+                        Text("Export CSV", color = DashCyan, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
             }
@@ -273,23 +280,25 @@ fun ReportsScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = { showEraseTodayDialog = true },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_reports_erase_today"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_reports_erase_today"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
                     ) {
                         Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = DashOrange, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Erase Day Totals", color = DashOrange, fontWeight = FontWeight.SemiBold)
+                        Text("Erase Day Totals", color = DashOrange, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                     OutlinedButton(
                         onClick = { showEraseAllDialog = true },
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("btn_reports_erase_all"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_reports_erase_all"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = null, tint = DashRed, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Erase All Orders", color = DashRed, fontWeight = FontWeight.SemiBold)
+                        Text("Erase All Orders", color = DashRed, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
             }
@@ -368,7 +377,13 @@ fun ReportsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("DASHWISE ADAPTIVE INTELLIGENCE", style = MaterialTheme.typography.labelMedium, color = DashCyan)
+                            Text(
+                                text = "DASHWISE ADAPTIVE INTELLIGENCE",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = DashCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             StatusPill(
                                 text = if (settings.daiAdaptiveRatingEnabled && daiInsights.adaptiveRatingEligible) "ADAPTIVE ON" else "OBSERVATION",
                                 color = if (settings.daiAdaptiveRatingEnabled && daiInsights.adaptiveRatingEligible) DashGreen else DashYellow

@@ -224,14 +224,15 @@ fun RulesScreen(
                 onClick = { showRestoreDialog = true },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("btn_restore_defaults"),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 border = BorderStroke(1.dp, DashCyan.copy(alpha = 0.5f))
             ) {
                 Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = DashCyan, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Restore Smart Rules Defaults", color = DashCyan, fontWeight = FontWeight.SemiBold)
+                Text("Restore Smart Rules Defaults", color = DashCyan, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
             }
         }
 
@@ -244,7 +245,13 @@ fun RulesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("AUTOMATION DECISION RULES", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+                        Text(
+                            text = "AUTOMATION DECISION RULES",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = DashGreen,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         val reviewText = if (selectedProfile.autoDeclineBelowScore < selectedProfile.autoAcceptMinScore) {
                             "Review ${selectedProfile.autoDeclineBelowScore}–${selectedProfile.autoAcceptMinScore - 1}"
                         } else {
@@ -1135,9 +1142,9 @@ private fun SectionToggleButton(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(48.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
         border = BorderStroke(1.5.dp, if (selected) DashGreen else MidnightOutline),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (selected) DashGreen.copy(alpha = 0.14f) else MidnightCard,
@@ -1146,7 +1153,12 @@ private fun SectionToggleButton(
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
-        Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+        Text(
+            text = label,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            maxLines = 2
+        )
     }
 }
 

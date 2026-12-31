@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.dashwise.data.BackupStatus
@@ -172,16 +173,19 @@ fun LiveSetupScreen(
                 Text(
                     text = "LIVE ANDROID PERMISSIONS & SERVICES",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MidnightTextSecondary
+                    color = MidnightTextSecondary,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(
                     onClick = {
                         notifPermissionGranted = isPostNotificationsGranted(context)
                         onRefreshServiceStatus()
                     },
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Text("Refresh", color = DashCyan)
+                    Text("Refresh", color = DashCyan, textAlign = TextAlign.Center, maxLines = 2)
                 }
             }
         }
@@ -314,9 +318,10 @@ fun LiveSetupScreen(
                                     onClick = { onSetAutomationMode(mode) },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("mode_${mode.name.lowercase()}"),
                                     shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     border = BorderStroke(1.5.dp, if (selected) DashGreen else MidnightOutline),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = if (selected) DashGreen.copy(alpha = 0.16f) else MidnightCardElevated,
@@ -331,7 +336,9 @@ fun LiveSetupScreen(
                                             AutomationMode.FULL_AUTOMATION -> "Full Auto"
                                             AutomationMode.PAUSED -> "Paused"
                                         },
-                                        style = MaterialTheme.typography.labelLarge
+                                        style = MaterialTheme.typography.labelLarge,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2
                                     )
                                 }
                             }
@@ -618,23 +625,25 @@ fun LiveSetupScreen(
                                 onClick = onPreviewAutoAcceptSound,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_preview_accept_sound"),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.6f))
                             ) {
-                                Text("Test Ka-Ching", color = DashGreen, style = MaterialTheme.typography.labelLarge)
+                                Text("Test Ka-Ching", color = DashGreen, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2)
                             }
                             OutlinedButton(
                                 onClick = onPreviewAutoDeclineSound,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_preview_decline_sound"),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
                             ) {
-                                Text("Test Decline", color = DashRed, style = MaterialTheme.typography.labelLarge)
+                                Text("Test Decline", color = DashRed, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2)
                             }
                         }
                     }
@@ -663,7 +672,10 @@ fun LiveSetupScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.Backup,
                                 contentDescription = null,
@@ -677,6 +689,7 @@ fun LiveSetupScreen(
                                 color = DashGreen
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         StatusPill(
                             text = if (backupStatus.lastBackupAt != null) "SAVED" else "AUTO ON",
                             color = DashGreen
@@ -699,22 +712,24 @@ fun LiveSetupScreen(
                             onClick = onBackupNow,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("btn_backup_now"),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.65f))
                         ) {
                             Icon(Icons.Filled.Save, contentDescription = null, tint = DashGreen, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Backup Now", color = DashGreen, fontWeight = FontWeight.SemiBold)
+                            Text("Backup Now", color = DashGreen, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                         }
                         Button(
                             onClick = onRestoreBackup,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("btn_restore_backup"),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = DashCyan,
                                 contentColor = MidnightBackground
@@ -722,19 +737,25 @@ fun LiveSetupScreen(
                         ) {
                             Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Restore", fontWeight = FontWeight.Bold)
+                            Text("Restore", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                         }
                     }
                     OutlinedButton(
                         onClick = onExportBackup,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_export_backup"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, MidnightOutline)
                     ) {
-                        Text("Export Backup Copy to Custom Folder", color = MidnightTextPrimary)
+                        Text(
+                            text = "Export Backup Copy to Custom Folder",
+                            color = MidnightTextPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
                     }
                 }
             }
@@ -829,24 +850,26 @@ private fun PerformanceMonitorSubScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onStartSession,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("btn_start_diag_session"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_start_diag_session"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Start Session", fontWeight = FontWeight.Bold)
+                    Text("Start Session", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                 }
                 OutlinedButton(
                     onClick = onEndSession,
                     enabled = activeSession != null,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("btn_end_diag_session"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_end_diag_session"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     border = BorderStroke(1.dp, if (activeSession != null) DashRed else MidnightOutline)
                 ) {
                     Icon(Icons.Filled.Stop, contentDescription = null, tint = if (activeSession != null) DashRed else MidnightTextSecondary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("End Session", color = if (activeSession != null) DashRed else MidnightTextSecondary)
+                    Text("End Session", color = if (activeSession != null) DashRed else MidnightTextSecondary, textAlign = TextAlign.Center, maxLines = 2)
                 }
             }
         }
@@ -855,13 +878,14 @@ private fun PerformanceMonitorSubScreen(
             item {
                 Button(
                     onClick = { onCopyReport(inspected) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_copy_diag_report"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("btn_copy_diag_report"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = DashCyan, contentColor = MidnightBackground)
                 ) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Copy Diagnostic Report", fontWeight = FontWeight.Bold)
+                    Text("Copy Diagnostic Report", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                 }
             }
 
@@ -998,6 +1022,7 @@ private fun SetupStatusCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary, fontWeight = FontWeight.SemiBold)
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 StatusPill(text = statusText, color = if (isEnabled) DashGreen else DashOrange)
             }
             Spacer(modifier = Modifier.height(6.dp))
@@ -1005,11 +1030,12 @@ private fun SetupStatusCard(
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = onAction,
-                modifier = Modifier.height(48.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
                 shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 border = BorderStroke(1.dp, MidnightOutline)
             ) {
-                Text(actionLabel, color = MidnightTextPrimary)
+                Text(actionLabel, color = MidnightTextPrimary, textAlign = TextAlign.Center, maxLines = 2)
             }
         }
     }

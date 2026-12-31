@@ -4500,6 +4500,297 @@ class DashWiseRegressionTest {
         assertEquals(1, tappedAcceptControls.size)
         assertEquals("dd_accept_btn", tappedAcceptControls[0].controlId)
     }
+
+    @Test
+    fun testMidnightDayRolloverResetsTodayTotalsAndExcludesCanceledStops() {
+        val tz = java.util.TimeZone.getTimeZone("America/New_York")
+        val beforeMidnightCal = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 30, 23, 55, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val afterMidnightCal = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 31, 0, 5, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val beforeMidnight = beforeMidnightCal.timeInMillis
+        val afterMidnight = afterMidnightCal.timeInMillis
+
+        val keyDec30 = earningsEngine.computeLocalDayKey(beforeMidnight, tz)
+        val keyDec31 = earningsEngine.computeLocalDayKey(afterMidnight, tz)
+        assertNotEquals("Local day key must advance across midnight", keyDec30, keyDec31)
+
+        val msUntilMidnight = earningsEngine.millisUntilNextLocalMidnight(beforeMidnight, tz)
+        assertTrue(
+            "Time until midnight from 11:55 PM should be ~5 minutes, was $msUntilMidnight",
+            msUntilMidnight in 290_000L..310_000L
+        )
+
+        val yesterdayOffer = OfferEntity(
+            id = "offer_dec30_stack",
+            anonymousOrderId = "DW-DEC30",
+            fingerprint = "fp_dec30_stack",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Taco Bell",
+            merchantLocationId = "taco_bell",
+            offeredPayout = 14.50,
+            verifiedFinalPayout = 14.50,
+            listedMileage = 4.2,
+            estimatedMinutes = 22,
+            dropoffCount = 2,
+            isStacked = true,
+            smartRating = 86,
+            ratingCategory = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 3.45,
+            estimatedHourly = 39.55,
+            estimatedExpense = 1.47,
+            estimatedProfit = 13.03,
+            status = OfferStatus.EARNINGS_RECONCILED,
+            createdAt = beforeMidnight - 20 * 60_000L,
+            outcomeVerifiedAt = beforeMidnight - 19 * 60_000L,
+            completedAt = beforeMidnight - 2 * 60_000L
+        )
+        val yesterdayStops = listOf(
+            DeliveryStopEntity(
+                id = "stop_dec30_1",
+                sessionId = yesterdayOffer.id,
+                stopIndex = 1,
+                merchantName = "Taco Bell",
+                customerLabel = "Customer 1",
+                status = StopStatus.DELIVERED,
+                completedAt = beforeMidnight - 5 * 60_000L,
+                sourceOfferId = yesterdayOffer.id
+            ),
+            DeliveryStopEntity(
+                id = "stop_dec30_2",
+                sessionId = yesterdayOffer.id,
+                stopIndex = 2,
+                merchantName = "Taco Bell",
+                customerLabel = "Customer 2",
+                status = StopStatus.CANCELED,
+                sourceOfferId = yesterdayOffer.id
+            )
+        )
+
+        // At 11:55 PM on Dec 30: 1 delivered stop (canceled stop must NOT inflate completedDeliveries)
+        val (dec30Start, dec30End) = earningsEngine.computeDateBounds(
+            range = com.example.dashwise.model.ReportDateRange.TODAY,
+            nowMillis = beforeMidnight,
+            timeZone = tz
+        )
+        val dec30Report = earningsEngine.calculateReport(
+            allOffers = listOf(yesterdayOffer),
+            allAdjustments = emptyList(),
+            startMillis = dec30Start,
+            endMillis = dec30End,
+            allStops = yesterdayStops
+        )
+        assertEquals(14.50, dec30Report.grossEarnings, 0.001)
+        assertEquals(1, dec30Report.completedDeliveries)
+
+        // At 12:05 AM on Dec 31: Today totals MUST reset to $0.00 and 0 deliveries
+        val (dec31Start, dec31End) = earningsEngine.computeDateBounds(
+            range = com.example.dashwise.model.ReportDateRange.TODAY,
+            nowMillis = afterMidnight,
+            timeZone = tz
+        )
+        val dec31Report = earningsEngine.calculateReport(
+            allOffers = listOf(yesterdayOffer),
+            allAdjustments = emptyList(),
+            startMillis = dec31Start,
+            endMillis = dec31End,
+            allStops = yesterdayStops
+        )
+        assertEquals(0.0, dec31Report.grossEarnings, 0.001)
+        assertEquals(0, dec31Report.completedDeliveries)
+    }
+
+    @Test
+    fun testDoorDashPickupAndRouteScreensPreventPhantomAddOnsAndParseMultiStoreStacks() {
+        val pickupChecklistSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = "Pick up by 1:18 AM\n2 orders\nMone't G\n1 item • Drink\ntyler t\n11 items • Drink, Dessert,\nFrequently missed\nStart pickup",
+            controls = listOf(
+                CapturedControlNode("dd_start_pickup", "Start pickup", true, true, 48, 2040, 1032, 2196, DeliveryPlatform.DOORDASH.packageName)
+            )
+        )
+        assertFalse(
+            "DoorDash active pickup checklist must NEVER be classified as an incoming offer",
+            doorDashAdapter.isOfferScreen(pickupChecklistSnap)
+        )
+        assertFalse(
+            "DoorDash active pickup checklist must NEVER be classified as an add-on offer",
+            doorDashAdapter.isAddOnScreen(pickupChecklistSnap)
+        )
+        assertTrue(
+            "Start pickup screen must count as accepted pickup transition",
+            doorDashAdapter.isAcceptedPickupTransition(pickupChecklistSnap)
+        )
+
+        val routeText = """
+            Your route
+            4 stops remaining
+            In progress
+            IHOP (4507)
+            Pickup • 11:48 PM
+            Wawa (0692)
+            Pickup • 11:55 PM
+            Liam T
+            Drop off • 12:06 AM
+            Anna M
+            Drop off • 12:09 AM
+            Current dash
+            Pause after last stop
+        """.trimIndent()
+        val routeSnap = CapturedScreenSnapshot(
+            packageName = DeliveryPlatform.DOORDASH.packageName,
+            screenText = routeText,
+            controls = emptyList()
+        )
+        assertFalse(
+            "DoorDash Your route screen must NOT be treated as an incoming offer",
+            doorDashAdapter.isOfferScreen(routeSnap)
+        )
+        assertFalse(
+            "DoorDash Your route screen must NOT be treated as an add-on offer",
+            doorDashAdapter.isAddOnScreen(routeSnap)
+        )
+        assertEquals(
+            listOf("IHOP (4507)", "Wawa (0692)"),
+            OfferParser.extractDoorDashRoutePickups(routeText)
+        )
+        assertEquals(2, OfferParser.extractDoorDashRouteDropoffCount(routeText))
+
+        val tacoMcRouteText = """
+            Your route
+            4 stops remaining
+            Taco Bell - 004775
+            Pickup • 12:41 AM
+            McDonald's (3102-CHESTER-J DAVIS)
+            Pickup • 12:50 AM
+            Chris M
+            Drop off • 1:02 AM
+            Justin F
+            Drop off • 1:09 AM
+        """.trimIndent()
+        assertEquals(
+            listOf("Taco Bell - 004775", "McDonald's (3102-CHESTER-J DAVIS)"),
+            OfferParser.extractDoorDashRoutePickups(tacoMcRouteText)
+        )
+
+        // Customer initial names & condiment items must be rejected as merchant names
+        assertTrue(OfferParser.isCustomerOrMenuItemLabel("Mone't G"))
+        assertTrue(OfferParser.isCustomerOrMenuItemLabel("tyler t"))
+        assertTrue(OfferParser.isCustomerOrMenuItemLabel("Chris M"))
+        assertTrue(OfferParser.isCustomerOrMenuItemLabel("Chipotle Sauce"))
+        assertTrue(OfferParser.isCustomerOrMenuItemLabel("Chipotle Sauce..."))
+
+        // Real restaurant/store names must NEVER be rejected
+        assertFalse(OfferParser.isCustomerOrMenuItemLabel("Chipotle Mexican Grill"))
+        assertFalse(OfferParser.isCustomerOrMenuItemLabel("Taco Bell - 004775"))
+        assertFalse(OfferParser.isCustomerOrMenuItemLabel("Wawa (0692)"))
+        assertFalse(OfferParser.isCustomerOrMenuItemLabel("IHOP (4507)"))
+        assertFalse(OfferParser.isCustomerOrMenuItemLabel("McDonald's (3102-CHESTER-J DAVIS)"))
+
+        // Idempotent add-on merge: merging the same add-on ID twice must NOT create a 3rd stop or double-count payout
+        val now = System.currentTimeMillis()
+        val parent = OfferEntity(
+            id = "parent_ihop",
+            anonymousOrderId = "DW-IHOP",
+            fingerprint = "fp_parent_ihop",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "IHOP (4507)",
+            merchantLocationId = "ihop_4507",
+            offeredPayout = 8.00,
+            listedMileage = 3.0,
+            estimatedMinutes = 16,
+            dropoffCount = 1,
+            pickupCount = 1,
+            smartRating = 82,
+            ratingCategory = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 2.67,
+            estimatedHourly = 30.0,
+            estimatedExpense = 1.05,
+            estimatedProfit = 6.95,
+            status = OfferStatus.ACCEPTED,
+            createdAt = now - 60_000L
+        )
+        val initialStops = stackedManager.createInitialStopsForSession(
+            parent = parent,
+            stopMerchants = listOf("IHOP (4507)"),
+            customerLabels = listOf("Customer 1")
+        )
+        val wawaAddOn = OfferEntity(
+            id = "addon_wawa",
+            anonymousOrderId = "DW-WAWA",
+            fingerprint = "fp_addon_wawa",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Wawa (0692)",
+            merchantLocationId = "wawa_0692",
+            offeredPayout = 5.50,
+            listedMileage = 1.8,
+            estimatedMinutes = 8,
+            dropoffCount = 1,
+            pickupCount = 1,
+            isAddOn = true,
+            smartRating = 85,
+            ratingCategory = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 3.06,
+            estimatedHourly = 41.25,
+            estimatedExpense = 0.63,
+            estimatedProfit = 4.87,
+            status = OfferStatus.OFFER_VERIFIED,
+            createdAt = now
+        )
+        val firstMerge = addonManager.acceptAddOn(parent, initialStops, wawaAddOn, profile = null)
+        assertEquals("IHOP (4507) + Wawa (0692)", firstMerge.updatedParentSession.merchantName)
+        assertEquals(13.50, firstMerge.updatedParentSession.offeredPayout, 0.001)
+        assertEquals(2, firstMerge.allStops.size)
+
+        // Second merge with the exact same add-on ID must be a no-op
+        val secondMerge = addonManager.acceptAddOn(
+            firstMerge.updatedParentSession,
+            firstMerge.allStops,
+            wawaAddOn,
+            profile = null
+        )
+        assertEquals(13.50, secondMerge.updatedParentSession.offeredPayout, 0.001)
+        assertEquals(2, secondMerge.allStops.size)
+        assertTrue(secondMerge.newChildStops.isEmpty())
+
+        // Merging a bad customer/condiment merchant name must never pollute parent merchantName
+        val badLabelAddOn = OfferEntity(
+            id = "addon_bad_label",
+            anonymousOrderId = "DW-BAD",
+            fingerprint = "fp_addon_bad",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Chipotle Sauce",
+            merchantLocationId = "chipotle_sauce",
+            offeredPayout = 4.00,
+            listedMileage = 1.0,
+            estimatedMinutes = 5,
+            dropoffCount = 1,
+            pickupCount = 1,
+            isAddOn = true,
+            smartRating = 80,
+            ratingCategory = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 4.00,
+            estimatedHourly = 48.0,
+            estimatedExpense = 0.35,
+            estimatedProfit = 3.65,
+            status = OfferStatus.OFFER_VERIFIED,
+            createdAt = now + 5_000L
+        )
+        val thirdMerge = addonManager.acceptAddOn(
+            firstMerge.updatedParentSession,
+            firstMerge.allStops,
+            badLabelAddOn,
+            profile = null
+        )
+        assertFalse(
+            "Parent merchantName must never include condiment/customer text",
+            thirdMerge.updatedParentSession.merchantName.contains("Chipotle Sauce", ignoreCase = true)
+        )
+    }
 }
 
 

@@ -191,11 +191,18 @@ class DashWiseViewModel(
     private val _customDateRange = MutableStateFlow<Pair<Long, Long>?>(null)
     val customDateRange: StateFlow<Pair<Long, Long>?> = _customDateRange.asStateFlow()
 
+    private val _currentDayKey = MutableStateFlow(earningsEngine.computeLocalDayKey())
+
+    private val ledgerSnapshot: Flow<Triple<List<OfferEntity>, List<DeliveryStopEntity>, List<EarningsAdjustmentEntity>>> =
+        combine(allOffers, allStops, allAdjustments) { offers, stops, adjustments ->
+            Triple(offers, stops, adjustments)
+        }
+
     val todaySummary: StateFlow<EarningsSummaryReport> = combine(
-        allOffers,
-        allAdjustments,
-        selectedProfile
-    ) { offers, adjustments, profile ->
+        ledgerSnapshot,
+        selectedProfile,
+        _currentDayKey
+    ) { (offers, stops, adjustments), profile, _ ->
         val (start, end) = earningsEngine.computeDateBounds(ReportDateRange.TODAY)
         earningsEngine.calculateReport(
             allOffers = offers,
@@ -206,7 +213,8 @@ class DashWiseViewModel(
             includeSimulated = false,
             gasPricePerGallon = profile.gasPricePerGallon,
             vehicleMpg = profile.vehicleMpg,
-            returnTravelPercent = profile.returnTravelAdjustmentPercent
+            returnTravelPercent = profile.returnTravelAdjustmentPercent,
+            allStops = stops
         )
     }
         .flowOn(Dispatchers.Default)
@@ -217,12 +225,12 @@ class DashWiseViewModel(
         )
 
     val selectedPeriodReport: StateFlow<EarningsSummaryReport> = combine(
-        allOffers,
-        allAdjustments,
+        ledgerSnapshot,
         selectedProfile,
         selectedReportRange,
-        customDateRange
-    ) { offers, adjustments, profile, range, custom ->
+        customDateRange,
+        _currentDayKey
+    ) { (offers, stops, adjustments), profile, range, custom, _ ->
         val (start, end) = earningsEngine.computeDateBounds(
             range = range,
             customStartMillis = custom?.first,
@@ -237,7 +245,8 @@ class DashWiseViewModel(
             includeSimulated = false,
             gasPricePerGallon = profile.gasPricePerGallon,
             vehicleMpg = profile.vehicleMpg,
-            returnTravelPercent = profile.returnTravelAdjustmentPercent
+            returnTravelPercent = profile.returnTravelAdjustmentPercent,
+            allStops = stops
         )
     }
         .flowOn(Dispatchers.Default)
@@ -318,10 +327,22 @@ class DashWiseViewModel(
                 }
             }
         }
+        // Automatic midnight day-rollover watcher so Today's Earnings & Deliveries reset immediately at 12:00 AM
+        viewModelScope.launch {
+            while (true) {
+                val waitMs = earningsEngine.millisUntilNextLocalMidnight()
+                kotlinx.coroutines.delay(waitMs)
+                refreshDayBoundary()
+            }
+        }
     }
 
     private fun OfferEntity.updatedAtKey(): String =
         "$id:$status:$effectivePayout:$isHistoryCleared:${completedAt ?: 0L}"
+
+    fun refreshDayBoundary() {
+        _currentDayKey.value = earningsEngine.computeLocalDayKey()
+    }
 
     fun clearBanner() {
         _statusBannerMessage.value = null
@@ -329,6 +350,7 @@ class DashWiseViewModel(
     }
 
     fun refreshLiveServiceStatus() {
+        refreshDayBoundary()
         viewModelScope.launch(Dispatchers.Default) {
             liveCoordinator.refreshPermissionStatus()
         }

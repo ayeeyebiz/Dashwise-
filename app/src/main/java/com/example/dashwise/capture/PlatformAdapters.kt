@@ -279,6 +279,12 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("text customer") ||
             lower.contains("jump to this task") ||
             lower.contains("current task") ||
+            lower.contains("start pickup") ||
+            lower.contains("your route") ||
+            lower.contains("stops remaining") ||
+            lower.contains("frequently missed") ||
+            lower.contains("pause after last stop") ||
+            lower.contains("current dash") ||
             lower.contains("pick up by") ||
             lower.contains("pickup by") ||
             lower.contains("looking for orders") ||
@@ -290,6 +296,9 @@ class DoorDashAdapter : PlatformAdapter {
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {
         val lower = snapshot.screenText.lowercase()
+        if (isNonOfferDasherScreen(lower) && findAcceptControl(snapshot) == null) {
+            return false
+        }
         if (lower.contains("add to your route") ||
             lower.contains("on your route") ||
             lower.contains("add-on") ||
@@ -358,6 +367,8 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("confirm pickup") ||
             lower.contains("jump to this task") ||
             lower.contains("current task") ||
+            lower.contains("start pickup") ||
+            lower.contains("your route") ||
             lower.contains("waiting for order") ||
             lower.contains("order accepted") ||
             lower.contains("start shopping") ||

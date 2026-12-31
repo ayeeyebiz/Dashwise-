@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -274,12 +276,13 @@ fun HistoryScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_dialog_erase_today"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
                     ) {
-                        Text("Erase Today's Totals & Orders", fontWeight = FontWeight.Bold)
+                        Text("Erase Today's Totals & Orders", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                     Button(
                         onClick = {
@@ -288,12 +291,13 @@ fun HistoryScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_dialog_erase_all_history"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
                     ) {
-                        Text("Erase All Live Order History", fontWeight = FontWeight.Bold)
+                        Text("Erase All Live Order History", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                     OutlinedButton(
                         onClick = {
@@ -302,12 +306,13 @@ fun HistoryScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_dialog_hide_history_only"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, MidnightOutline)
                     ) {
-                        Text("Hide History List Only (Keep Totals)", color = MidnightTextPrimary)
+                        Text("Hide History List Only (Keep Totals)", color = MidnightTextPrimary, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
             },
@@ -412,9 +417,10 @@ fun OfferDetailDialog(
                     Text("Order Status", style = MaterialTheme.typography.bodyMedium, color = MidnightTextSecondary)
                     OutlinedButton(
                         onClick = { showStatusMenu = true },
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Text(selectedStatus.label, color = offerStatusColor(selectedStatus))
+                        Text(selectedStatus.label, color = offerStatusColor(selectedStatus), textAlign = TextAlign.Center, maxLines = 2)
                         DropdownMenu(
                             expanded = showStatusMenu,
                             onDismissRequest = { showStatusMenu = false },
@@ -477,10 +483,11 @@ fun OfferDetailDialog(
                                 tipInput = ""
                             }
                         },
-                        modifier = Modifier.height(52.dp),
+                        modifier = Modifier.heightIn(min = 52.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
                     ) {
-                        Text("Add Tip", fontWeight = FontWeight.Bold)
+                        Text("Add Tip", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
 
@@ -503,21 +510,23 @@ fun OfferDetailDialog(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("btn_save_offer_edits"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
                 ) {
-                    Text("Save Corrections", fontWeight = FontWeight.Bold)
+                    Text("Save Corrections", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                 }
 
                 OutlinedButton(
                     onClick = { showDeleteConfirm = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("btn_delete_single_order"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
                 ) {
                     Icon(
@@ -527,7 +536,7 @@ fun OfferDetailDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Erase This Order", color = DashRed, fontWeight = FontWeight.SemiBold)
+                    Text("Erase This Order", color = DashRed, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                 }
 
                 // Merged Add-Ons Summary (audit trail inside combined stacked order card)
@@ -610,14 +619,16 @@ fun OfferDetailDialog(
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedButton(
                                         onClick = { onResolveStop(stop.id, StopStatus.DELIVERED) },
-                                        modifier = Modifier.height(48.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         border = BorderStroke(1.dp, DashGreen)
-                                    ) { Text("Delivered", color = DashGreen) }
+                                    ) { Text("Delivered", color = DashGreen, textAlign = TextAlign.Center, maxLines = 2) }
                                     OutlinedButton(
                                         onClick = { onResolveStop(stop.id, StopStatus.CANCELED) },
-                                        modifier = Modifier.height(48.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                         border = BorderStroke(1.dp, DashRed)
-                                    ) { Text("Cancel", color = DashRed) }
+                                    ) { Text("Cancel", color = DashRed, textAlign = TextAlign.Center, maxLines = 2) }
                                 }
                             } else {
                                 StatusPill(

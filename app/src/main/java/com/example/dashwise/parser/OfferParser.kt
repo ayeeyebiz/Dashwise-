@@ -187,6 +187,32 @@ class OfferParser {
             "wawa", "sheetz", "7-eleven"
         )
 
+        private val CUSTOMER_INITIAL_NAME_REGEX = Regex(
+            """^[A-Za-z][A-Za-z'\-]{1,18}\s+[A-Za-z]\.?$"""
+        )
+
+        private val ROUTE_PICKUP_TIME_LINE_REGEX = Regex(
+            """^pickup\s*[•\-]\s*\d{1,2}:\d{2}\s*(?:am|pm)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val ROUTE_DROPOFF_TIME_LINE_REGEX = Regex(
+            """^drop[\s\-]?off\s*[•\-]\s*\d{1,2}:\d{2}\s*(?:am|pm)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        // Food items, condiments, and DoorDash pickup-checklist labels that must NEVER be mistaken for merchants
+        private val MENU_ITEM_MODIFIER_WORDS = listOf(
+            "sauce", "packet", "packets", "dip", "dipping", "dressing", "salsa", "crema",
+            "aioli", "glaze", "seasoning", "quesadilla", "burrito", "nachos", "fries",
+            "french fries", "drink", "dessert", "frequently missed", "no ice", "side of",
+            "combo", "crunchwrap", "chalupa", "gordita", "baja blast", "soft drink",
+            "fountain", "utensils", "napkins", "straw", "extra cheese", "sour cream",
+            "guacamole", "ranch", "mayo", "ketchup", "mustard", "hot sauce", "mild sauce",
+            "fire sauce", "diablo sauce", "soft taco", "crunchy taco", "chicken nuggets",
+            "mcflurry", "hash brown", "milkshake", "lemonade", "iced tea", "sweet tea"
+        )
+
         // Accessibility contentDescriptions & platform UI chrome that must NEVER be mistaken for a merchant name
         private val UI_CHROME_LABELS = listOf(
             "side menu", "open menu", "close menu", "main menu", "navigation menu", "navigation drawer",
@@ -200,7 +226,8 @@ class OfferParser {
             "ratings", "hotspots", "promos", "promo", "earnings", "waybill", "trip planner",
             "coffee mug", "home", "navigate up", "go back", "cancel", "confirm", "dismiss",
             "submit", "continue", "next", "ok", "okay", "yes", "no", "expand", "collapse",
-            "drag handle", "bottom sheet"
+            "drag handle", "bottom sheet", "start pickup", "your route", "in progress",
+            "current dash", "pause after last stop", "add time", "mapbox", "stops remaining"
         )
 
         fun isUiChromeLabel(candidate: String): Boolean {
@@ -208,6 +235,91 @@ class OfferParser {
             if (lower.isEmpty() || lower == "unknown merchant") return true
             return UI_CHROME_LABELS.any { tok ->
                 lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
+            }
+        }
+
+        fun isCustomerOrMenuItemLabel(candidate: String): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return true
+            val lower = trimmed.lowercase(Locale.US)
+
+            // Explicitly reject DoorDash customer names formatted as "FirstName L" (e.g. "Mone't G", "Chris M", "tyler t")
+            val isExplicitKnownBrand = KNOWN_MERCHANT_HINTS.any { hint ->
+                lower == hint || (hint.length >= 5 && lower.contains(hint) && !lower.contains("sauce") && !lower.contains("taco") && !lower.contains("burrito"))
+            }
+            if (CUSTOMER_INITIAL_NAME_REGEX.matches(trimmed) && !isExplicitKnownBrand) {
+                return true
+            }
+
+            // Reject food/condiment/checklist items (e.g. "Chipotle Sauce", "Drink, Dessert", "Frequently missed")
+            // unless it explicitly names a full restaurant chain like "Chipotle Mexican Grill" or "Taco Bell"
+            val isFullChainBrand = lower.contains("chipotle mexican grill") ||
+                lower.contains("taco bell") ||
+                lower.contains("mcdonald") ||
+                lower.contains("ihop") ||
+                lower.contains("wawa") ||
+                lower.contains("chick-fil-a") ||
+                lower.contains("wingstop") ||
+                lower.contains("panera") ||
+                lower.contains("burger king") ||
+                lower.contains("pizza hut") ||
+                lower.contains("papa john") ||
+                lower.contains("starbucks") ||
+                lower.contains("dunkin") ||
+                lower.contains("raising cane") ||
+                lower.contains("panda express") ||
+                lower.contains("wendy") ||
+                lower.contains("popeyes") ||
+                lower.contains("subway") ||
+                lower.contains("jersey mike") ||
+                lower.contains("firehouse")
+            if (!isFullChainBrand && MENU_ITEM_MODIFIER_WORDS.any { word ->
+                    Regex("""\b${Regex.escape(word)}\b""", RegexOption.IGNORE_CASE).containsMatchIn(lower)
+                }
+            ) {
+                return true
+            }
+
+            // Reject "Chipotle ..." condiment variants even if truncated (e.g. "Chipotle Sauce...")
+            if (lower.startsWith("chipotle ") && !lower.contains("mexican") && !lower.contains("grill") && !lower.contains("#") && !lower.contains("(")) {
+                return true
+            }
+
+            return false
+        }
+
+        /**
+         * Extracts ordered pickup store names from DoorDash's "Your route" screen, e.g.:
+         *   In progress
+         *   IHOP (4507)
+         *   Pickup • 11:48 PM
+         *   Wawa (0692)
+         *   Pickup • 11:55 PM
+         *   Liam T
+         *   Drop off • 12:06 AM
+         */
+        fun extractDoorDashRoutePickups(rawText: String): List<String> {
+            val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val pickups = mutableListOf<String>()
+            for (i in lines.indices) {
+                if (ROUTE_PICKUP_TIME_LINE_REGEX.containsMatchIn(lines[i])) {
+                    val prev = lines.getOrNull(i - 1)?.trim().orEmpty()
+                    if (prev.length in 2..64 &&
+                        !isUiChromeLabel(prev) &&
+                        !isCustomerOrMenuItemLabel(prev) &&
+                        !ROUTE_PICKUP_TIME_LINE_REGEX.containsMatchIn(prev) &&
+                        !ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(prev)
+                    ) {
+                        pickups.add(prev)
+                    }
+                }
+            }
+            return pickups.distinctBy { it.lowercase(Locale.US) }
+        }
+
+        fun extractDoorDashRouteDropoffCount(rawText: String): Int {
+            return rawText.lines().count { line ->
+                ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(line.trim())
             }
         }
     }
@@ -856,11 +968,12 @@ class OfferParser {
         val indexedCandidates = lines.mapIndexedNotNull { idx, line ->
             val trimmed = line.trim()
             val lower = trimmed.lowercase(Locale.US)
-            val isKnownHint = KNOWN_MERCHANT_HINTS.any { hint -> lower.contains(hint) }
+            val isKnownHint = KNOWN_MERCHANT_HINTS.any { hint -> lower.contains(hint) } && !isCustomerOrMenuItemLabel(trimmed)
             // Filter out cropped left-edge Google Map OCR fragments (e.g., "sterfield", "due Av") that start lowercase
             val isCroppedLowercaseFragment = trimmed.firstOrNull()?.isLowerCase() == true && !isKnownHint
             val keep = !trimmed.endsWith("?") &&
                 !isCroppedLowercaseFragment &&
+                !isCustomerOrMenuItemLabel(trimmed) &&
                 !MONEY_REGEX.containsMatchIn(trimmed) &&
                 !MILES_REGEX.containsMatchIn(trimmed) &&
                 !MINUTES_REGEX.containsMatchIn(trimmed) &&
@@ -876,6 +989,8 @@ class OfferParser {
                 !CITY_STATE_ZIP_REGEX.matches(trimmed) &&
                 !CITY_STATE_NO_ZIP_REGEX.matches(trimmed) &&
                 !GENERIC_CUSTOMER_DROPOFF_REGEX.matches(trimmed) &&
+                !ROUTE_PICKUP_TIME_LINE_REGEX.containsMatchIn(trimmed) &&
+                !ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(trimmed) &&
                 !trimmed.all { it.isDigit() || it == ':' || it == '.' || it == '%' || it == ' ' } &&
                 ignoredExactOrPrefix.none { tok ->
                     lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
@@ -890,7 +1005,7 @@ class OfferParser {
         val knownMatches = candidates
             .filter { cand ->
                 val l = cand.lowercase(Locale.US)
-                KNOWN_MERCHANT_HINTS.any { hint -> l.contains(hint) }
+                !isCustomerOrMenuItemLabel(cand) && KNOWN_MERCHANT_HINTS.any { hint -> l.contains(hint) }
             }
             .distinctBy { it.lowercase(Locale.US) }
 

@@ -6,10 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -148,13 +153,14 @@ fun MetricPill(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(MidnightCardElevated)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = MidnightTextSecondary,
-            maxLines = 1,
+            maxLines = 2,
+            softWrap = true,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.height(2.dp))
@@ -163,7 +169,9 @@ fun MetricPill(
             style = MaterialTheme.typography.titleSmall,
             color = valueColor,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 2,
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -176,7 +184,7 @@ fun StatusPill(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(16.dp),
         color = color.copy(alpha = 0.16f),
         border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
     ) {
@@ -185,9 +193,11 @@ fun StatusPill(
             style = MaterialTheme.typography.labelSmall,
             color = color,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            maxLines = 1,
-            softWrap = false
+            maxLines = 2,
+            softWrap = true,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -382,6 +392,7 @@ private fun BreakdownRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompactOfferRow(
     offer: OfferEntity,
@@ -407,23 +418,22 @@ fun CompactOfferRow(
             SmartRatingBadge(score = offer.smartRating, compact = true)
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = offer.merchantName,
                         style = MaterialTheme.typography.titleMedium,
                         color = MidnightTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (offer.isAddOn) {
-                        Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "ADD-ON", color = DashGreen)
                     } else if (offer.isStacked && offer.dropoffCount > 1) {
-                        Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "${offer.dropoffCount}x STACK", color = DashOrange)
                     } else if (offer.isStacked && offer.pickupCount > 1) {
-                        Spacer(modifier = Modifier.width(6.dp))
                         StatusPill(text = "${offer.pickupCount}P STACK", color = DashOrange)
                     }
                 }
@@ -451,9 +461,9 @@ fun CompactOfferRow(
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = timeText,
@@ -573,7 +583,7 @@ fun LiveOfferOverlayCard(
                         text = offer.merchantName,
                         style = MaterialTheme.typography.titleMedium,
                         color = MidnightTextPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (state.projectedCombinedSummary != null) {
@@ -725,9 +735,10 @@ fun LiveOfferOverlayCard(
                         onClick = onDecline,
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
+                            .heightIn(min = 50.dp)
                             .testTag("overlay_decline_button"),
                         shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.5.dp, DashRed),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = DashRed)
                     ) {
@@ -737,15 +748,16 @@ fun LiveOfferOverlayCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Decline", fontWeight = FontWeight.Bold)
+                        Text("Decline", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                     Button(
                         onClick = onAccept,
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
+                            .heightIn(min = 50.dp)
                             .testTag("overlay_accept_button"),
                         shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = DashGreen,
                             contentColor = MidnightBackground
@@ -757,7 +769,7 @@ fun LiveOfferOverlayCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Accept", fontWeight = FontWeight.Bold)
+                        Text("Accept", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
             }

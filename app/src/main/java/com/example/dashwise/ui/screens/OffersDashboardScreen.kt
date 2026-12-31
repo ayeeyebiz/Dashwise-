@@ -5,12 +5,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -184,23 +188,25 @@ fun OffersDashboardScreen(
                                 onClick = onRestoreBackup,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("btn_offers_restore_backup"),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = DashCyan,
                                     contentColor = MidnightBackground
                                 )
                             ) {
-                                Text("Restore Backup", fontWeight = FontWeight.Bold)
+                                Text("Restore Backup", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                             }
                             OutlinedButton(
                                 onClick = { dismissedRestoreHint = true },
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 border = BorderStroke(1.dp, MidnightOutline)
                             ) {
-                                Text("Dismiss", color = MidnightTextSecondary)
+                                Text("Dismiss", color = MidnightTextSecondary, textAlign = TextAlign.Center, maxLines = 2)
                             }
                         }
                     }
@@ -215,9 +221,10 @@ fun OffersDashboardScreen(
                 enabled = !isScanningOcr,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("scan_ocr_offer_button"),
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = DashGreen,
                     contentColor = MidnightBackground
@@ -239,7 +246,9 @@ fun OffersDashboardScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (isScanningOcr) "Scanning OCR..." else "Scan Offer Screenshot (OCR)",
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
                 )
             }
         }
@@ -408,8 +417,10 @@ private fun TodayEarningsHeroCard(
                     Text(
                         text = "TODAY'S EARNINGS",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MidnightTextSecondary
+                        color = MidnightTextSecondary,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -537,7 +548,7 @@ private fun AutomationStatusCard(
                     text = "$profileName • $activeActionsText • ${if (useCustomRules) "Custom" else "Smart"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MidnightTextSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -545,9 +556,10 @@ private fun AutomationStatusCard(
             Button(
                 onClick = onTogglePause,
                 modifier = Modifier
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("quick_pause_button"),
                 shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isPaused) DashGreen else MidnightCardElevated,
                     contentColor = if (isPaused) MidnightBackground else MidnightTextPrimary
@@ -559,7 +571,7 @@ private fun AutomationStatusCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isPaused) "Resume" else "Pause", fontWeight = FontWeight.SemiBold)
+                Text(if (isPaused) "Resume" else "Pause", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
             }
         }
     }
@@ -592,7 +604,10 @@ private fun ActiveDeliveryCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         imageVector = Icons.Filled.LocalShipping,
                         contentDescription = null,
@@ -607,6 +622,7 @@ private fun ActiveDeliveryCard(
                         fontWeight = FontWeight.Bold
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 StatusPill(text = session.status.label, color = DashGreen)
             }
 
@@ -621,7 +637,7 @@ private fun ActiveDeliveryCard(
                         text = session.merchantName,
                         style = MaterialTheme.typography.titleLarge,
                         color = MidnightTextPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -637,8 +653,10 @@ private fun ActiveDeliveryCard(
                     )
                 }
                 if (session.arrivedAtMerchantAt != null && session.pickedUpAt == null) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     StatusPill(text = "WAIT TIMER ON", color = DashYellow)
                 } else if (session.merchantWaitSeconds != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     StatusPill(text = "Wait ${session.merchantWaitSeconds / 60}m", color = DashCyan)
                 }
             }
@@ -654,42 +672,45 @@ private fun ActiveDeliveryCard(
                         onClick = { onAdvanceStatus(OfferStatus.ARRIVED_AT_MERCHANT) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_arrived_merchant"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, DashYellow)
                     ) {
                         Icon(Icons.Filled.Timer, contentDescription = null, tint = DashYellow, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Arrived Store", color = DashYellow)
+                        Text("Arrived Store", color = DashYellow, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 } else if (session.pickedUpAt == null) {
                     Button(
                         onClick = { onAdvanceStatus(OfferStatus.PICKUP_COMPLETED) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("btn_pickup_verified"),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = DashCyan, contentColor = MidnightBackground)
                     ) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Pickup Verified", fontWeight = FontWeight.Bold)
+                        Text("Pickup Verified", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
 
                 OutlinedButton(
                     onClick = onResetStale,
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("btn_reset_stale_delivery"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     border = BorderStroke(1.dp, MidnightOutline)
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Reset stale delivery", tint = MidnightTextSecondary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Reset", color = MidnightTextSecondary)
+                    Text("Reset", color = MidnightTextSecondary, textAlign = TextAlign.Center, maxLines = 2)
                 }
             }
 
@@ -704,9 +725,10 @@ private fun ActiveDeliveryCard(
                     onClick = onPauseCompanionPlatform,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("btn_pause_companion_platform"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
                 ) {
                     Icon(
@@ -719,7 +741,9 @@ private fun ActiveDeliveryCard(
                     Text(
                         text = companionActionLabel,
                         color = DashOrange,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
                     )
                 }
             }
@@ -820,20 +844,22 @@ private fun ActiveDeliveryCard(
                                         },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("btn_complete_stop_${stop.stopIndex}"),
                                         shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
                                     ) {
-                                        Text("Complete Stop", fontWeight = FontWeight.Bold)
+                                        Text("Complete Stop", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
                                     }
                                     OutlinedButton(
                                         onClick = { onCancelStop(stop.id) },
-                                        modifier = Modifier.height(48.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
                                     ) {
-                                        Text("Cancel", color = DashRed)
+                                        Text("Cancel", color = DashRed, textAlign = TextAlign.Center, maxLines = 2)
                                     }
                                 }
                             }
@@ -845,6 +871,7 @@ private fun ActiveDeliveryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LatestOfferLargeCard(
     offer: OfferEntity,
@@ -906,7 +933,7 @@ private fun LatestOfferLargeCard(
                         text = offer.merchantName,
                         style = MaterialTheme.typography.titleLarge,
                         color = MidnightTextPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -919,10 +946,11 @@ private fun LatestOfferLargeCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = String.format(Locale.US, "$%.2f", offer.effectivePayout),
@@ -930,10 +958,8 @@ private fun LatestOfferLargeCard(
                     color = accent,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
-                    StatusPill(text = offer.status.label, color = statusColor)
-                }
+                StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
+                StatusPill(text = offer.status.label, color = statusColor)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -994,15 +1020,18 @@ private fun LatestOfferLargeCard(
                     onClick = onMergeIntoActiveStack,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("btn_merge_into_active_stack"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     border = BorderStroke(1.dp, DashCyan)
                 ) {
                     Text(
                         text = "Add to Active Stack",
                         color = DashCyan,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
                     )
                 }
             }
@@ -1013,7 +1042,7 @@ private fun LatestOfferLargeCard(
                 onClick = { expanded = !expanded },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("btn_toggle_offer_breakdown")
             ) {
                 Text(

@@ -47,20 +47,33 @@ jobs:
           echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
           echo "artifact_name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
 
+      - name: Restore cached CI debug keystore
+        id: keystore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: dashwise-debug-keystore-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            dashwise-debug-keystore-v1-
+
       - name: Prepare persistent debug keystore
         id: keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          SHOULD_SAVE_CACHE="false"
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
             KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
           elif [ -f debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
             KEYSTORE_SOURCE="Repository debug.keystore.base64"
+          elif [ -f .ci-keystore/debug.keystore ] && keytool -list -keystore .ci-keystore/debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+            cp .ci-keystore/debug.keystore debug.keystore
+            KEYSTORE_SOURCE="GitHub Actions Cache (auto-persisted across builds)"
+            SHOULD_SAVE_CACHE="true"
           elif [ ! -f debug.keystore ]; then
-            KEYSTORE_SOURCE="Ephemeral generated keystore (WARNING: in-place updates require persistent debug.keystore.base64 or DEBUG_KEYSTORE_BASE64 secret)"
-            echo "::warning::debug.keystore.base64 was not found in the repository and DEBUG_KEYSTORE_BASE64 secret is unset. Generating a temporary keystore — add DEBUG_KEYSTORE_BASE64 as a GitHub secret to allow in-place updates without uninstalling."
+            mkdir -p .ci-keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -70,6 +83,9 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            cp debug.keystore .ci-keystore/debug.keystore
+            KEYSTORE_SOURCE="Newly initialized & cached CI debug keystore (reused on future builds)"
+            SHOULD_SAVE_CACHE="true"
           else
             KEYSTORE_SOURCE="Existing debug.keystore"
           fi
@@ -77,6 +93,14 @@ jobs:
           SHA256=$(keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -i 'SHA-256' | head -n1 | sed -E 's/.*SHA-256\):\s*//')
           echo "source=${KEYSTORE_SOURCE}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256:-unavailable}" >> "$GITHUB_OUTPUT"
+          echo "should_save_cache=${SHOULD_SAVE_CACHE}" >> "$GITHUB_OUTPUT"
+
+      - name: Persist CI debug keystore in GitHub Actions cache
+        if: steps.keystore.outputs.should_save_cache == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: dashwise-debug-keystore-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build Debug APK
         run: |
@@ -96,6 +120,9 @@ jobs:
             echo "- **Version**: \`${{ steps.meta.outputs.version_name }}\` (versionCode \`${{ steps.meta.outputs.version_code }}\`)"
             echo "- **Keystore Source**: ${{ steps.keystore.outputs.source }}"
             echo "- **Signing SHA-256**: \`${{ steps.keystore.outputs.sha256 }}\`"
+            if [ "${{ steps.keystore.outputs.should_save_cache }}" = "true" ]; then
+              echo "- **In-Place Updates**: Enabled automatically across CI builds (cached keystore refreshes on each build; optionally set \`DEBUG_KEYSTORE_BASE64\` in GitHub Secrets for permanent persistence across >7 days idle)."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload DashWise APK

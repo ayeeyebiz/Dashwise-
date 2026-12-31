@@ -972,6 +972,29 @@ class LiveAutomationCoordinator(
             (parsed.isAddOn || currentSettings.addOnRecognition)
         val effectiveIsAddOn = isAddOnContext || parsed.isAddOn
 
+        // If an add-on card is captured while the active delivery's store name is still visible in the
+        // background window (e.g. IHOP behind a new Wawa add-on), prefer the NEW store name rather than
+        // duplicating the active session's merchant!
+        if (isAddOnContext && activeSession != null && parsed.stopMerchants.size >= 2) {
+            val activeStores = activeSession.merchantName.split(" + ").map { it.trim().lowercase(Locale.US) }
+            val distinctNewStore = parsed.stopMerchants.firstOrNull { cand ->
+                val cl = cand.trim().lowercase(Locale.US)
+                !OfferParser.isUiChromeLabel(cand) &&
+                    !OfferParser.isCustomerOrMenuItemLabel(cand) &&
+                    activeStores.none { activeStore ->
+                        activeStore == cl || activeStore.contains(cl) || cl.contains(activeStore)
+                    }
+            }
+            if (distinctNewStore != null && !distinctNewStore.equals(parsed.merchantName, ignoreCase = true)) {
+                val slug = distinctNewStore.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "unknown" }
+                parsed = parsed.copy(
+                    merchantName = distinctNewStore,
+                    merchantLocationId = "${platform.name.lowercase(Locale.US)}_$slug",
+                    stopMerchants = listOf(distinctNewStore)
+                )
+            }
+        }
+
         // Fast-path: identical offer already displayed in overlay with up-to-date economics & item count
         val currentOverlay = _liveOverlay.value
         if (currentOverlay != null &&
@@ -1293,12 +1316,22 @@ class LiveAutomationCoordinator(
         val commitStart = System.currentTimeMillis()
         val offerId = "offer_${UUID.randomUUID().toString().take(10)}"
         val anonId = "ORD-${offerId.takeLast(4).uppercase()}"
+        val storedMerchantName = if (parsed.isStacked && !effectiveIsAddOn && parsed.stopMerchants.size >= 2) {
+            parsed.stopMerchants
+                .filter { !OfferParser.isUiChromeLabel(it) && !OfferParser.isCustomerOrMenuItemLabel(it) }
+                .distinctBy { it.lowercase(Locale.US) }
+                .take(3)
+                .joinToString(" + ")
+                .ifBlank { parsed.merchantName }
+        } else {
+            parsed.merchantName
+        }
         val offerEntity = OfferEntity(
             id = offerId,
             anonymousOrderId = anonId,
             fingerprint = parsed.fingerprint,
             platform = platform,
-            merchantName = parsed.merchantName,
+            merchantName = storedMerchantName,
             merchantLocationId = parsed.merchantLocationId,
             offeredPayout = parsed.offeredPayout ?: 0.0,
             listedMileage = parsed.listedMileage ?: 0.0,
@@ -1778,11 +1811,15 @@ class LiveAutomationCoordinator(
             lower.contains("waybill") ||
             lower.contains("jump to this task") ||
             lower.contains("current task") ||
+            lower.contains("start pickup") ||
+            lower.contains("your route") ||
+            lower.contains("stops remaining") ||
             (lower.contains("navigate") && (lower.contains("this dash") || lower.contains("deliver by") || lower.contains("directions")))
 
         if (active == null && isActiveDeliveryScreen) {
             active = promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
         } else if (active != null && isActiveDeliveryScreen) {
+            active = reconcileActiveStackFromRouteScreen(active, snapshot.screenText, lower)
             active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
             active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
         }
@@ -1878,10 +1915,67 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Detects when the driver accepted an add-on directly inside DoorDash / Uber Driver
+     * When DoorDash's "Your route" screen is visible (showing exact Pickup stores like
+     * "IHOP (4507)" + "Wawa (0692)" or "Taco Bell - 004775" + "McDonald's"), updates
+     * duplicated/mislabeled store names on existing stops in place WITHOUT adding phantom stops.
+     */
+    private suspend fun reconcileActiveStackFromRouteScreen(
+        active: OfferEntity,
+        rawScreenText: String,
+        lowerScreenText: String
+    ): OfferEntity {
+        if (active.platform != DeliveryPlatform.DOORDASH) return active
+        val routePickups = OfferParser.extractDoorDashRoutePickups(rawScreenText)
+        if (routePickups.size < 2 && !lowerScreenText.contains("your route")) return active
+        if (routePickups.isEmpty()) return active
+
+        val existingStops = repository.getStopsForSession(active.id)
+        if (existingStops.size < 2 || routePickups.size < 2) return active
+
+        val updatedStops = existingStops.mapIndexed { idx, stop ->
+            val targetMerchant = routePickups.getOrNull(idx) ?: return@mapIndexed stop
+            val stopHasBadOrDuplicateMerchant = OfferParser.isUiChromeLabel(stop.merchantName) ||
+                OfferParser.isCustomerOrMenuItemLabel(stop.merchantName) ||
+                (idx > 0 && stop.merchantName.equals(existingStops[0].merchantName, ignoreCase = true) &&
+                    !targetMerchant.equals(routePickups[0], ignoreCase = true))
+            if (stopHasBadOrDuplicateMerchant) {
+                stop.copy(merchantName = targetMerchant)
+            } else {
+                stop
+            }
+        }
+
+        val combinedMerchant = routePickups.take(3).joinToString(" + ")
+        val parentChanged = !active.merchantName.equals(combinedMerchant, ignoreCase = true)
+        val stopsChanged = updatedStops != existingStops
+        if (!parentChanged && !stopsChanged) return active
+
+        if (stopsChanged) {
+            repository.upsertStops(updatedStops)
+        }
+        return if (parentChanged) {
+            val updatedParent = active.copy(
+                merchantName = combinedMerchant,
+                pickupCount = maxOf(active.pickupCount, routePickups.size)
+            )
+            repository.updateOffer(updatedParent)
+            updatedParent
+        } else {
+            active
+        }
+    }
+
+    /**
+     * Detects when the driver accepted a genuine add-on directly inside DoorDash / Uber Driver
      * (without tapping DashWise's overlay) and merges it into the active delivery card as a stack.
-     * Also upgrades clipped/missing merchant names (e.g. from a NEEDS_REVIEW capture) using the
-     * live "Pick up by ... / Navigate" screen before merging!
+     *
+     * STRICT ANTI-PHANTOM INVARIANTS:
+     * 1. Only merges offers explicitly captured as add-ons (`offer.isAddOn == true`) AFTER this
+     *    active session started (`offer.createdAt >= active.createdAt`) within 5 minutes.
+     * 2. Never grabs declined/ignored pre-session offers or merges the same add-on twice.
+     * 3. Never exceeds the visible order/dropoff count shown on DoorDash's pickup or "Your route" screen
+     *    (e.g. a "2 orders" pickup screen can NEVER create a phantom 3rd stop!).
+     * 4. Never scrapes customer names ("Mone't G") or menu items ("Chipotle Sauce") as add-on merchants.
      */
     private suspend fun mergePendingAcceptedAddOnIfObserved(
         active: OfferEntity,
@@ -1890,85 +1984,97 @@ class LiveAutomationCoordinator(
         now: Long
     ): OfferEntity {
         val currentSettings = settingsStore.settingsFlow.first()
-        val candidate = repository.getAllOffersSnapshot().firstOrNull { offer ->
-            offer.id != active.id &&
-                offer.platform == active.platform &&
-                offer.parentSessionId == null &&
-                offer.status in setOf(OfferStatus.OFFER_VERIFIED, OfferStatus.OFFER_RECEIVED, OfferStatus.NEEDS_REVIEW) &&
-                offer.offeredPayout > 0.0 &&
-                (offer.isAddOn || currentSettings.addOnRecognition) &&
-                (now - offer.createdAt) in 0L..(15 * 60_000L)
-        } ?: return active
+        if (!currentSettings.addOnRecognition) return active
 
         val existingStops = repository.getStopsForSession(active.id)
+        val mergedSourceIds = existingStops.mapNotNull { it.sourceOfferId }.toSet()
+
+        // If the active platform screen explicitly states the total order/dropoff count (e.g. "2 orders"
+        // or "Your route" with 2 "Drop off •" rows), NEVER merge beyond that count!
+        val routeDropoffCount = OfferParser.extractDoorDashRouteDropoffCount(rawScreenText).takeIf { it > 0 }
+        val explicitOrdersOnScreen = Regex("""\b(\d)\s*(?:orders?|deliveries)\b""", RegexOption.IGNORE_CASE)
+            .find(lowerScreenText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val visibleOrderCount = routeDropoffCount ?: explicitOrdersOnScreen
+        if (visibleOrderCount != null && existingStops.size >= visibleOrderCount) {
+            return active
+        }
+
+        val candidate = repository.getAllOffersSnapshot().firstOrNull { offer ->
+            offer.id != active.id &&
+                offer.id !in mergedSourceIds &&
+                offer.platform == active.platform &&
+                offer.parentSessionId == null &&
+                offer.isAddOn &&
+                offer.createdAt >= active.createdAt &&
+                offer.confirmationDispatchedAt == null &&
+                offer.status in setOf(
+                    OfferStatus.OFFER_VERIFIED,
+                    OfferStatus.OFFER_RECEIVED,
+                    OfferStatus.NEEDS_REVIEW
+                ) &&
+                offer.offeredPayout > 0.0 &&
+                !OfferParser.isCustomerOrMenuItemLabel(offer.merchantName) &&
+                (now - offer.createdAt) in 0L..(5 * 60_000L)
+        } ?: return active
+
         val merchantLower = candidate.merchantName.lowercase(Locale.US)
-        val merchantMentionedOnScreen = candidate.merchantName != "Unknown Merchant" &&
-            merchantLower.length >= 3 &&
+        val candidateMerchantValid = !OfferParser.isUiChromeLabel(candidate.merchantName) &&
+            !OfferParser.isCustomerOrMenuItemLabel(candidate.merchantName) &&
+            candidate.merchantName.firstOrNull()?.isLowerCase() != true &&
+            merchantLower.length >= 3
+        val merchantMentionedOnScreen = candidateMerchantValid &&
             !active.merchantName.contains(candidate.merchantName, ignoreCase = true) &&
             lowerScreenText.contains(merchantLower)
 
-        val multiTaskUiVisible = lowerScreenText.contains("jump to this task") ||
-            lowerScreenText.contains("current task") ||
-            lowerScreenText.contains("2 tasks") ||
-            lowerScreenText.contains("3 tasks") ||
-            lowerScreenText.contains("2 orders") ||
-            lowerScreenText.contains("3 orders") ||
-            lowerScreenText.contains("2 deliveries") ||
-            lowerScreenText.contains("3 deliveries") ||
-            lowerScreenText.contains("2 pickups") ||
-            lowerScreenText.contains("3 pickups") ||
-            lowerScreenText.contains("2 stops") ||
-            lowerScreenText.contains("3 stops") ||
-            lowerScreenText.contains("stop 1 of 2") ||
-            lowerScreenText.contains("stop 2 of 2") ||
-            lowerScreenText.contains("upcoming stop") ||
-            lowerScreenText.contains("next pickup") ||
-            lowerScreenText.contains("next dropoff") ||
-            lowerScreenText.contains("next stop") ||
-            lowerScreenText.contains("switch task")
+        val screenShowsMoreOrdersThanTracked = visibleOrderCount != null &&
+            visibleOrderCount > existingStops.size
 
-        val isPickupNavigationScreen = lowerScreenText.contains("pick up by") ||
+        val isPickupNavScreen = (lowerScreenText.contains("pick up by") ||
             lowerScreenText.contains("pickup by") ||
-            lowerScreenText.contains("pick up order") ||
-            lowerScreenText.contains("pick up at") ||
-            lowerScreenText.contains("pickup at") ||
-            lowerScreenText.contains("arrived at store") ||
-            lowerScreenText.contains("confirm pickup") ||
-            lowerScreenText.contains("verify order")
-
-        val parsedActiveScreen = offerParser.parse(rawScreenText, active.platform)
-        val screenMerchant = parsedActiveScreen.merchantName.takeIf { it != "Unknown Merchant" }
-        val knownActiveMerchants = buildList {
-            add(active.merchantName)
-            addAll(existingStops.map { it.merchantName })
+            lowerScreenText.contains("navigate")) &&
+            !lowerScreenText.contains("start pickup") &&
+            !lowerScreenText.contains("frequently missed")
+        val newStoreOnPickupNavScreen = if (!candidateMerchantValid && isPickupNavScreen) {
+            val parsedScreenMerchant = offerParser.parse(rawScreenText, active.platform).merchantName
+            !OfferParser.isUiChromeLabel(parsedScreenMerchant) &&
+                !OfferParser.isCustomerOrMenuItemLabel(parsedScreenMerchant) &&
+                parsedScreenMerchant.firstOrNull()?.isLowerCase() != true &&
+                parsedScreenMerchant.length >= 3 &&
+                !active.merchantName.contains(parsedScreenMerchant, ignoreCase = true) &&
+                existingStops.none { it.merchantName.equals(parsedScreenMerchant, ignoreCase = true) }
+        } else {
+            false
         }
-        val isBrandNewPickupMerchant = isPickupNavigationScreen &&
-            screenMerchant != null &&
-            knownActiveMerchants.none { existing ->
-                existing.equals(screenMerchant, ignoreCase = true) ||
-                    existing.contains(screenMerchant, ignoreCase = true) ||
-                    screenMerchant.contains(existing, ignoreCase = true)
-            }
 
-        val sameStoreSecondPickup = candidate.merchantName.equals(active.merchantName, ignoreCase = true) &&
+        val sameStoreSecondPickup = candidateMerchantValid &&
+            candidate.merchantName.equals(active.merchantName, ignoreCase = true) &&
             active.pickedUpAt != null &&
-            now > candidate.createdAt &&
+            existingStops.size < 2 &&
+            candidate.createdAt > active.createdAt &&
             (lowerScreenText.contains("waiting for order") ||
                 lowerScreenText.contains("confirm pickup") ||
                 lowerScreenText.contains("verify order") ||
                 lowerScreenText.contains("pick up order") ||
                 lowerScreenText.contains("arrived at store"))
 
-        if (!merchantMentionedOnScreen && !multiTaskUiVisible && !sameStoreSecondPickup && !isBrandNewPickupMerchant) {
+        if (!merchantMentionedOnScreen &&
+            !screenShowsMoreOrdersThanTracked &&
+            !newStoreOnPickupNavScreen &&
+            !sameStoreSecondPickup
+        ) {
             return active
         }
 
-        // Repair unknown / clipped / UI-chrome / NEEDS_REVIEW candidate merchant name from the live pickup screen
-        val hasSuspiciousCandidateMerchant = OfferParser.isUiChromeLabel(candidate.merchantName) ||
-            candidate.merchantName.firstOrNull()?.isLowerCase() == true ||
-            (candidate.status == OfferStatus.NEEDS_REVIEW && isBrandNewPickupMerchant)
-        val resolvedMerchant = if (screenMerchant != null && (hasSuspiciousCandidateMerchant || isBrandNewPickupMerchant)) {
-            screenMerchant
+        // Only repair the candidate's merchant if it was Unknown/UI-chrome AND the route/pickup screen
+        // yields a genuinely validated store name (never customer names or food items!).
+        val resolvedMerchant = if (!candidateMerchantValid) {
+            val routePickups = OfferParser.extractDoorDashRoutePickups(rawScreenText)
+            val newRouteStore = routePickups.firstOrNull { store ->
+                !active.merchantName.contains(store, ignoreCase = true)
+            }
+            val parsedScreenMerchant = offerParser.parse(rawScreenText, active.platform).merchantName
+                .takeIf { !OfferParser.isUiChromeLabel(it) && !OfferParser.isCustomerOrMenuItemLabel(it) }
+            newRouteStore ?: parsedScreenMerchant ?: candidate.merchantName
         } else {
             candidate.merchantName
         }
@@ -2004,6 +2110,7 @@ class LiveAutomationCoordinator(
         lowerScreenText: String
     ): OfferEntity {
         val needsRepair = OfferParser.isUiChromeLabel(active.merchantName) ||
+            OfferParser.isCustomerOrMenuItemLabel(active.merchantName) ||
             active.merchantName.firstOrNull()?.isLowerCase() == true
         if (!needsRepair) return active
 
@@ -2018,7 +2125,7 @@ class LiveAutomationCoordinator(
 
         val parsedScreen = offerParser.parse(rawScreenText, active.platform)
         val screenMerchant = parsedScreen.merchantName
-            .takeIf { !OfferParser.isUiChromeLabel(it) }
+            .takeIf { !OfferParser.isUiChromeLabel(it) && !OfferParser.isCustomerOrMenuItemLabel(it) }
             ?: return active
 
         val repaired = active.copy(
@@ -2029,6 +2136,7 @@ class LiveAutomationCoordinator(
         val stops = repository.getStopsForSession(active.id)
         val repairedStops = stops.map { stop ->
             if (OfferParser.isUiChromeLabel(stop.merchantName) ||
+                OfferParser.isCustomerOrMenuItemLabel(stop.merchantName) ||
                 stop.merchantName.firstOrNull()?.isLowerCase() == true ||
                 stop.merchantName.equals(active.merchantName, ignoreCase = true)
             ) {
@@ -2059,9 +2167,11 @@ class LiveAutomationCoordinator(
         val candidate = openOffers.firstOrNull { !it.isAddOn } ?: openOffers.firstOrNull() ?: return null
 
         val screenMerchant = rawScreenText?.let { offerParser.parse(it, platform).merchantName }
-            ?.takeIf { !OfferParser.isUiChromeLabel(it) }
+            ?.takeIf { !OfferParser.isUiChromeLabel(it) && !OfferParser.isCustomerOrMenuItemLabel(it) }
         val repairedMerchant = if (screenMerchant != null &&
-            (OfferParser.isUiChromeLabel(candidate.merchantName) || candidate.merchantName.firstOrNull()?.isLowerCase() == true)
+            (OfferParser.isUiChromeLabel(candidate.merchantName) ||
+                OfferParser.isCustomerOrMenuItemLabel(candidate.merchantName) ||
+                candidate.merchantName.firstOrNull()?.isLowerCase() == true)
         ) {
             screenMerchant
         } else {
@@ -2075,9 +2185,14 @@ class LiveAutomationCoordinator(
         )
         repository.updateOffer(promoted)
         if (repository.getStopsForSession(promoted.id).isEmpty()) {
+            val stopMerchants = promoted.merchantName
+                .split(" + ")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(promoted.merchantName) }
             val stops = stackedManager.createInitialStopsForSession(
                 parent = promoted,
-                stopMerchants = listOf(promoted.merchantName),
+                stopMerchants = stopMerchants,
                 customerLabels = (1..promoted.dropoffCount.coerceAtLeast(1)).map { "Customer $it" },
                 isMixedShoppingAndRestaurant = promoted.isMixedStack
             )
@@ -2117,7 +2232,7 @@ class LiveAutomationCoordinator(
                 // Never reconcile an offer that had a Decline confirmation tapped on it!
                 offer.confirmationDispatchedAt == null &&
                 offer.offeredPayout > 0.0 &&
-                (now - offer.createdAt) <= 3 * 3_600_000L
+                (now - offer.createdAt) <= 90 * 60_000L
         }
         if (candidates.isEmpty()) return null
 

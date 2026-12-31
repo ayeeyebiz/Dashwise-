@@ -1,13 +1,16 @@
 package com.example.dashwise.earnings
 
+import com.example.dashwise.data.db.DeliveryStopEntity
 import com.example.dashwise.data.db.EarningsAdjustmentEntity
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.model.OfferStatus
 import com.example.dashwise.model.ReportDateRange
+import com.example.dashwise.model.StopStatus
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 data class EarningsSummaryReport(
@@ -133,16 +136,40 @@ class EarningsReconciliationEngine {
         return adjustment.copy(reconciledOfferId = recognizedOfferId)
     }
 
+    fun computeLocalDayKey(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+        return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}-${timeZone.id}"
+    }
+
+    fun millisUntilNextLocalMidnight(
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        val nextMidnight = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 250)
+        }.timeInMillis
+        return (nextMidnight - nowMillis).coerceAtLeast(1_000L)
+    }
+
     fun computeDateBounds(
         range: ReportDateRange,
         nowMillis: Long = System.currentTimeMillis(),
         customStartMillis: Long? = null,
-        customEndMillis: Long? = null
+        customEndMillis: Long? = null,
+        timeZone: TimeZone = TimeZone.getDefault()
     ): Pair<Long, Long> {
         if (range == ReportDateRange.CUSTOM && customStartMillis != null && customEndMillis != null) {
             return minOf(customStartMillis, customEndMillis) to maxOf(customStartMillis, customEndMillis)
         }
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
         fun startOfDay(c: Calendar): Long = (c.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -204,7 +231,8 @@ class EarningsReconciliationEngine {
         includeSimulated: Boolean = true,
         gasPricePerGallon: Double? = null,
         vehicleMpg: Double? = null,
-        returnTravelPercent: Double = 0.0
+        returnTravelPercent: Double = 0.0,
+        allStops: List<DeliveryStopEntity> = emptyList()
     ): EarningsSummaryReport {
         // Primary ledger excludes linked accepted add-ons (already merged into parent session)
         val inRangeOffers = allOffers.filter { offer ->
@@ -243,7 +271,16 @@ class EarningsReconciliationEngine {
         }
         val estimatedNet = grossTotal - estimatedExpenses
 
-        val completedDeliveriesCount = completed.sumOf { it.dropoffCount.coerceAtLeast(1) }
+        val stopsBySession = if (allStops.isNotEmpty()) allStops.groupBy { it.sessionId } else emptyMap()
+        val completedDeliveriesCount = completed.sumOf { offer ->
+            val sessionStops = stopsBySession[offer.id]
+            if (!sessionStops.isNullOrEmpty()) {
+                val deliveredStops = sessionStops.count { it.status == StopStatus.DELIVERED }
+                if (deliveredStops > 0) deliveredStops else offer.dropoffCount.coerceAtLeast(1)
+            } else {
+                offer.dropoffCount.coerceAtLeast(1)
+            }
+        }
         val activeMinutes = completed.sumOf { it.actualMinutes ?: it.estimatedMinutes }
         val additionalTips = completed.sumOf { it.additionalTip }
 
