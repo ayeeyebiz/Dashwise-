@@ -5841,6 +5841,542 @@ class DashWiseRegressionTest {
             db.close()
         }
     }
+
+    @Test
+    fun testProShopperBannerFilteredAndRepaired() = runTest {
+        assertTrue(OfferParser.isUiChromeLabel("[icon] High pay for Pro Shoppers"))
+        assertTrue(OfferParser.isUiChromeLabel("High pay for Pro Shoppers"))
+        assertEquals("Food Lion", OfferParser.stripLeadingIconTag("[icon] Food Lion"))
+
+        val rawOffer = """
+            Decline
+            [icon] High pay for Pro Shoppers
+            Shop & Deliver
+            $9.15
+            2.8 mi total
+            18 min
+            Signature / ID required
+            Food Lion
+            Accept
+        """.trimIndent()
+        val parsed = parser.parse(rawOffer, DeliveryPlatform.DOORDASH)
+        assertEquals("Food Lion", parsed.merchantName)
+        assertTrue(parsed.isShopping)
+
+        val settingsStore = SettingsDataStore(context)
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val badActive = OfferEntity(
+            id = "pro_shopper_repair_1",
+            anonymousOrderId = "ORD-PS1",
+            fingerprint = "fp_ps1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "[icon] High pay for Pro Shoppers",
+            merchantLocationId = "doordash_icon_high_pay",
+            offeredPayout = 9.15,
+            listedMileage = 2.8,
+            estimatedMinutes = 18,
+            isShopping = true,
+            smartRating = 100,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 3.27,
+            estimatedHourly = 30.5,
+            estimatedExpense = 1.88,
+            estimatedProfit = 7.27,
+            status = OfferStatus.ACCEPTED,
+            createdAt = System.currentTimeMillis()
+        )
+        repository.upsertOffer(badActive)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = badActive,
+                stopMerchants = listOf("[icon] High pay for Pro Shoppers"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Start shopping\nFood Lion\n12 items\nArrived at store",
+                controls = listOf(CapturedControlNode("start_shop", "Start shopping", true, true)),
+                capturedAt = System.currentTimeMillis() + 5_000L
+            )
+        )
+        assertEquals("Food Lion", repository.getOfferById("pro_shopper_repair_1")?.merchantName)
+        assertEquals("Food Lion", repository.getStopsForSession("pro_shopper_repair_1").first().merchantName)
+    }
+
+    @Test
+    fun testCustomerNameExtractedFromDeliverByContactCard() = runTest {
+        val dropoffNavText = """
+            $26.40
+            This dash
+            Deliver by 5:30 PM
+            Jordan C
+            Call
+            Message
+            100 Example Drive
+            Anytown, VA 20001
+            Arrived
+        """.trimIndent()
+        val names = OfferParser.extractDoorDashCustomerNames(dropoffNavText)
+        assertEquals(listOf("Jordan C"), names)
+
+        val settingsStore = SettingsDataStore(context)
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val activeOffer = OfferEntity(
+            id = "cust_name_1",
+            anonymousOrderId = "ORD-CN1",
+            fingerprint = "fp_cn1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Kroger",
+            merchantLocationId = "doordash_kroger",
+            offeredPayout = 18.65,
+            listedMileage = 4.2,
+            estimatedMinutes = 24,
+            isShopping = true,
+            smartRating = 95,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 4.44,
+            estimatedHourly = 46.6,
+            estimatedExpense = 2.81,
+            estimatedProfit = 15.84,
+            status = OfferStatus.ACCEPTED,
+            createdAt = System.currentTimeMillis()
+        )
+        repository.upsertOffer(activeOffer)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = activeOffer,
+                stopMerchants = listOf("Kroger"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = dropoffNavText,
+                controls = listOf(CapturedControlNode("arrived_btn", "Arrived", true, true)),
+                capturedAt = System.currentTimeMillis() + 10_000L
+            )
+        )
+        assertEquals("Jordan C", repository.getStopsForSession("cust_name_1").first().customerLabel)
+        assertEquals("Kroger", repository.getStopsForSession("cust_name_1").first().merchantName)
+    }
+
+    @Test
+    fun testDoorDashCompletesAndReconcilesOnDashPausedViaThisDashDelta() = runTest {
+        assertEquals(26.40, DoorDashAdapter.extractThisDashTotal("$26.40\nThis dash") ?: 0.0, 0.001)
+        assertEquals(45.05, DoorDashAdapter.extractThisDashTotal("$45.05 This dash") ?: 0.0, 0.001)
+
+        val now = System.currentTimeMillis()
+        val settingsStore = SettingsDataStore(context)
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val activeOffer = OfferEntity(
+            id = "dash_paused_comp_1",
+            anonymousOrderId = "ORD-DP1",
+            fingerprint = "fp_dp1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Kroger",
+            merchantLocationId = "doordash_kroger",
+            offeredPayout = 18.65,
+            listedMileage = 4.2,
+            estimatedMinutes = 24,
+            isShopping = true,
+            smartRating = 95,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 4.44,
+            estimatedHourly = 46.6,
+            estimatedExpense = 2.81,
+            estimatedProfit = 15.84,
+            status = OfferStatus.ACCEPTED,
+            createdAt = now
+        )
+        repository.upsertOffer(activeOffer)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = activeOffer,
+                stopMerchants = listOf("Kroger"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+
+        // 1. Active delivery screen records baseline $26.40 This dash
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$26.40\nThis dash\nDeliver by 5:30 PM\nJordan C\nCall\nMessage\n100 Example Drive\nArrived",
+                controls = listOf(CapturedControlNode("arrived_btn", "Arrived", true, true)),
+                capturedAt = now + 5_000L
+            )
+        )
+
+        // 2. DoorDash jumps straight to Dash paused with $45.05 This dash (+$18.65)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$45.05\nThis dash\nDash paused\nEnds at 6:04 PM\nZone offer wait\n1–2 min\nResume\nEnd",
+                controls = listOf(
+                    CapturedControlNode("resume_btn", "Resume", true, true),
+                    CapturedControlNode("end_btn", "End", true, true)
+                ),
+                capturedAt = now + 12 * 60_000L
+            )
+        )
+
+        val completed = repository.getOfferById("dash_paused_comp_1")
+        assertNotNull(completed)
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, completed!!.status)
+        assertEquals(18.65, completed.effectivePayout, 0.01)
+        assertNull(repository.getActiveDeliverySession())
+        assertEquals(StopStatus.DELIVERED, repository.getStopsForSession("dash_paused_comp_1").first().status)
+        assertEquals("Jordan C", repository.getStopsForSession("dash_paused_comp_1").first().customerLabel)
+
+        // 3. Recovery path: brief "Looking for offers" auto-cancels before "Dash paused" shows +$12.50 delta
+        val recoveryOffer = activeOffer.copy(
+            id = "idle_recov_1",
+            anonymousOrderId = "ORD-IR1",
+            fingerprint = "fp_ir1",
+            merchantName = "Chipotle",
+            offeredPayout = 12.50,
+            status = OfferStatus.ACCEPTED,
+            createdAt = now + 20 * 60_000L,
+            outcomeVerifiedAt = now + 20 * 60_000L
+        )
+        repository.upsertOffer(recoveryOffer)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = recoveryOffer,
+                stopMerchants = listOf("Chipotle"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+        // Record baseline $45.05
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$45.05\nThis dash\nConfirm pickup\nChipotle",
+                controls = emptyList(),
+                capturedAt = now + 21 * 60_000L
+            )
+        )
+        // Brief idle flash without updated pill yet -> AUTO_CANCELED_IDLE
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers",
+                controls = emptyList(),
+                capturedAt = now + 22 * 60_000L
+            )
+        )
+        assertEquals(OfferStatus.CANCELED, repository.getOfferById("idle_recov_1")?.status)
+        // Next frame: Dash paused shows $57.55 This dash (+$12.50!) -> recovers to EARNINGS_RECONCILED
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$57.55\nThis dash\nDash paused\nEnds at 6:30 PM\nResume\nEnd",
+                controls = emptyList(),
+                capturedAt = now + 22 * 60_000L + 5_000L
+            )
+        )
+        val recovered = repository.getOfferById("idle_recov_1")
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, recovered!!.status)
+        assertEquals(12.50, recovered.effectivePayout, 0.01)
+        assertEquals(StopStatus.DELIVERED, repository.getStopsForSession("idle_recov_1").first().status)
+    }
+
+    @Test
+    fun testPickedUpOrderIgnoresBriefIdleFlashAndStillReconciles() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        val pickedUpOffer = OfferEntity(
+            id = "picked_up_guard_1",
+            anonymousOrderId = "ORD-PG1",
+            fingerprint = "fp_pg1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Food Lion",
+            merchantLocationId = "loc_fl_pg1",
+            offeredPayout = 14.25,
+            listedMileage = 3.8,
+            estimatedMinutes = 20,
+            smartRating = 91,
+            ratingCategory = RatingCategory.EXCELLENT,
+            dollarsPerMile = 3.75,
+            estimatedHourly = 42.75,
+            estimatedExpense = 2.55,
+            estimatedProfit = 11.70,
+            status = OfferStatus.PICKUP_COMPLETED,
+            createdAt = now,
+            outcomeVerifiedAt = now
+        )
+        repository.upsertOffer(pickedUpOffer)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = pickedUpOffer,
+                stopMerchants = listOf("Food Lion"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+
+        // Baseline "$20.00 This dash" observed during delivery
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$20.00\nThis dash\nDeliver by 5:15 PM\nAlex R\nCall\nMessage\nArrived",
+                controls = emptyList(),
+                capturedAt = now + 10 * 60_000L
+            )
+        )
+
+        // Brief "Looking for offers" flash 12 minutes after accept must NOT cancel a picked-up order
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers\nHotspots nearby",
+                controls = emptyList(),
+                capturedAt = now + 12 * 60_000L
+            )
+        )
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById("picked_up_guard_1")?.status)
+        assertNotNull(repository.getActiveDeliverySession())
+
+        // Still not canceled 30s later; then Dash paused arrives with +$14.25 delta -> completes cleanly
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers",
+                controls = emptyList(),
+                capturedAt = now + 12 * 60_000L + 30_000L
+            )
+        )
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById("picked_up_guard_1")?.status)
+
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "$34.25\nThis dash\nDash paused\nResume\nEnd",
+                controls = emptyList(),
+                capturedAt = now + 12 * 60_000L + 40_000L
+            )
+        )
+        val completed = repository.getOfferById("picked_up_guard_1")
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, completed?.status)
+        assertEquals(14.25, completed?.effectivePayout ?: 0.0, 0.01)
+
+        // Sustained idle screen (>= 90s) DOES safely clear a picked-up order if no payout delta ever arrives
+        val stuckOffer = pickedUpOffer.copy(
+            id = "picked_up_stuck_1",
+            anonymousOrderId = "ORD-PS1",
+            fingerprint = "fp_ps1",
+            status = OfferStatus.PICKUP_COMPLETED,
+            createdAt = now + 20 * 60_000L,
+            outcomeVerifiedAt = now + 20 * 60_000L
+        )
+        repository.upsertOffer(stuckOffer)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers",
+                controls = emptyList(),
+                capturedAt = now + 25 * 60_000L
+            )
+        )
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById("picked_up_stuck_1")?.status)
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers",
+                controls = emptyList(),
+                capturedAt = now + 25 * 60_000L + 95_000L
+            )
+        )
+        assertEquals(OfferStatus.CANCELED, repository.getOfferById("picked_up_stuck_1")?.status)
+    }
+
+    @Test
+    fun testPreTapAbortResolvesToAssumedDeclinedOrAccepted() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val profile = RuleProfileEntity(
+            id = "p_pretap",
+            name = "Test",
+            autoAcceptEnabled = true,
+            autoDeclineEnabled = true
+        )
+
+        val offer = OfferEntity(
+            id = "pretap_dec_1",
+            anonymousOrderId = "ORD-PT1",
+            fingerprint = "fp_pt1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Wingstop",
+            merchantLocationId = "loc_ws_pt1",
+            offeredPayout = 5.00,
+            listedMileage = 6.2,
+            estimatedMinutes = 22,
+            smartRating = 41,
+            ratingCategory = RatingCategory.REJECT,
+            dollarsPerMile = 0.81,
+            estimatedHourly = 13.64,
+            estimatedExpense = 4.15,
+            estimatedProfit = 0.85,
+            status = OfferStatus.OFFER_VERIFIED,
+            createdAt = now
+        )
+        repository.upsertOffer(offer)
+        val overlay = com.example.dashwise.ui.LiveOfferOverlayState(
+            offer = offer,
+            parsed = parser.parse("DoorDash\nWingstop\n$5.00\n6.2 mi\n22 min\nAccept\nDecline"),
+            rating = ratingEngine.evaluate(
+                SmartRatingInput(offeredPayout = 5.00, listedMileage = 6.2, estimatedMinutes = 22),
+                profile
+            ),
+            ruleEvaluation = com.example.dashwise.rules.RuleEvaluationResult(
+                recommendedAction = AutomationDecisionAction.AUTO_DECLINE,
+                passedHardLimits = false,
+                passedAcceptRules = false,
+                triggeredDeclineRule = true,
+                decisionLabel = "Decline",
+                reasons = listOf("Below target")
+            ),
+            isPendingAutomation = true,
+            pendingAction = AutomationDecisionAction.AUTO_DECLINE
+        )
+        val preTapAbortDecline = com.example.dashwise.automation.AutomationExecutionResult(
+            finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+            resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+            decisionRequestedAt = now,
+            nativeTapDispatchedAt = null,
+            confirmationDispatchedAt = null,
+            outcomeVerifiedAt = null,
+            dispatchCount = 0,
+            timelineEvents = listOf("PRE_TAP_ABORT" to "Foreground window unavailable"),
+            reason = "Foreground window unavailable"
+        )
+        coordinator.handleAutomationOutcome(overlay, preTapAbortDecline, AutomationDecisionAction.AUTO_DECLINE)
+        assertEquals(OfferStatus.DECLINED, repository.getOfferById("pretap_dec_1")?.status)
+        assertTrue(repository.getEventsForOffer("pretap_dec_1").any { it.eventType == "DECLINED_ASSUMED" })
+
+        val acceptOffer = offer.copy(
+            id = "pretap_acc_1",
+            anonymousOrderId = "ORD-PT2",
+            fingerprint = "fp_pt2",
+            status = OfferStatus.OFFER_VERIFIED
+        )
+        repository.upsertOffer(acceptOffer)
+        val acceptOverlay = overlay.copy(
+            offer = acceptOffer,
+            ruleEvaluation = overlay.ruleEvaluation.copy(
+                recommendedAction = AutomationDecisionAction.AUTO_ACCEPT,
+                passedHardLimits = true,
+                passedAcceptRules = true,
+                triggeredDeclineRule = false,
+                decisionLabel = "Accept",
+                reasons = emptyList()
+            ),
+            pendingAction = AutomationDecisionAction.AUTO_ACCEPT
+        )
+        coordinator.handleAutomationOutcome(acceptOverlay, preTapAbortDecline, AutomationDecisionAction.AUTO_ACCEPT)
+        assertEquals(OfferStatus.ACCEPTED, repository.getOfferById("pretap_acc_1")?.status)
+        assertTrue(repository.getEventsForOffer("pretap_acc_1").any { it.eventType == "ACCEPTED_ASSUMED" })
+    }
 }
 
 

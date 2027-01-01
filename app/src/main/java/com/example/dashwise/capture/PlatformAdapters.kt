@@ -194,6 +194,24 @@ class DoorDashAdapter : PlatformAdapter {
         )
         private val BASE_PAY_REGEX = Regex("""base\s+pay\D{0,16}\$\s*(\d{1,4}(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
         private val TIPS_SECTION_MONEY_REGEX = Regex("""\$\s*(\d{1,4}(?:\.\d{1,2})?)""")
+        private val THIS_DASH_PILL_REGEX = Regex(
+            """\$\s*(\d{1,4}\.\d{2})\s*(?:\n|\s)+this\s+dash\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val THIS_DASH_LABEL_FIRST_REGEX = Regex(
+            """this\s+dash(?:\s+so\s+far)?[\s:\-\n]*\$\s*(\d{1,4}\.\d{2})""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun extractThisDashTotal(rawText: String): Double? {
+            THIS_DASH_PILL_REGEX.find(rawText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let {
+                if (it in 0.0..5000.0) return it
+            }
+            THIS_DASH_LABEL_FIRST_REGEX.find(rawText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let {
+                if (it in 0.0..5000.0) return it
+            }
+            return null
+        }
     }
 
     override fun isOfferScreen(snapshot: CapturedScreenSnapshot): Boolean {

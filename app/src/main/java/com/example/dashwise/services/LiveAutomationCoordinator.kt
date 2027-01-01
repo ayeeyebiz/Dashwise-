@@ -193,6 +193,16 @@ class LiveAutomationCoordinator(
     private var lastTapBlockedAtMs: Long = 0L
 
     private val recentlyRegisteredOfferKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val activeDashBaselineBySessionId = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    private val firstIdleSeenAtBySessionId = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastObservedDoorDashTotal: Double? = null
+    @Volatile
+    private var lastIdleCanceledSessionId: String? = null
+    @Volatile
+    private var lastIdleCanceledBaseline: Double? = null
+    @Volatile
+    private var lastIdleCanceledAtMs: Long = 0L
 
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
@@ -203,6 +213,7 @@ class LiveAutomationCoordinator(
         private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
         private const val SUMMARY_RECONCILE_COOLDOWN_MS = 45_000L
         private const val IDLE_CANCEL_GRACE_MS = 30_000L
+        private const val PICKED_UP_IDLE_CANCEL_CONFIRM_MS = 90_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
         private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned|trip earnings|delivery earnings|your earnings)\D{0,18}\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
@@ -977,6 +988,12 @@ class LiveAutomationCoordinator(
                         explicitAddOnHint = adapter.isAddOnScreen(workingSnapshot)
                     )
                 }
+            }
+        }
+
+        if (platform == DeliveryPlatform.DOORDASH) {
+            com.example.dashwise.capture.DoorDashAdapter.extractThisDashTotal(workingSnapshot.screenText)?.let { dashTotal ->
+                lastObservedDoorDashTotal = dashTotal
             }
         }
 
@@ -1973,12 +1990,28 @@ class LiveAutomationCoordinator(
         }
 
         val now = snapshot.capturedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val currentThisDash = if (adapter.platform == DeliveryPlatform.DOORDASH) {
+            com.example.dashwise.capture.DoorDashAdapter.extractThisDashTotal(snapshot.screenText)
+        } else {
+            null
+        }
+        val isDashPausedScreen = adapter.platform == DeliveryPlatform.DOORDASH &&
+            lower.contains("dash paused") &&
+            (lower.contains("resume") || lower.contains("ends at") || lower.contains("end"))
 
         // 0. Post-delivery Earnings Summary screen (e.g. DoorDash "This dash so far / This offer $14.25 / Continue dashing")
         // Reconcile and complete the EXISTING order card in place — never create a duplicate offer,
         // and never reconcile a 2nd/3rd unrelated order while lingering on the same summary screen!
         if (adapter.isEarningsSummaryScreen(snapshot)) {
-            val verifiedOfferPayout = adapter.extractCompletedOfferPayout(snapshot)
+            val activeForBaseline = repository.getActiveDeliverySession()?.takeIf { it.platform == adapter.platform }
+            val baselineForSummary = activeForBaseline?.let { activeDashBaselineBySessionId[it.id] } ?: lastObservedDoorDashTotal
+            val dashDeltaPayout = if (currentThisDash != null && baselineForSummary != null) {
+                val delta = kotlin.math.round((currentThisDash - baselineForSummary) * 100.0) / 100.0
+                delta.takeIf { it in 1.0..350.0 }
+            } else {
+                null
+            }
+            val verifiedOfferPayout = adapter.extractCompletedOfferPayout(snapshot) ?: dashDeltaPayout
             val summaryPayoutKey = "${adapter.platform.name}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
             val recentlyReconciledSameSummary = summaryPayoutKey == lastReconciledSummaryKey &&
                 (now - lastReconciledSummaryAtMs) in 0L..SUMMARY_RECONCILE_COOLDOWN_MS &&
@@ -1996,13 +2029,22 @@ class LiveAutomationCoordinator(
                         lastLifecycleSignature = summarySig
                         lastReconciledSummaryKey = summaryPayoutKey
                         lastReconciledSummaryAtMs = now
+                        activeDashBaselineBySessionId.remove(target.id)
+                        if (lastIdleCanceledSessionId == target.id) {
+                            lastIdleCanceledSessionId = null
+                            lastIdleCanceledBaseline = null
+                        }
                         completeAndReconcileWholeSessionFromSummary(
                             target = target,
                             verifiedPayout = verifiedOfferPayout,
-                            capturedAt = now
+                            capturedAt = now,
+                            reopenCanceledStops = target.status == OfferStatus.CANCELED
                         )
                     }
                 }
+            }
+            if (currentThisDash != null) {
+                lastObservedDoorDashTotal = currentThisDash
             }
             hideVisualOverlayOnly()
             return
@@ -2011,10 +2053,62 @@ class LiveAutomationCoordinator(
         // Attach/promote a recently captured DoorDash/Uber offer if the driver accepted it directly in the platform app
         var active = repository.getActiveDeliverySession()
 
+        // 0a. Corroborate completion when DoorDash moves straight to "Dash paused" or idle search
+        // and the top "This dash" pill increases by the active delivery's payout (e.g. $26.40 -> $45.05 = +$18.65).
+        val isPostDeliveryReturnScreen = isDashPausedScreen || adapter.isIdleSearchingScreen(snapshot)
+        if (adapter.platform == DeliveryPlatform.DOORDASH && isPostDeliveryReturnScreen && currentThisDash != null) {
+            if (active != null && active.platform == DeliveryPlatform.DOORDASH) {
+                val baseline = activeDashBaselineBySessionId[active.id] ?: lastObservedDoorDashTotal
+                if (baseline != null) {
+                    val delta = kotlin.math.round((currentThisDash - baseline) * 100.0) / 100.0
+                    if (delta >= 1.0 && delta <= 350.0 && delta >= (active.offeredPayout - 0.05)) {
+                        activeDashBaselineBySessionId.remove(active.id)
+                        firstIdleSeenAtBySessionId.remove(active.id)
+                        lastObservedDoorDashTotal = currentThisDash
+                        completeAndReconcileWholeSessionFromSummary(
+                            target = active,
+                            verifiedPayout = delta,
+                            capturedAt = now
+                        )
+                        hideVisualOverlayOnly()
+                        return
+                    }
+                }
+            } else if (active == null &&
+                lastIdleCanceledSessionId != null &&
+                lastIdleCanceledBaseline != null &&
+                (now - lastIdleCanceledAtMs) in 0L..(15 * 60_000L)
+            ) {
+                val delta = kotlin.math.round((currentThisDash - lastIdleCanceledBaseline!!) * 100.0) / 100.0
+                val idleCanceled = repository.getOfferById(lastIdleCanceledSessionId!!)
+                if (idleCanceled != null &&
+                    idleCanceled.platform == DeliveryPlatform.DOORDASH &&
+                    idleCanceled.status == OfferStatus.CANCELED &&
+                    idleCanceled.confirmationDispatchedAt == null &&
+                    delta >= 1.0 && delta <= 350.0 &&
+                    delta >= (idleCanceled.offeredPayout - 0.05)
+                ) {
+                    lastIdleCanceledSessionId = null
+                    lastIdleCanceledBaseline = null
+                    lastObservedDoorDashTotal = currentThisDash
+                    completeAndReconcileWholeSessionFromSummary(
+                        target = idleCanceled,
+                        verifiedPayout = delta,
+                        capturedAt = now,
+                        reopenCanceledStops = true
+                    )
+                    hideVisualOverlayOnly()
+                    return
+                }
+            }
+        }
+
         // 0b. Detect explicit order cancellation / unassign or return to idle offer search
         // so canceled single or stacked orders never stay active and swallow the next offer!
         if (active != null && active.platform == adapter.platform) {
             if (adapter.isUnassignedOrCanceledScreen(snapshot)) {
+                activeDashBaselineBySessionId.remove(active.id)
+                firstIdleSeenAtBySessionId.remove(active.id)
                 cancelActiveSession(
                     session = active,
                     reason = "Order unassigned or canceled in ${adapter.platform.displayName}",
@@ -2024,16 +2118,44 @@ class LiveAutomationCoordinator(
                 hideAllOverlays()
                 return
             }
-            val sessionStartedAt = active.outcomeVerifiedAt ?: active.createdAt
-            if (adapter.isIdleSearchingScreen(snapshot) &&
-                (now - sessionStartedAt) >= IDLE_CANCEL_GRACE_MS
-            ) {
-                cancelActiveSession(
-                    session = active,
-                    reason = "Returned to idle offer search in ${adapter.platform.displayName} — cleared active delivery",
-                    eventType = "AUTO_CANCELED_IDLE",
-                    now = now
-                )
+            val isIdleScreen = adapter.isIdleSearchingScreen(snapshot)
+            if (!isIdleScreen) {
+                firstIdleSeenAtBySessionId.remove(active.id)
+            } else {
+                val sessionStartedAt = active.outcomeVerifiedAt ?: active.createdAt
+                val isPickedUpOrInTransit = active.status == OfferStatus.PICKUP_COMPLETED ||
+                    active.status == OfferStatus.TRAVELING_TO_CUSTOMER ||
+                    active.status == OfferStatus.ARRIVED_AT_CUSTOMER ||
+                    active.status == OfferStatus.DROPOFF_VERIFICATION
+                val shouldCancelForIdle = if (isPickedUpOrInTransit) {
+                    val firstIdleAt = firstIdleSeenAtBySessionId.putIfAbsent(active.id, now) ?: now
+                    (now - firstIdleAt) >= PICKED_UP_IDLE_CANCEL_CONFIRM_MS
+                } else {
+                    (now - sessionStartedAt) >= IDLE_CANCEL_GRACE_MS
+                }
+                if (shouldCancelForIdle) {
+                    if (adapter.platform == DeliveryPlatform.DOORDASH) {
+                        lastIdleCanceledSessionId = active.id
+                        lastIdleCanceledBaseline = activeDashBaselineBySessionId[active.id] ?: lastObservedDoorDashTotal
+                        lastIdleCanceledAtMs = now
+                    }
+                    activeDashBaselineBySessionId.remove(active.id)
+                    firstIdleSeenAtBySessionId.remove(active.id)
+                    cancelActiveSession(
+                        session = active,
+                        reason = "Returned to idle offer search in ${adapter.platform.displayName} — cleared active delivery",
+                        eventType = "AUTO_CANCELED_IDLE",
+                        now = now
+                    )
+                    if (currentThisDash != null) {
+                        lastObservedDoorDashTotal = currentThisDash
+                    }
+                    hideVisualOverlayOnly()
+                    return
+                }
+                if (currentThisDash != null) {
+                    lastObservedDoorDashTotal = currentThisDash
+                }
                 hideVisualOverlayOnly()
                 return
             }
@@ -2043,7 +2165,13 @@ class LiveAutomationCoordinator(
             OfferParser.extractDoorDashRouteDropoffCount(snapshot.screenText) > 0 ||
                 OfferParser.extractDoorDashRoutePickups(snapshot.screenText).isNotEmpty()
             )
+        val hasDeliverByContactCard = adapter.platform == DeliveryPlatform.DOORDASH && (
+            (lower.contains("deliver by") && (lower.contains("call") || lower.contains("message") || lower.contains("arrived"))) ||
+                ((lower.contains("call") && lower.contains("message")) &&
+                    (lower.contains("arrived") || lower.contains("leave at door") || lower.contains("hand it to me")))
+            )
         val isActiveDeliveryScreen = hasRouteEntries ||
+            hasDeliverByContactCard ||
             lower.contains("waiting for order") ||
             lower.contains("confirm pickup") ||
             lower.contains("pick up order") ||
@@ -2102,6 +2230,12 @@ class LiveAutomationCoordinator(
             active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
             active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
             attachCustomerNamesToActiveStops(active, snapshot.screenText)
+        }
+        if (currentThisDash != null && !isDashPausedScreen) {
+            if (active != null && active.platform == DeliveryPlatform.DOORDASH) {
+                activeDashBaselineBySessionId.putIfAbsent(active.id, currentThisDash)
+            }
+            lastObservedDoorDashTotal = currentThisDash
         }
         val activeSession = active ?: return
         if (isActiveDeliveryScreen && activeSession.platform == adapter.platform) {
@@ -2575,6 +2709,9 @@ class LiveAutomationCoordinator(
             lowerScreenText.contains("store notes") ||
             lowerScreenText.contains("confirm pickup") ||
             lowerScreenText.contains("waiting for order") ||
+            lowerScreenText.contains("start shopping") ||
+            lowerScreenText.contains("start shop") ||
+            lowerScreenText.contains("shopping list") ||
             lowerScreenText.contains("arrived")
         if (!isPickupScreen) return active
 
@@ -2729,7 +2866,8 @@ class LiveAutomationCoordinator(
     private suspend fun completeAndReconcileWholeSessionFromSummary(
         target: OfferEntity,
         verifiedPayout: Double?,
-        capturedAt: Long
+        capturedAt: Long,
+        reopenCanceledStops: Boolean = false
     ) {
         var stops = repository.getStopsForSession(target.id)
         if (stops.isEmpty()) {
@@ -2742,8 +2880,22 @@ class LiveAutomationCoordinator(
             repository.upsertStops(stops)
         }
 
-        var currentParent = target
-        var currentStops = stops
+        var currentParent = if (reopenCanceledStops && target.status == OfferStatus.CANCELED) {
+            target.copy(status = OfferStatus.ACCEPTED)
+        } else {
+            target
+        }
+        var currentStops = if (reopenCanceledStops) {
+            stops.map { stop ->
+                if (stop.status == com.example.dashwise.model.StopStatus.CANCELED) {
+                    stop.copy(status = com.example.dashwise.model.StopStatus.IN_PROGRESS)
+                } else {
+                    stop
+                }
+            }
+        } else {
+            stops
+        }
         for (stop in currentStops.filter { !it.status.isTerminal() }) {
             val update = stackedManager.markStopDelivered(
                 parent = currentParent,

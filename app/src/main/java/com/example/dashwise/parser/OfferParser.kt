@@ -227,15 +227,29 @@ class OfferParser {
             "coffee mug", "home", "navigate up", "go back", "cancel", "confirm", "dismiss",
             "submit", "continue", "next", "ok", "okay", "yes", "no", "expand", "collapse",
             "drag handle", "bottom sheet", "start pickup", "your route", "in progress",
-            "current dash", "pause after last stop", "add time", "mapbox", "stops remaining"
+            "current dash", "pause after last stop", "add time", "mapbox", "stops remaining",
+            "call", "message", "resume", "end", "dash paused", "zone offer wait",
+            "[icon]", "high pay for pro shoppers", "high pay for pro shopper", "high pay",
+            "high-paying offer", "high paying", "pro shoppers", "pro shopper",
+            "pro shopper bonus", "pro shopper pay", "top shopper", "preferred shopper",
+            "signature required", "id required", "alcohol delivery"
         )
 
+        private val LEADING_ICON_TAG_REGEX = Regex("""^\s*\[icon\]\s*""", RegexOption.IGNORE_CASE)
+        private val DELIVER_BY_LINE_REGEX = Regex("""^deliver\s+by\b""", RegexOption.IGNORE_CASE)
+
+        fun stripLeadingIconTag(raw: String): String =
+            raw.replace(LEADING_ICON_TAG_REGEX, "").trim()
+
         fun isUiChromeLabel(candidate: String): Boolean {
-            val lower = candidate.trim().lowercase(Locale.US)
-            if (lower.isEmpty() || lower == "unknown merchant") return true
+            val rawLower = candidate.trim().lowercase(Locale.US)
+            if (rawLower.isEmpty() || rawLower == "unknown merchant") return true
+            val stripped = stripLeadingIconTag(candidate).lowercase(Locale.US)
+            if (stripped.isEmpty() || stripped == "unknown merchant") return true
             return UI_CHROME_LABELS.any { tok ->
-                lower == tok || lower.startsWith("$tok ") || lower.startsWith("$tok:") || lower.startsWith("$tok,")
-            }
+                rawLower == tok || rawLower.startsWith("$tok ") || rawLower.startsWith("$tok:") || rawLower.startsWith("$tok,") ||
+                    stripped == tok || stripped.startsWith("$tok ") || stripped.startsWith("$tok:") || stripped.startsWith("$tok,")
+            } || stripped.contains("high pay for pro shopper") || stripped.contains("pro shoppers")
         }
 
         fun isCustomerOrMenuItemLabel(candidate: String): Boolean {
@@ -388,6 +402,38 @@ class OfferParser {
                     if (PICKUP_ITEM_COUNT_LINE_REGEX.containsMatchIn(lines[i])) {
                         val prev = lines.getOrNull(i - 1)?.trim().orEmpty()
                         if (isSafeCustomerNameCandidate(prev) && CUSTOMER_INITIAL_NAME_REGEX.matches(prev)) {
+                            names.add(prev)
+                        }
+                    }
+                }
+            }
+
+            // 3. Active delivery navigation card ("Deliver by 5:30 PM" -> "Whitley C" -> "Call" / "Message")
+            val hasDropoffContactBar = (lowerAll.contains("call") && lowerAll.contains("message")) &&
+                (lowerAll.contains("deliver by") ||
+                    lowerAll.contains("arrived") ||
+                    lowerAll.contains("leave at door") ||
+                    lowerAll.contains("hand it to me") ||
+                    lowerAll.contains("meet at door") ||
+                    lowerAll.contains("complete delivery"))
+            if (lowerAll.contains("deliver by") || hasDropoffContactBar) {
+                for (i in lines.indices) {
+                    if (DELIVER_BY_LINE_REGEX.containsMatchIn(lines[i])) {
+                        for (offset in 1..2) {
+                            val next = lines.getOrNull(i + offset)?.trim().orEmpty()
+                            if (next.isEmpty()) continue
+                            val nextLower = next.lowercase(Locale.US)
+                            if (nextLower == "call" || nextLower == "message") break
+                            if (isSafeCustomerNameCandidate(next)) {
+                                names.add(next)
+                                break
+                            }
+                        }
+                    }
+                    val lineLower = lines[i].lowercase(Locale.US)
+                    if (hasDropoffContactBar && (lineLower == "call" || lineLower == "call customer" || lineLower == "message")) {
+                        val prev = lines.getOrNull(i - 1)?.trim().orEmpty()
+                        if (isSafeCustomerNameCandidate(prev)) {
                             names.add(prev)
                         }
                     }
@@ -1044,7 +1090,9 @@ class OfferParser {
             "guaranteed", "guaranteed (incl. tip)", "incl. tip", "incl. tips", "includes expected tip",
             "expected tip", "est. tip", "total will be higher", "leave at door", "hand it to me",
             "exclusive", "trip radar", "match", "i'm interested", "im interested", "tap to accept", "package", "delivery", "connect",
-            "opportunity", "high paying offer", "priority access", "top dasher", "platinum", "gold", "silver",
+            "opportunity", "high paying offer", "high pay for pro shoppers", "high pay",
+            "pro shoppers", "pro shopper", "priority access", "top dasher", "platinum", "gold", "silver",
+            "[icon]",
             "google map", "google maps", "map", "my location", "zoom in", "zoom out",
             "review your order", "available orders", "open metro", "my orders",
             "offered orders", "claim", "claim order", "claim bundle", "claim offer", "claimed", "prepaid",
@@ -1069,13 +1117,14 @@ class OfferParser {
         ) + UI_CHROME_LABELS
 
         val indexedCandidates = lines.mapIndexedNotNull { idx, line ->
-            val trimmed = line.trim()
+            val trimmed = stripLeadingIconTag(line.trim())
             val lower = trimmed.lowercase(Locale.US)
             val isKnownHint = KNOWN_MERCHANT_HINTS.any { hint -> lower.contains(hint) } && !isCustomerOrMenuItemLabel(trimmed)
             // Filter out cropped left-edge Google Map OCR fragments (e.g., "sterfield", "due Av") that start lowercase
             val isCroppedLowercaseFragment = trimmed.firstOrNull()?.isLowerCase() == true && !isKnownHint
             val keep = !trimmed.endsWith("?") &&
                 !isCroppedLowercaseFragment &&
+                !isUiChromeLabel(trimmed) &&
                 !isCustomerOrMenuItemLabel(trimmed) &&
                 !MONEY_REGEX.containsMatchIn(trimmed) &&
                 !MILES_REGEX.containsMatchIn(trimmed) &&
