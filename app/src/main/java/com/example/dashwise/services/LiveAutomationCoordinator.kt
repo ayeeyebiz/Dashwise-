@@ -181,6 +181,12 @@ class LiveAutomationCoordinator(
     @Volatile
     private var pendingShiptPreviewAtMs: Long = 0L
 
+    @Volatile
+    private var lastTapBlockedMessage: String? = null
+
+    @Volatile
+    private var lastTapBlockedAtMs: Long = 0L
+
     private val recentlyRegisteredOfferKeys = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     companion object {
@@ -251,6 +257,14 @@ class LiveAutomationCoordinator(
 
     fun clearStatusEvent() {
         _statusEvent.value = null
+    }
+
+    fun onTapBlockedByFloatingWindow(controlLabel: String) {
+        val label = controlLabel.trim().ifEmpty { "button" }
+        val msg = "Floating video window is blocking '$label' — drag it aside so DashWise can tap it"
+        lastTapBlockedMessage = msg
+        lastTapBlockedAtMs = System.currentTimeMillis()
+        _statusEvent.value = msg
     }
 
     fun hideVisualOverlayOnly() {
@@ -1577,7 +1591,15 @@ class LiveAutomationCoordinator(
                     )
                 )
                 hideAllOverlays()
-                _statusEvent.value = result.reason
+                val blockedMsg = lastTapBlockedMessage?.takeIf {
+                    System.currentTimeMillis() - lastTapBlockedAtMs <= 8_000L
+                }
+                if (blockedMsg != null) {
+                    lastTapBlockedMessage = null
+                    _statusEvent.value = blockedMsg
+                } else {
+                    _statusEvent.value = result.reason
+                }
             }
         }
     }

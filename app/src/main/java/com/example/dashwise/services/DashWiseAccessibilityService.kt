@@ -4,6 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -81,7 +84,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     private data class WindowEntry(
         val window: AccessibilityWindowInfo,
         val root: AccessibilityNodeInfo,
-        val packageName: String
+        val packageName: String,
+        val bounds: FloatingWindowOcclusionResolver.ScreenBox,
+        val isPip: Boolean,
+        val windowType: Int,
+        val layer: Int
     )
 
     private val accessibilityExecutor = Executors.newSingleThreadExecutor { r ->
@@ -181,31 +188,42 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
         val windowEntries = snapshotWindowsOnce()
         val activeWindow = windowEntries.firstOrNull { it.window.isActive }
-        val activeLayer = activeWindow?.window?.layer ?: 0
+        val activeLayer = activeWindow?.layer ?: 0
         val activeRoot = activeWindow?.root ?: runCatching { rootInActiveWindow }.getOrNull()
         val activeWindowPkg = activeWindow?.packageName ?: activeRoot?.packageName?.toString()
+        val (screenW, screenH) = getDisplayDimensions()
 
         val overlayPkg = findVisiblePlatformOverlayPackage(windowEntries, activeLayer, activeWindowPkg)
         val activeIsSupported = activeWindowPkg != null && activeWindowPkg in SUPPORTED_PACKAGES
+        val activeIsFloatingForeign = activeWindow != null &&
+            activeWindow.packageName !in SUPPORTED_PACKAGES &&
+            !isFullscreenForeignApp(activeWindow, screenW, screenH)
+        val fallbackVisibleSupportedPkg = if (activeIsFloatingForeign || activeWindow == null) {
+            windowEntries
+                .filter { it.packageName in SUPPORTED_PACKAGES }
+                .maxByOrNull { it.layer }
+                ?.packageName
+        } else {
+            null
+        }
         val eventPkg = signal.eventPkg
         val pkg = when {
-            // Prioritize a substantial floating platform offer overlay (e.g. Uber Driver "Appear on top" card)
-            // even when another delivery app like DoorDash is underneath in the foreground
+            // Prioritize a substantial floating platform offer overlay even when another app is underneath
             overlayPkg != null -> overlayPkg
             eventPkg != null && eventPkg in SUPPORTED_PACKAGES -> eventPkg
             activeIsSupported -> activeWindowPkg
+            // Keep tracking DoorDash/Shipt even when a floating video/PiP window (e.g. Sling) temporarily holds focus
+            fallbackVisibleSupportedPkg != null -> fallbackVisibleSupportedPkg
             else -> eventPkg ?: activeWindowPkg
         } ?: return
 
-        // Hide floating overlay only if user truly left all supported delivery platform windows
+        // Hide floating overlay only when a fullscreen non-platform app genuinely replaces DoorDash/Shipt
+        // (never because a floating video / PiP window received focus or DoorDash briefly redrew a root)
         if (pkg !in SUPPORTED_PACKAGES) {
-            val isTransientInputOrSystem = pkg == applicationContext.packageName ||
-                pkg == "com.android.systemui" ||
-                pkg.contains("inputmethod", ignoreCase = true) ||
-                pkg.contains("keyboard", ignoreCase = true)
-            if (!isTransientInputOrSystem &&
+            if (!isTransientOrOwnPackage(pkg) &&
                 windowEntries.isNotEmpty() &&
-                !hasAnyVisibleSupportedPlatformWindow(windowEntries, activeWindowPkg)
+                !hasAnyVisibleSupportedPlatformWindow(windowEntries, activeWindowPkg) &&
+                hasFullscreenForeignApp(windowEntries, screenW, screenH)
             ) {
                 coordinator?.onPlatformLeftForeground()
             }
@@ -324,31 +342,49 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
 
     override suspend fun dispatchTap(control: CapturedControlNode): Boolean =
         withContext(actionDispatcher) {
-            // Controls synthesized directly from on-device ML Kit OCR bounding boxes (e.g. obfuscated
-            // Uber Driver offer cards) don't exist in AccessibilityNodeInfo — dispatch a direct gesture tap.
+            val windowEntries = snapshotWindowsOnce()
+            val preferredPkg = control.packageName.ifBlank { null }
+            val targetPlatform = preferredPkg?.let { DeliveryPlatform.fromPackage(it) }
+            val occluders = findObstructingFloatingWindows(
+                entries = windowEntries,
+                targetPackage = preferredPkg,
+                targetPlatform = targetPlatform
+            )
+
+            // Controls synthesized directly from on-device ML Kit OCR bounding boxes don't exist in
+            // AccessibilityNodeInfo — dispatch a direct gesture tap, avoiding any floating video overlay.
             if (control.controlId.startsWith("ocr_") && control.hasValidBounds) {
-                return@withContext dispatchSingleTapGesture(control.centerX, control.centerY)
+                val targetBox = FloatingWindowOcclusionResolver.ScreenBox(
+                    control.boundsLeft, control.boundsTop, control.boundsRight, control.boundsBottom
+                )
+                val safePt = FloatingWindowOcclusionResolver.pickUnobstructedTapPoint(
+                    target = targetBox,
+                    occluders = occluders,
+                    preferredX = control.centerX,
+                    preferredY = control.centerY
+                )
+                if (safePt == null) {
+                    coordinator?.onTapBlockedByFloatingWindow(control.label)
+                    return@withContext false
+                }
+                return@withContext dispatchSingleTapGesture(safePt.first, safePt.second)
             }
 
-            val preferredPkg = control.packageName.ifBlank { null }
             val roots = collectTargetRoots(
                 preferredPackage = preferredPkg,
                 preferredWindowId = -1,
-                preloadedWindows = null,
+                preloadedWindows = windowEntries,
                 preloadedActiveRoot = null
             ).second
-            var bestTarget: AccessibilityNodeInfo? = null
-            var bestScore = Int.MIN_VALUE
-            var matchedBoundsRect: Rect? = null
 
+            val rankedCandidates = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
             for (root in roots) {
-                val (candidate, score) = findBestMatchingClickableNode(root, control)
-                if (candidate != null && score > bestScore) {
-                    bestScore = score
-                    bestTarget = candidate
-                }
+                rankedCandidates.addAll(findRankedMatchingClickableNodes(root, control, maxCandidates = 3))
             }
+            rankedCandidates.sortByDescending { it.second }
 
+            val bestTarget = rankedCandidates.firstOrNull()?.first
+            var matchedBoundsRect: Rect? = null
             if (bestTarget != null) {
                 val rect = Rect()
                 bestTarget.getBoundsInScreen(rect)
@@ -366,30 +402,67 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     (matchedBoundsRect.width().toLong() * matchedBoundsRect.height().toLong()) >
                     maxOf(control.boundsArea * 3L, 260_000L))
 
+            // 1. Always prefer Binder ACTION_CLICK first (up to 4 compact hops across top candidates):
+            //    ACTION_CLICK goes straight to DoorDash/Shipt's window and COMPLETELY bypasses floating videos / PiP!
+            val triedTargets = HashSet<AccessibilityNodeInfo>()
+            for ((candidate, _) in rankedCandidates.take(3)) {
+                if (!triedTargets.add(candidate)) continue
+                val candRect = Rect()
+                candidate.getBoundsInScreen(candRect)
+                val candOversized = candRect.width() > 0 && candRect.height() > 0 &&
+                    control.hasValidBounds &&
+                    !control.isOversizedContainer &&
+                    (isOversizedWrapperRect(candRect) ||
+                        (candRect.width().toLong() * candRect.height().toLong()) >
+                        maxOf(control.boundsArea * 3L, 260_000L))
+                if (candOversized) continue
+                if (performClickUpTree(candidate, maxHops = 4)) {
+                    return@withContext true
+                }
+            }
+
             val gestureX: Float?
             val gestureY: Float?
+            val targetBox: FloatingWindowOcclusionResolver.ScreenBox?
             if (matchedBoundsRect != null && !matchedIsOversizedWrapper &&
                 matchedBoundsRect.width() > 0 && matchedBoundsRect.height() > 0
             ) {
                 gestureX = matchedBoundsRect.exactCenterX()
                 gestureY = matchedBoundsRect.exactCenterY()
+                targetBox = FloatingWindowOcclusionResolver.ScreenBox(
+                    matchedBoundsRect.left, matchedBoundsRect.top, matchedBoundsRect.right, matchedBoundsRect.bottom
+                )
+            } else if (control.hasValidBounds && !control.isOversizedContainer) {
+                gestureX = control.centerX
+                gestureY = control.centerY
+                targetBox = FloatingWindowOcclusionResolver.ScreenBox(
+                    control.boundsLeft, control.boundsTop, control.boundsRight, control.boundsBottom
+                )
             } else if (control.hasValidBounds) {
                 gestureX = control.centerX
                 gestureY = control.centerY
+                targetBox = null
             } else {
                 gestureX = null
                 gestureY = null
+                targetBox = null
             }
 
-            if (bestTarget != null && !matchedIsOversizedWrapper) {
-                val clicked = performClickUpTree(bestTarget, maxHops = 2)
-                if (clicked) return@withContext true
-            }
-
-            // Fallback: dispatch a precise single-finger accessibility gesture tap at the control's center bounds
-            // (essential for custom DoorDash / Uber Driver Compose & animated buttons that ignore ACTION_CLICK)
+            // 2. Gesture fallback for custom Compose/animated buttons that ignore ACTION_CLICK.
+            //    If a floating video / PiP window covers the button center, tap an unobstructed part of the button;
+            //    if the entire button is buried under the video, abort safely instead of tapping Sling!
             if (gestureX != null && gestureY != null) {
-                return@withContext dispatchSingleTapGesture(gestureX, gestureY)
+                val safePt = FloatingWindowOcclusionResolver.pickUnobstructedTapPoint(
+                    target = targetBox,
+                    occluders = occluders,
+                    preferredX = gestureX,
+                    preferredY = gestureY
+                )
+                if (safePt == null) {
+                    coordinator?.onTapBlockedByFloatingWindow(control.label)
+                    return@withContext false
+                }
+                return@withContext dispatchSingleTapGesture(safePt.first, safePt.second)
             }
             false
         }
@@ -401,7 +474,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         return (h > 420 && w > 650) || (w.toLong() * h.toLong() > 420_000L)
     }
 
-    private fun performClickUpTree(startNode: AccessibilityNodeInfo, maxHops: Int = 2): Boolean {
+    private fun performClickUpTree(startNode: AccessibilityNodeInfo, maxHops: Int = 4): Boolean {
         val startRect = Rect()
         startNode.getBoundsInScreen(startRect)
         val startCompact = startRect.width() > 0 && startRect.height() > 0 && !isOversizedWrapperRect(startRect)
@@ -464,13 +537,18 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val targetPlatform = DeliveryPlatform.fromPackage(expectedPackage) ?: return null
-        val isAuthorizedVisible = withContext(accessibilityDispatcher) {
-            isPlatformWindowVisible(targetPlatform)
-        }
-        // Strict security invariant: NEVER take screenshots outside authorized delivery platform foreground/overlay
-        if (!isAuthorizedVisible) {
-            return null
-        }
+        val occluders = withContext(accessibilityDispatcher) {
+            val entries = snapshotWindowsOnce()
+            val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            val isVisible = (activePkg != null && targetPlatform.matchesPackage(activePkg)) ||
+                entries.any { targetPlatform.matchesPackage(it.packageName) }
+            if (!isVisible) return@withContext null
+            findObstructingFloatingWindows(
+                entries = entries,
+                targetPackage = expectedPackage,
+                targetPlatform = targetPlatform
+            )
+        } ?: return null
 
         return withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
@@ -485,8 +563,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                                     val hwBuffer = screenshot.hardwareBuffer
                                     try {
                                         val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                        val swBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                        val swBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, occluders.isNotEmpty())
                                         hwBitmap?.recycle()
+                                        if (swBitmap != null && occluders.isNotEmpty()) {
+                                            maskFloatingWindowRegions(swBitmap, occluders)
+                                        }
                                         swBitmap
                                     } finally {
                                         hwBuffer.close()
@@ -511,6 +592,95 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         }
     }
 
+    private fun maskFloatingWindowRegions(
+        mutableBitmap: Bitmap,
+        occluders: List<FloatingWindowOcclusionResolver.ScreenBox>
+    ) {
+        val canvas = Canvas(mutableBitmap)
+        val paint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+        }
+        val bw = mutableBitmap.width.toFloat()
+        val bh = mutableBitmap.height.toFloat()
+        for (box in occluders) {
+            val l = box.left.toFloat().coerceIn(0f, bw)
+            val t = box.top.toFloat().coerceIn(0f, bh)
+            val r = box.right.toFloat().coerceIn(0f, bw)
+            val b = box.bottom.toFloat().coerceIn(0f, bh)
+            if (r > l && b > t) {
+                canvas.drawRect(l, t, r, b, paint)
+            }
+        }
+    }
+
+    private fun getDisplayDimensions(): Pair<Int, Int> {
+        val dm = resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun isTransientOrOwnPackage(pkg: String): Boolean {
+        return pkg == applicationContext.packageName ||
+            pkg == "com.android.systemui" ||
+            pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("keyboard", ignoreCase = true)
+    }
+
+    private fun isFullscreenForeignApp(entry: WindowEntry, screenW: Int, screenH: Int): Boolean {
+        if (entry.packageName in SUPPORTED_PACKAGES || isTransientOrOwnPackage(entry.packageName)) return false
+        return FloatingWindowOcclusionResolver.isFullscreenForegroundApp(
+            isInPictureInPictureMode = entry.isPip,
+            isApplicationWindowType = entry.windowType == AccessibilityWindowInfo.TYPE_APPLICATION,
+            bounds = entry.bounds,
+            screenWidth = screenW,
+            screenHeight = screenH
+        )
+    }
+
+    private fun hasFullscreenForeignApp(entries: List<WindowEntry>, screenW: Int, screenH: Int): Boolean {
+        return entries.any { isFullscreenForeignApp(it, screenW, screenH) }
+    }
+
+    private fun findObstructingFloatingWindows(
+        entries: List<WindowEntry>,
+        targetPackage: String?,
+        targetPlatform: DeliveryPlatform?
+    ): List<FloatingWindowOcclusionResolver.ScreenBox> {
+        if (entries.isEmpty()) return emptyList()
+        val (screenW, screenH) = getDisplayDimensions()
+        val targetLayer = entries
+            .filter { entry ->
+                (targetPackage != null && entry.packageName.equals(targetPackage, ignoreCase = true)) ||
+                    (targetPlatform != null && targetPlatform.matchesPackage(entry.packageName)) ||
+                    (targetPackage == null && targetPlatform == null && entry.packageName in SUPPORTED_PACKAGES)
+            }
+            .maxOfOrNull { it.layer } ?: 0
+
+        return entries.mapNotNull { entry ->
+            val isTarget = (targetPackage != null && entry.packageName.equals(targetPackage, ignoreCase = true)) ||
+                (targetPlatform != null && targetPlatform.matchesPackage(entry.packageName)) ||
+                entry.packageName in SUPPORTED_PACKAGES
+            if (isTarget) return@mapNotNull null
+            if (entry.packageName == applicationContext.packageName ||
+                entry.packageName.contains("inputmethod", ignoreCase = true) ||
+                entry.packageName.contains("keyboard", ignoreCase = true)
+            ) {
+                return@mapNotNull null
+            }
+            val isFloating = FloatingWindowOcclusionResolver.isFloatingVideoOrOverlay(
+                isInPictureInPictureMode = entry.isPip,
+                isSystemWindowType = entry.windowType == AccessibilityWindowInfo.TYPE_SYSTEM,
+                isApplicationWindowType = entry.windowType == AccessibilityWindowInfo.TYPE_APPLICATION,
+                windowLayer = entry.layer,
+                targetWindowLayer = targetLayer,
+                bounds = entry.bounds,
+                screenWidth = screenW,
+                screenHeight = screenH
+            )
+            if (isFloating) entry.bounds else null
+        }
+    }
+
     private fun snapshotWindowsOnce(): List<WindowEntry> {
         val rawWindows = runCatching { windows }.getOrNull().orEmpty()
         if (rawWindows.isEmpty()) return emptyList()
@@ -519,17 +689,33 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             val root = runCatching { w.root }.getOrNull() ?: continue
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg.isNotEmpty()) {
-                entries.add(WindowEntry(w, root, pkg))
+                val rect = Rect()
+                runCatching { w.getBoundsInScreen(rect) }
+                val isPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { w.isInPictureInPictureMode }.getOrDefault(false)
+                } else {
+                    false
+                }
+                val wType = runCatching { w.type }.getOrDefault(AccessibilityWindowInfo.TYPE_APPLICATION)
+                val wLayer = runCatching { w.layer }.getOrDefault(0)
+                entries.add(
+                    WindowEntry(
+                        window = w,
+                        root = root,
+                        packageName = pkg,
+                        bounds = FloatingWindowOcclusionResolver.ScreenBox(rect.left, rect.top, rect.right, rect.bottom),
+                        isPip = isPip,
+                        windowType = wType,
+                        layer = wLayer
+                    )
+                )
             }
         }
         return entries
     }
 
-    private fun isSubstantialFloatingWindow(window: AccessibilityWindowInfo): Boolean {
-        val rect = Rect()
-        runCatching { window.getBoundsInScreen(rect) }
-        // Ignore tiny floating launcher bubbles (~100x100 px) while capturing real Uber "Appear on top" offer cards
-        return rect.width() >= 240 && rect.height() >= 200
+    private fun isSubstantialFloatingWindow(entry: WindowEntry): Boolean {
+        return entry.bounds.width >= 240 && entry.bounds.height >= 200
     }
 
     private fun isFloatingPlatformOverlay(
@@ -538,11 +724,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         activePkg: String?
     ): Boolean {
         if (entry.packageName !in SUPPORTED_PACKAGES) return false
-        if (!isSubstantialFloatingWindow(entry.window)) return false
-        if (entry.window.type == AccessibilityWindowInfo.TYPE_SYSTEM) return true
+        if (!isSubstantialFloatingWindow(entry)) return false
+        if (entry.windowType == AccessibilityWindowInfo.TYPE_SYSTEM) return true
         return activePkg != null &&
             !entry.packageName.equals(activePkg, ignoreCase = true) &&
-            entry.window.layer > activeWindowLayer
+            entry.layer > activeWindowLayer
     }
 
     private fun findVisiblePlatformOverlayPackage(
@@ -552,7 +738,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     ): String? {
         return entries
             .filter { entry -> isFloatingPlatformOverlay(entry, activeWindowLayer, activePkg) }
-            .maxByOrNull { it.window.layer }
+            .maxByOrNull { it.layer }
             ?.packageName
     }
 
@@ -562,13 +748,6 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
     ): Boolean {
         if (activePkg != null && activePkg in SUPPORTED_PACKAGES) return true
         return entries.any { it.packageName in SUPPORTED_PACKAGES }
-    }
-
-    private fun isPlatformWindowVisible(platform: DeliveryPlatform): Boolean {
-        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
-        if (activePkg != null && platform.matchesPackage(activePkg)) return true
-        val entries = snapshotWindowsOnce()
-        return entries.any { platform.matchesPackage(it.packageName) }
     }
 
     private data class TargetRootsResult(
@@ -865,10 +1044,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         return combined.joinToString(" ").trim()
     }
 
-    private fun findBestMatchingClickableNode(
+    private fun findRankedMatchingClickableNodes(
         root: AccessibilityNodeInfo,
-        target: CapturedControlNode
-    ): Pair<AccessibilityNodeInfo?, Int> {
+        target: CapturedControlNode,
+        maxCandidates: Int = 3
+    ): List<Pair<AccessibilityNodeInfo, Int>> {
         var visited = 0
         val targetBounds = Rect(target.boundsLeft, target.boundsTop, target.boundsRight, target.boundsBottom)
         val targetArea = if (target.hasValidBounds) {
@@ -879,8 +1059,8 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         val normalizedTarget = stripCountdownTimer(target.label)
         val deadlineUptimeMs = SystemClock.uptimeMillis() + TAP_SEARCH_BUDGET_MS
 
-        var bestNode: AccessibilityNodeInfo? = null
-        var bestScore = Int.MIN_VALUE
+        val matchesList = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        val seenNodes = HashSet<AccessibilityNodeInfo>()
 
         fun search(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null ||
@@ -945,7 +1125,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 } else {
                     findCompactClickableSelfOrParent(node)
                 }
-                if (clickable != null && clickable.isEnabled) {
+                if (clickable != null && clickable.isEnabled && seenNodes.add(clickable)) {
                     val clickRect = Rect()
                     clickable.getBoundsInScreen(clickRect)
                     val clickBoundsMatch = if (target.hasValidBounds && clickRect.width() > 0 && clickRect.height() > 0) {
@@ -974,10 +1154,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     if (!target.isOversizedContainer && isOversizedWrapperRect(clickRect)) {
                         score -= 220
                     }
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestNode = clickable
-                    }
+                    matchesList.add(clickable to score)
                 }
             }
 
@@ -987,7 +1164,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             }
         }
         search(root, 0)
-        return bestNode to bestScore
+        return matchesList.sortedByDescending { it.second }.take(maxCandidates)
     }
 
     private fun stripCountdownTimer(label: String): String {
