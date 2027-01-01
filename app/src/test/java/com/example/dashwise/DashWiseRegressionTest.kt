@@ -1159,9 +1159,8 @@ class DashWiseRegressionTest {
         assertNotNull("Real DoorDash Dasher package com.doordash.driverapp must resolve", ddAdapter)
         assertEquals(DeliveryPlatform.DOORDASH, ddAdapter!!.platform)
 
-        val uberAdapter = registry.resolveByPackage("com.ubercab.driver")
-        assertNotNull("Real Uber Driver package com.ubercab.driver must resolve", uberAdapter)
-        assertEquals(DeliveryPlatform.UBER_EATS, uberAdapter!!.platform)
+        assertNull("Live Uber Driver package com.ubercab.driver must not resolve", registry.resolveByPackage("com.ubercab.driver"))
+        val uberAdapterDirect = registry.resolveByPlatform(DeliveryPlatform.UBER_EATS)
 
         val coordinator = LiveAutomationCoordinator(
             context = context,
@@ -1211,7 +1210,7 @@ class DashWiseRegressionTest {
         assertEquals(3.4, ddOverlay.offer.listedMileage, 0.01)
         assertTrue("Smart Rating score must be > 0", ddOverlay.rating.score > 0)
 
-        // 2. Real Uber Driver Exclusive offer screen
+        // 2. Real Uber Driver Exclusive offer screen must be ignored by live coordinator
         val uberExclusive = CapturedScreenSnapshot(
             packageName = "com.ubercab.driver",
             screenText = """
@@ -1228,18 +1227,12 @@ class DashWiseRegressionTest {
             ),
             capturedAt = now + 2_000L
         )
-        assertTrue(uberAdapter.isOfferScreen(uberExclusive))
+        assertTrue(uberAdapterDirect.isOfferScreen(uberExclusive))
         coordinator.processLiveScreenSnapshot(uberExclusive)
-        val uberOverlay = coordinator.liveOverlay.value
-        assertNotNull("Uber Driver Exclusive offer must produce a scored live overlay", uberOverlay)
-        assertEquals(DeliveryPlatform.UBER_EATS, uberOverlay!!.offer.platform)
-        assertEquals("McDonald's", uberOverlay.offer.merchantName)
-        assertEquals(11.50, uberOverlay.offer.offeredPayout, 0.01)
-        assertEquals(4.3, uberOverlay.offer.listedMileage, 0.01)
-        assertEquals(21, uberOverlay.offer.estimatedMinutes)
-        assertTrue(uberOverlay.rating.score > 0)
+        assertEquals("Live Uber screen must not replace DoorDash overlay", DeliveryPlatform.DOORDASH, coordinator.liveOverlay.value?.offer?.platform)
+        assertEquals("Chipotle Mexican Grill", coordinator.liveOverlay.value?.offer?.merchantName)
 
-        // 3. Uber Driver Trip Radar / Match with 2-part away+trip distance and Delivery (2) stack
+        // 3. Uber Driver Trip Radar / Match parser check (legacy direct adapter)
         val uberTripRadar = CapturedScreenSnapshot(
             packageName = "com.ubercab.driver",
             screenText = """
@@ -1257,8 +1250,8 @@ class DashWiseRegressionTest {
             ),
             capturedAt = now + 4_000L
         )
-        assertTrue(uberAdapter.isOfferScreen(uberTripRadar))
-        val parsedTripRadar = uberAdapter.parseOffer(uberTripRadar, parser)
+        assertTrue(uberAdapterDirect.isOfferScreen(uberTripRadar))
+        val parsedTripRadar = uberAdapterDirect.parseOffer(uberTripRadar, parser)
         assertEquals("Taco Bell", parsedTripRadar.merchantName)
         assertEquals(14.20, parsedTripRadar.offeredPayout!!, 0.01)
         assertEquals(5.9, parsedTripRadar.listedMileage!!, 0.05)
@@ -1276,7 +1269,7 @@ class DashWiseRegressionTest {
             """.trimIndent(),
             capturedAt = now + 6_000L
         )
-        assertFalse("Uber Driver idle/finding trips screen must not trigger offer recognition", uberAdapter.isOfferScreen(uberIdle))
+        assertFalse("Uber Driver idle/finding trips screen must not trigger offer recognition", uberAdapterDirect.isOfferScreen(uberIdle))
     }
 
     // 36. Duplicate offer guardrails + Shipt selected-card preview-only until claimed
@@ -2591,19 +2584,18 @@ class DashWiseRegressionTest {
         assertFalse("Incoming Uber offer with background Today's earnings must NOT be misclassified as earnings summary", uberAdapter.isEarningsSummaryScreen(uberOfferSnap))
         assertTrue("Incoming Uber Exclusive offer must be recognized by UberEatsAdapter", uberAdapter.isOfferScreen(uberOfferSnap))
 
+        // Live Uber Driver capture is disabled; no offer should be saved or overlaid
         coordinator.processLiveScreenSnapshot(uberOfferSnap)
-        val saved = repository.getAllOffersSnapshot()
-        assertEquals(1, saved.size)
-        val offer = saved.first()
-        assertEquals(DeliveryPlatform.UBER_EATS, offer.platform)
-        assertEquals("Offer payout must be $11.45, NEVER background Today's earnings $48.20", 11.45, offer.offeredPayout, 0.01)
-        assertEquals(5.4, offer.listedMileage, 0.01)
-        assertEquals(26, offer.estimatedMinutes)
-        assertEquals("Chipotle Mexican Grill", offer.merchantName)
-        assertFalse(offer.isStacked)
-        assertEquals(OfferStatus.OFFER_VERIFIED, offer.status)
-        assertTrue("Smart Rating must be calculated for Uber offer", offer.smartRating in 50..100)
-        assertNotNull("Overlay must be displayed for verified Uber offer", coordinator.liveOverlay.value)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertNull("Live Uber overlay must not be displayed", coordinator.liveOverlay.value)
+
+        // Direct adapter/parser check remains valid for legacy economics parsing
+        val parsed = uberAdapter.parseOffer(uberOfferSnap, parser)
+        assertEquals("Offer payout must be $11.45, NEVER background Today's earnings $48.20", 11.45, parsed.offeredPayout!!, 0.01)
+        assertEquals(5.4, parsed.listedMileage!!, 0.01)
+        assertEquals(26, parsed.estimatedMinutes)
+        assertEquals("Chipotle Mexican Grill", parsed.merchantName)
+        assertFalse(parsed.isStacked)
     }
 
     // 49. Uber Driver Trip Radar (Match) with 2-leg distance/time and unlabeled top-right X icon geometric decline fallback
@@ -2777,15 +2769,10 @@ class DashWiseRegressionTest {
             capturedAt = now
         )
         coordinator.processLiveScreenSnapshot(firstUber)
-        val firstOverlay = coordinator.liveOverlay.value!!
-        coordinator.dispatchManualOverlayAction(firstOverlay, accept = true)
-        val waitActive = System.currentTimeMillis() + 2_000L
-        while (System.currentTimeMillis() < waitActive && repository.getActiveDeliverySession() == null) {
-            Thread.sleep(20L)
-        }
-        val activeUber = repository.getActiveDeliverySession()!!
+        assertNull("Live Uber Driver capture is disabled", coordinator.liveOverlay.value)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
 
-        // 2. Uber add-on card slides over the active "Confirm pickup / Start delivery" screen
+        // 2. Direct adapter still recognizes add-on text, while live coordinator ignores Uber
         val uberAddOnOverActive = CapturedScreenSnapshot(
             packageName = DeliveryPlatform.UBER_EATS.packageName,
             screenText = """
@@ -2801,25 +2788,12 @@ class DashWiseRegressionTest {
             controls = listOf(CapturedControlNode("ub_accept_addon", "Accept", true, true)),
             capturedAt = now + 20_000L
         )
-        assertTrue("Add-on over active Uber delivery screen must be recognized", uberAdapter.isOfferScreen(uberAddOnOverActive))
+        assertTrue("Add-on over active Uber delivery screen must be recognized by adapter", uberAdapter.isOfferScreen(uberAddOnOverActive))
         assertTrue(uberAdapter.isAddOnScreen(uberAddOnOverActive))
 
         coordinator.processLiveScreenSnapshot(uberAddOnOverActive)
-        val addOnOverlay = coordinator.liveOverlay.value
-        assertNotNull(addOnOverlay)
-        coordinator.dispatchManualOverlayAction(addOnOverlay!!, accept = true)
-
-        val waitMerge = System.currentTimeMillis() + 2_000L
-        while (System.currentTimeMillis() < waitMerge && repository.getStopsForSession(activeUber.id).size < 2) {
-            Thread.sleep(20L)
-        }
-        val visible = repository.visibleHistoryOffers.first()
-        assertEquals("Accepted Uber add-on must merge into the single active stack card", 1, visible.size)
-        val merged = visible.first()
-        assertTrue(merged.isStacked)
-        assertEquals(16.20, merged.offeredPayout, 0.01)
-        assertEquals(6.1, merged.listedMileage, 0.01)
-        assertEquals(2, repository.getStopsForSession(merged.id).size)
+        assertNull("Live Uber add-on must be ignored while live Uber support is disabled", coordinator.liveOverlay.value)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
     }
 
     // 52. Uber Driver full live delivery lifecycle + post-delivery tip notification reconciliation
@@ -2847,7 +2821,7 @@ class DashWiseRegressionTest {
             floatingOverlay = FloatingOfferOverlayManager(context)
         )
 
-        // 1. Uber offer captured
+        // Live Uber capture is disabled; verify snapshots and notifications are ignored safely
         coordinator.processLiveScreenSnapshot(
             CapturedScreenSnapshot(
                 packageName = DeliveryPlatform.UBER_EATS.packageName,
@@ -2856,62 +2830,14 @@ class DashWiseRegressionTest {
                 capturedAt = now
             )
         )
-        val cardId = repository.getAllOffersSnapshot().first().id
-
-        // 2. Driver accepts directly in Uber Driver -> Verify order screen (starts arrival stopwatch)
-        coordinator.processLiveScreenSnapshot(
-            CapturedScreenSnapshot(
-                packageName = DeliveryPlatform.UBER_EATS.packageName,
-                screenText = "Verify order\nChick-fil-A\nConfirm pickup",
-                capturedAt = now + 120_000L
-            )
-        )
-        val arrived = repository.getOfferById(cardId)!!
-        assertEquals(OfferStatus.ARRIVED_AT_MERCHANT, arrived.status)
-        assertNotNull(arrived.arrivedAtMerchantAt)
-
-        // 3. Driver swipes Start delivery -> Meet at door (stops arrival stopwatch)
-        coordinator.processLiveScreenSnapshot(
-            CapturedScreenSnapshot(
-                packageName = DeliveryPlatform.UBER_EATS.packageName,
-                screenText = "Start delivery\nMeet at door\nComplete delivery",
-                capturedAt = now + 420_000L
-            )
-        )
-        val pickedUp = repository.getOfferById(cardId)!!
-        assertEquals(OfferStatus.PICKUP_COMPLETED, pickedUp.status)
-        assertNotNull(pickedUp.pickedUpAt)
-
-        // 4. Post-delivery completion summary reconciles final payout ($10.20)
-        val completionSnap = CapturedScreenSnapshot(
-            packageName = DeliveryPlatform.UBER_EATS.packageName,
-            screenText = "Trip complete\nThanks for delivering!\nYou earned $10.20",
-            capturedAt = now + 900_000L
-        )
-        assertTrue(uberAdapter.isEarningsSummaryScreen(completionSnap))
-        assertEquals(10.20, uberAdapter.extractCompletedOfferPayout(completionSnap)!!, 0.01)
-
-        coordinator.processLiveScreenSnapshot(completionSnap)
-        val reconciled = repository.getOfferById(cardId)!!
-        assertEquals(OfferStatus.EARNINGS_RECONCILED, reconciled.status)
-        assertEquals(10.20, reconciled.effectivePayout, 0.01)
-
-        // 5. One hour later, Uber posts "You received a $4.50 tip!" notification
         coordinator.onPlatformNotificationReceived(
             platform = DeliveryPlatform.UBER_EATS,
             notificationKey = "uber_tip_991",
             title = "Uber Driver",
             text = "Nice! You received a $4.50 tip!"
         )
-        val tipDeadline = System.currentTimeMillis() + 2_000L
-        while (System.currentTimeMillis() < tipDeadline &&
-            (repository.getOfferById(cardId)?.additionalTip ?: 0.0) < 4.50
-        ) {
-            Thread.sleep(25L)
-        }
-        val withTip = repository.getOfferById(cardId)!!
-        assertEquals(4.50, withTip.additionalTip, 0.01)
-        assertEquals(14.70, withTip.effectivePayout, 0.01)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertNull(coordinator.liveOverlay.value)
     }
 
     // 53. Real DoorDash screenshot bug: map edge noise ("sterfield", "Mountclair Rd", "$34.60 This dash"),
@@ -3684,120 +3610,22 @@ class DashWiseRegressionTest {
         }
         coordinator.onAccessibilityServiceConnected(fakeHardware)
 
-        // Feed the completely blank/obfuscated floating Uber window
+        // Live Uber Driver capture & OCR escalation are disabled: no offer, tap, or overlay may occur
         coordinator.processLiveScreenSnapshot(obfuscatedUberFloatingSnap)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertEquals(0, tappedControls.size)
+        assertNull(coordinator.liveOverlay.value)
 
-        val acceptDeadline = System.currentTimeMillis() + 3_000L
-        var acceptedUberOffer: OfferEntity? = null
-        while (System.currentTimeMillis() < acceptDeadline) {
-            acceptedUberOffer = repository.getAllOffersSnapshot().firstOrNull {
-                it.platform == DeliveryPlatform.UBER_EATS &&
-                    it.merchantName == "Panda Express" &&
-                    it.status == OfferStatus.ACCEPTED
-            }
-            if (acceptedUberOffer != null) break
-            Thread.sleep(25L)
-        }
-        assertNotNull("Obfuscated Uber floating offer must be captured via OCR and auto-accepted", acceptedUberOffer)
-        assertEquals(12.80, acceptedUberOffer!!.offeredPayout, 0.01)
-        assertEquals(3.2, acceptedUberOffer.listedMileage, 0.01)
-        assertTrue(
-            "Auto Accept must tap synthesized ocr_accept control with valid pixel bounds",
-            tappedControls.any { it.controlId.startsWith("ocr_accept") && it.centerX == 540f && it.centerY == 2050f }
-        )
-
-        // C. Obfuscated low-paying Uber foreground offer ("You're online\nFinding trips" in Accessibility only)
-        //    -> OCR recovers $3.25 / 8.1 mi Wingstop + "X" button -> Auto Decline taps ocr_decline & verifies exit!
-        var offerDeclinedInUber = false
-        val declineOcrBackend = object : com.example.dashwise.ocr.TextRecognitionBackend {
-            override suspend fun recognize(bitmap: Bitmap): String = ""
-            override suspend fun recognizeDetailed(bitmap: Bitmap): com.example.dashwise.ocr.DetailedOcrOutput {
-                return if (!offerDeclinedInUber) {
-                    com.example.dashwise.ocr.DetailedOcrOutput(
-                        text = "Delivery\n$3.25\nIncludes expected tip\n29 mins\n8.1 mi\nWingstop\nAccept\nX",
-                        lines = listOf(
-                            com.example.dashwise.ocr.OcrTextLine("Accept", 120, 1980, 960, 2120),
-                            com.example.dashwise.ocr.OcrTextLine("X", 910, 1200, 990, 1280)
-                        )
-                    )
-                } else {
-                    com.example.dashwise.ocr.DetailedOcrOutput(
-                        text = "You're online\nFinding trips",
-                        lines = listOf(
-                            com.example.dashwise.ocr.OcrTextLine("Finding trips", 300, 2100, 700, 2160)
-                        )
-                    )
-                }
-            }
-        }
-        val declineCoordinator = LiveAutomationCoordinator(
-            context = context,
-            repository = repository,
-            settingsStore = settingsStore,
-            ocrEngine = MlKitOcrEngine(backend = declineOcrBackend),
-            offerParser = parser,
-            platformRegistry = PlatformAdapterRegistry(),
-            ratingEngine = ratingEngine,
-            ruleEvaluator = RuleEvaluator(),
-            automationMachine = fastMachine,
-            lifecycleEngine = lifecycleEngine,
-            stackedManager = stackedManager,
-            addonManager = addonManager,
-            earningsEngine = earningsEngine,
-            performanceMonitor = PerformanceMonitor(repository, context),
-            daiEngine = daiEngine,
-            soundManager = OfferSoundAlertManager(),
-            floatingOverlay = FloatingOfferOverlayManager(context)
-        )
-        val declineTappedControls = mutableListOf<CapturedControlNode>()
         val idleOnlyUberSnap = CapturedScreenSnapshot(
             packageName = DeliveryPlatform.UBER_EATS.packageName,
             screenText = "You're online\nFinding trips",
             controls = emptyList(),
             capturedAt = now + 10_000L
         )
-        declineCoordinator.onAccessibilityServiceConnected(
-            object : LivePlatformHardwareAccess {
-                override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = idleOnlyUberSnap
-                override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
-                    idleOnlyUberSnap
-                override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
-                    declineTappedControls.add(control)
-                    if (control.controlId.startsWith("ocr_decline")) {
-                        offerDeclinedInUber = true
-                    }
-                    return true
-                }
-                override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
-                    return if (DeliveryPlatform.UBER_EATS.matchesPackage(expectedPackage)) {
-                        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
-                    } else {
-                        null
-                    }
-                }
-            }
-        )
-
-        // Feed the foreground Uber snapshot where Accessibility ONLY sees "You're online\nFinding trips"
-        declineCoordinator.processLiveScreenSnapshot(idleOnlyUberSnap)
-
-        val declineDeadline = System.currentTimeMillis() + 3_000L
-        var declinedUberOffer: OfferEntity? = null
-        while (System.currentTimeMillis() < declineDeadline) {
-            declinedUberOffer = repository.getAllOffersSnapshot().firstOrNull {
-                it.platform == DeliveryPlatform.UBER_EATS &&
-                    it.merchantName == "Wingstop" &&
-                    it.status == OfferStatus.DECLINED
-            }
-            if (declinedUberOffer != null) break
-            Thread.sleep(25L)
-        }
-        assertNotNull("Obfuscated low-paying Uber offer must be captured via OCR and auto-declined", declinedUberOffer)
-        assertEquals(3.25, declinedUberOffer!!.offeredPayout, 0.01)
-        assertTrue(
-            "Auto Decline must tap synthesized ocr_decline (X) control with exact pixel bounds",
-            declineTappedControls.any { it.controlId.startsWith("ocr_decline") && it.centerX == 950f && it.centerY == 1240f }
-        )
+        coordinator.processLiveScreenSnapshot(idleOnlyUberSnap)
+        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertEquals(0, tappedControls.size)
+        assertNull(coordinator.liveOverlay.value)
     }
 
     @Test
@@ -3952,205 +3780,12 @@ class DashWiseRegressionTest {
         }
         coordinatorA.onAccessibilityServiceConnected(hardwareA)
 
-        // Trigger Uber offer -> auto-accept -> auto-pause DoorDash -> return to Uber Driver
+        // Live Uber <-> DoorDash cross-pause is disabled now that live Uber Driver support is removed
         coordinatorA.processLiveScreenSnapshot(uberOfferSnap)
-
-        val pauseDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < pauseDeadline) {
-            if (ddPaused && launchedPlatformsA.lastOrNull() == DeliveryPlatform.UBER_EATS) break
-            Thread.sleep(20L)
-        }
-        assertTrue("DoorDash must be automatically paused when Uber delivery is accepted", ddPaused)
-        assertTrue(
-            "DoorDash Side Menu and Pause orders must be tapped",
-            tappedControlsA.any { it.controlId == "dd_menu" } && tappedControlsA.any { it.controlId == "dd_pause" }
-        )
-        assertFalse(
-            "CRITICAL SAFETY: End dash must NEVER be tapped",
-            tappedControlsA.any { it.controlId == "dd_end" || it.label.contains("end dash", ignoreCase = true) }
-        )
-        assertEquals(
-            "Must launch DoorDash to pause and then return to Uber Driver",
-            listOf(DeliveryPlatform.DOORDASH, DeliveryPlatform.UBER_EATS),
-            launchedPlatformsA
-        )
-
-        // Feeding another active Uber delivery screen must NOT re-trigger DoorDash pause
-        coordinatorA.processLiveScreenSnapshot(
-            CapturedScreenSnapshot(
-                packageName = DeliveryPlatform.UBER_EATS.packageName,
-                screenText = "Pick up at Chick-fil-A\nConfirm pickup",
-                controls = emptyList(),
-                capturedAt = now + 5_000L
-            )
-        )
-        Thread.sleep(80L)
-        assertEquals("Cross-app pause must run only once per Uber delivery session", 2, launchedPlatformsA.size)
-
-        // Completing the Uber delivery must auto-resume DoorDash when autoResumeOtherAppAfterDelivery is enabled
-        coordinatorA.processLiveScreenSnapshot(
-            CapturedScreenSnapshot(
-                packageName = DeliveryPlatform.UBER_EATS.packageName,
-                screenText = "Delivery completed\nYou earned $14.50\nChick-fil-A",
-                controls = emptyList(),
-                capturedAt = now + 10_000L
-            )
-        )
-        val resumeDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < resumeDeadline) {
-            if (!ddPaused && tappedControlsA.any { it.controlId == "dd_resume" }) break
-            Thread.sleep(20L)
-        }
-        assertFalse("DoorDash must be automatically resumed after Uber delivery completion", ddPaused)
-        assertTrue("Resume dash button must be tapped", tappedControlsA.any { it.controlId == "dd_resume" })
-
-        // --- PART B: DoorDash delivery automatically stops new Uber Driver requests (swipe + OCR fallback)
-        //             and returns to DoorDash ---
-        settingsStore.updateSettings {
-            it.copy(
-                automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
-                isPaused = false,
-                offerSoundsEnabled = false,
-                warningSoundsEnabled = false,
-                autoPauseDoorDashOnUber = false,
-                autoStopUberOnDoorDash = true,
-                autoResumeOtherAppAfterDelivery = false
-            )
-        }
-
-        var ddOfferAccepted = false
-        var uberDrawerSwiped = false
-        var uberRequestsStopped = false
-        val launchedPlatformsB = mutableListOf<DeliveryPlatform>()
-        val tappedControlsB = mutableListOf<CapturedControlNode>()
-
-        val uberStopOcrBackend = object : com.example.dashwise.ocr.TextRecognitionBackend {
-            override suspend fun recognize(bitmap: Bitmap): String = ""
-            override suspend fun recognizeDetailed(bitmap: Bitmap): com.example.dashwise.ocr.DetailedOcrOutput {
-                return when {
-                    uberRequestsStopped -> com.example.dashwise.ocr.DetailedOcrOutput(
-                        text = "Trip requests paused\nResume requests",
-                        lines = listOf(com.example.dashwise.ocr.OcrTextLine("Trip requests paused", 200, 1900, 880, 1980))
-                    )
-                    uberDrawerSwiped -> com.example.dashwise.ocr.DetailedOcrOutput(
-                        text = "Trip planner\nStop new requests\nPreferences",
-                        lines = listOf(
-                            com.example.dashwise.ocr.OcrTextLine("Stop new requests", 180, 1800, 900, 1900)
-                        )
-                    )
-                    else -> com.example.dashwise.ocr.DetailedOcrOutput(
-                        text = "You're online\nFinding trips",
-                        lines = listOf(com.example.dashwise.ocr.OcrTextLine("You're online", 300, 2100, 780, 2160))
-                    )
-                }
-            }
-        }
-
-        val coordinatorB = LiveAutomationCoordinator(
-            context = context,
-            repository = repository,
-            settingsStore = settingsStore,
-            ocrEngine = MlKitOcrEngine(backend = uberStopOcrBackend),
-            offerParser = parser,
-            platformRegistry = PlatformAdapterRegistry(),
-            ratingEngine = ratingEngine,
-            ruleEvaluator = RuleEvaluator(),
-            automationMachine = fastMachine,
-            lifecycleEngine = lifecycleEngine,
-            stackedManager = stackedManager,
-            addonManager = addonManager,
-            earningsEngine = earningsEngine,
-            performanceMonitor = PerformanceMonitor(repository, context),
-            daiEngine = daiEngine,
-            soundManager = OfferSoundAlertManager(),
-            floatingOverlay = FloatingOfferOverlayManager(context),
-            crossAppPauseCoordinator = fastCrossApp
-        )
-
-        val ddOfferSnap = CapturedScreenSnapshot(
-            packageName = DeliveryPlatform.DOORDASH.packageName,
-            screenText = "DoorDash\nChipotle\n$12.25\n2.8 mi\n15 min\n1 delivery",
-            controls = listOf(
-                CapturedControlNode(controlId = "dd_accept", label = "Accept", isClickable = true, isEnabled = true),
-                CapturedControlNode(controlId = "dd_decline", label = "Decline", isClickable = true, isEnabled = true)
-            ),
-            capturedAt = now + 20_000L
-        )
-
-        val hardwareB = object : LivePlatformHardwareAccess {
-            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
-                return if (!ddOfferAccepted) ddOfferSnap else CapturedScreenSnapshot(
-                    packageName = DeliveryPlatform.DOORDASH.packageName,
-                    screenText = "Pick up by 6:40 PM\nChipotle\nArrived at store",
-                    controls = emptyList(),
-                    capturedAt = System.currentTimeMillis()
-                )
-            }
-
-            override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot {
-                return when (platform) {
-                    DeliveryPlatform.DOORDASH -> readCurrentSnapshot()
-                    // Uber hides accessibility controls; LiveAutomationCoordinator enriches via OCR!
-                    DeliveryPlatform.UBER_EATS -> CapturedScreenSnapshot(
-                        packageName = DeliveryPlatform.UBER_EATS.packageName,
-                        screenText = if (uberRequestsStopped) "Trip requests paused" else "You're online\nFinding trips",
-                        controls = emptyList(),
-                        capturedAt = System.currentTimeMillis()
-                    )
-                    DeliveryPlatform.SHIPT -> CapturedScreenSnapshot(platform.packageName, "", emptyList())
-                }
-            }
-
-            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
-                tappedControlsB.add(control)
-                when {
-                    control.controlId == "dd_accept" -> ddOfferAccepted = true
-                    control.controlId.startsWith("ocr_stop_requests") -> uberRequestsStopped = true
-                }
-                return true
-            }
-
-            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? {
-                return if (DeliveryPlatform.UBER_EATS.matchesPackage(expectedPackage)) {
-                    Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
-                } else {
-                    null
-                }
-            }
-
-            override fun isPlatformAppInstalled(platform: DeliveryPlatform): Boolean = true
-
-            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
-                launchedPlatformsB.add(platform)
-                return true
-            }
-
-            override suspend fun swipeUpBottomSheet(): Boolean {
-                uberDrawerSwiped = true
-                return true
-            }
-        }
-        coordinatorB.onAccessibilityServiceConnected(hardwareB)
-
-        coordinatorB.processLiveScreenSnapshot(ddOfferSnap)
-
-        val stopUberDeadline = System.currentTimeMillis() + 3_000L
-        while (System.currentTimeMillis() < stopUberDeadline) {
-            if (uberRequestsStopped && launchedPlatformsB.lastOrNull() == DeliveryPlatform.DOORDASH) break
-            Thread.sleep(20L)
-        }
-        assertTrue("DoorDash offer must be auto-accepted", ddOfferAccepted)
-        assertTrue("Bottom sheet swipe must open Uber Trip Planner drawer when button is hidden", uberDrawerSwiped)
-        assertTrue("Uber Driver new requests must be stopped via OCR-synthesized control", uberRequestsStopped)
-        assertTrue(
-            "Must tap ocr_stop_requests control at OCR pixel bounds (540, 1850)",
-            tappedControlsB.any { it.controlId.startsWith("ocr_stop_requests") && it.centerX == 540f && it.centerY == 1850f }
-        )
-        assertEquals(
-            "Must switch to Uber Driver to stop requests and return immediately to DoorDash",
-            listOf(DeliveryPlatform.UBER_EATS, DeliveryPlatform.DOORDASH),
-            launchedPlatformsB
-        )
+        assertFalse("Uber live offer must not trigger DoorDash pause", ddPaused)
+        assertEquals(0, launchedPlatformsA.size)
+        coordinatorA.pauseCompanionPlatformNow(DeliveryPlatform.DOORDASH)
+        assertEquals("Live Uber Driver support has been removed", coordinatorA.statusEvent.value)
 
         // --- PART C: Safety guard — never pause DoorDash if DoorDash already has an active delivery ---
         val safetyLaunched = mutableListOf<DeliveryPlatform>()
@@ -5704,6 +5339,197 @@ class DashWiseRegressionTest {
             safetyFile.delete()
         } finally {
             if (mirrorFile.exists()) mirrorFile.delete()
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun testShiptDetailCardWithSyntheticNodeIdsIsRecognizedAndNoPayKeywordTipParses() = runTest {
+        val shipt = ShiptAdapter()
+        val settingsStore = SettingsDataStore(context)
+        try {
+            settingsStore.updateSettings {
+                com.example.dashwise.model.DashWiseSettings(
+                    automationMode = com.example.dashwise.model.AutomationMode.FULL_AUTOMATION,
+                    isPaused = false
+                )
+            }
+            val now = System.currentTimeMillis()
+            // Exact text & realistic Accessibility controls (synthetic node_* IDs containing "no"!)
+            val shiptDetailSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.SHIPT.packageName,
+                screenText = """
+                    Cracker Barrel Old Country Store
+                    Dutch Gap Conservation Area
+                    James River
+                    Shop & deliver
+                    $7 plus $0 est tip
+                    Promo pay included
+                    Deliver 6 pm–7 pm
+                    1 total item • 16 min est • 3.0 mi
+                    Shop at:
+                    Target - Chester
+                    2530 Weir Rd
+                    Chester, VA 23831
+                    Deliver to:
+                    Deliver between 6 pm–7 pm
+                    1011 Cliffside Dr
+                    Chester, VA 23836
+                    Claim order
+                """.trimIndent(),
+                controls = listOf(
+                    CapturedControlNode("node_14", "Close", true, true, 40, 120, 160, 240, DeliveryPlatform.SHIPT.packageName),
+                    CapturedControlNode("node_27", "", true, true, 880, 1400, 980, 1500, DeliveryPlatform.SHIPT.packageName),
+                    CapturedControlNode("node_35", "Claim order", true, true, 48, 2020, 1032, 2180, DeliveryPlatform.SHIPT.packageName)
+                ),
+                capturedAt = now
+            )
+
+            assertFalse(
+                "Synthetic node_* IDs containing 'no' must NEVER trigger Shipt accept confirmation dialog",
+                shipt.isAcceptConfirmationDialog(shiptDetailSnap)
+            )
+            assertTrue(
+                "Real Shipt detail card with synthetic node_* IDs must be recognized as an offer screen",
+                shipt.isOfferScreen(shiptDetailSnap)
+            )
+
+            val parsedZeroTip = parser.parse(shiptDetailSnap.screenText, platformHint = DeliveryPlatform.SHIPT)
+            assertEquals("Target - Chester", parsedZeroTip.merchantName)
+            assertEquals(7.0, parsedZeroTip.offeredPayout ?: 0.0, 0.01)
+            assertEquals(3.0, parsedZeroTip.listedMileage ?: 0.0, 0.01)
+            assertEquals(16, parsedZeroTip.estimatedMinutes)
+            assertEquals(1, parsedZeroTip.shoppingItemCount)
+
+            val withTipText = shiptDetailSnap.screenText.replace("$7 plus $0 est tip", "$7 plus $5 est tip")
+            val parsedWithTip = parser.parse(withTipText, platformHint = DeliveryPlatform.SHIPT)
+            assertEquals("Shipt '$7 plus $5 est tip' without 'pay' keyword must total $12.00", 12.0, parsedWithTip.offeredPayout ?: 0.0, 0.01)
+
+            val openMetroSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.SHIPT.packageName,
+                screenText = """
+                    Open Metro
+                    Target - Chester
+                    $11.50 est
+                    4 items • 3.1 mi
+                """.trimIndent(),
+                controls = listOf(
+                    CapturedControlNode("node_11", "Target - Chester $11.50 est", true, true, 32, 400, 1048, 650, DeliveryPlatform.SHIPT.packageName)
+                ),
+                capturedAt = now + 1_000L
+            )
+            assertFalse("Open Metro list card without Claim order must still be ignored", shipt.isOfferScreen(openMetroSnap))
+
+            val coordinator = LiveAutomationCoordinator(
+                context = context,
+                repository = repository,
+                settingsStore = settingsStore,
+                ocrEngine = MlKitOcrEngine(),
+                offerParser = parser,
+                platformRegistry = PlatformAdapterRegistry(),
+                ratingEngine = ratingEngine,
+                ruleEvaluator = RuleEvaluator(),
+                automationMachine = AutomationStateMachine(),
+                lifecycleEngine = lifecycleEngine,
+                stackedManager = stackedManager,
+                addonManager = addonManager,
+                earningsEngine = earningsEngine,
+                performanceMonitor = PerformanceMonitor(repository),
+                daiEngine = daiEngine,
+                soundManager = OfferSoundAlertManager(),
+                floatingOverlay = FloatingOfferOverlayManager(context)
+            )
+            coordinator.processLiveScreenSnapshot(shiptDetailSnap)
+            val overlay = coordinator.liveOverlay.value
+            assertNotNull("Shipt detail card overlay must appear immediately", overlay)
+            assertEquals("Target - Chester", overlay!!.offer.merchantName)
+            assertEquals(7.0, overlay.offer.offeredPayout, 0.01)
+            assertEquals("Rating Only", overlay.ruleEvaluation.decisionLabel)
+            assertFalse(overlay.isPendingAutomation)
+            assertEquals("Unclaimed Shipt preview must not persist to DB", 0, repository.getAllOffersSnapshot().size)
+        } finally {
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun testLiveUberSupportRemovedWhileHistoricalUberTaxRecordsPreserved() = runTest {
+        assertFalse(DeliveryPlatform.UBER_EATS.supportsLiveCapture)
+        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver"))
+        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver.lite"))
+        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.uberlite"))
+        assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains(DeliveryPlatform.DOORDASH.packageName))
+        assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains(DeliveryPlatform.SHIPT.packageName))
+
+        val registry = PlatformAdapterRegistry()
+        assertNull("Live package registry must ignore Uber Driver", registry.resolveByPackage("com.ubercab.driver"))
+        assertNotNull(registry.resolveByPackage(DeliveryPlatform.DOORDASH.packageName))
+        assertNotNull(registry.resolveByPackage(DeliveryPlatform.SHIPT.packageName))
+
+        val settingsStore = SettingsDataStore(context)
+        try {
+            val coordinator = LiveAutomationCoordinator(
+                context = context,
+                repository = repository,
+                settingsStore = settingsStore,
+                ocrEngine = MlKitOcrEngine(),
+                offerParser = parser,
+                platformRegistry = registry,
+                ratingEngine = ratingEngine,
+                ruleEvaluator = RuleEvaluator(),
+                automationMachine = AutomationStateMachine(),
+                lifecycleEngine = lifecycleEngine,
+                stackedManager = stackedManager,
+                addonManager = addonManager,
+                earningsEngine = earningsEngine,
+                performanceMonitor = PerformanceMonitor(repository),
+                daiEngine = daiEngine,
+                soundManager = OfferSoundAlertManager(),
+                floatingOverlay = FloatingOfferOverlayManager(context)
+            )
+            coordinator.processLiveScreenSnapshot(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.UBER_EATS.packageName,
+                    screenText = "Delivery\nExclusive\n$15.00\n4.0 mi\nAccept",
+                    controls = listOf(CapturedControlNode("uber_accept", "Accept", true, true)),
+                    capturedAt = System.currentTimeMillis()
+                )
+            )
+            assertNull("Uber live snapshot must not open overlay", coordinator.liveOverlay.value)
+            assertEquals("Uber live snapshot must not insert offers", 0, repository.getAllOffersSnapshot().size)
+
+            // Historical Uber Eats record must still store, query, and survive backup/restore for taxes
+            val historicalUber = OfferEntity(
+                id = "hist_uber_tax_1",
+                anonymousOrderId = "ORD-UTX1",
+                fingerprint = "uber_hist_1",
+                platform = DeliveryPlatform.UBER_EATS,
+                merchantName = "Panera Bread",
+                merchantLocationId = "uber_panera",
+                offeredPayout = 14.50,
+                verifiedFinalPayout = 16.25,
+                listedMileage = 4.2,
+                estimatedMinutes = 20,
+                smartRating = 86,
+                ratingCategory = RatingCategory.fromScore(86),
+                dollarsPerMile = 3.45,
+                estimatedHourly = 43.5,
+                estimatedExpense = 2.81,
+                estimatedProfit = 11.69,
+                status = OfferStatus.EARNINGS_RECONCILED,
+                createdAt = System.currentTimeMillis() - 86_400_000L,
+                completedAt = System.currentTimeMillis() - 85_200_000L
+            )
+            repository.upsertOffer(historicalUber)
+            val backupManager = com.example.dashwise.data.DashWiseBackupManager(context, repository, settingsStore)
+            val json = backupManager.createBackupJson()
+            repository.eraseLiveOrderHistory(includeAdjustments = true)
+            backupManager.restoreFromJson(json)
+            val restoredUber = repository.getOfferById("hist_uber_tax_1")
+            assertNotNull("Historical Uber tax record must restore intact", restoredUber)
+            assertEquals(DeliveryPlatform.UBER_EATS, restoredUber!!.platform)
+            assertEquals(16.25, restoredUber.effectivePayout, 0.01)
+        } finally {
             settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
         }
     }

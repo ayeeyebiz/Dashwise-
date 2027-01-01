@@ -29,6 +29,7 @@ class DashWiseNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
         val platform = DeliveryPlatform.fromPackage(pkg)
+            ?.takeIf { it.supportsLiveCapture }
             ?: return
 
         val extras = sbn.notification?.extras ?: return

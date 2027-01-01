@@ -1072,7 +1072,7 @@ private fun BlockedMerchantsCard(
             }
 
             Text(
-                text = "Blocked stores are flagged in red. Toggle Auto-Decline on to decline them automatically on DoorDash & Uber Eats (Shipt stays manual).",
+                text = "Blocked stores are flagged in red. Toggle Auto-Decline on to decline them automatically on DoorDash (Shipt stays manual).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MidnightTextSecondary
             )

@@ -3,7 +3,8 @@ package com.example.dashwise.model
 enum class DeliveryPlatform(
     val displayName: String,
     val packageName: String,
-    val packageNames: Set<String> = setOf(packageName)
+    val packageNames: Set<String> = setOf(packageName),
+    val supportsLiveCapture: Boolean = true
 ) {
     DOORDASH(
         displayName = "DoorDash",
@@ -13,7 +14,8 @@ enum class DeliveryPlatform(
     UBER_EATS(
         displayName = "Uber Eats",
         packageName = "com.ubercab.driver",
-        packageNames = setOf("com.ubercab.driver", "com.ubercab.driver.lite", "com.ubercab.uberlite")
+        packageNames = setOf("com.ubercab.driver", "com.ubercab.driver.lite", "com.ubercab.uberlite"),
+        supportsLiveCapture = false
     ),
     SHIPT(
         displayName = "Shipt",
@@ -25,6 +27,10 @@ enum class DeliveryPlatform(
 
     companion object {
         val ALL_SUPPORTED_PACKAGES: Set<String> = entries.flatMap { it.packageNames }.toSet()
+        val ACTIVE_LIVE_PACKAGES: Set<String> = entries
+            .filter { it.supportsLiveCapture }
+            .flatMap { it.packageNames }
+            .toSet()
         fun fromPackage(pkg: String): DeliveryPlatform? = entries.firstOrNull { it.matchesPackage(pkg) }
     }
 }

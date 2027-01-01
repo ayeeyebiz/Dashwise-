@@ -8,13 +8,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Android 11+ package visibility for multi-app DoorDash / Uber Driver cross-pause switching -->
+    <!-- Android 11+ package visibility for DoorDash and Shipt -->
     <queries>
         <package android:name="com.doordash.driverapp" />
         <package android:name="com.dd.driver" />
-        <package android:name="com.ubercab.driver" />
-        <package android:name="com.ubercab.driver.lite" />
-        <package android:name="com.ubercab.uberlite" />
         <package android:name="com.shipt.shopper" />
     </queries>
 
@@ -52,7 +49,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Real Android AccessibilityService for DoorDash, Uber Eats, and Shipt -->
+        <!-- Real Android AccessibilityService for DoorDash and Shipt -->
         <service
             android:name=".dashwise.services.DashWiseAccessibilityService"
             android:exported="true"

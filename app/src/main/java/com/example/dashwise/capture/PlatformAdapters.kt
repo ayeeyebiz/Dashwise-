@@ -75,9 +75,10 @@ data class CapturedScreenSnapshot(
         excludeKeywords: List<String> = emptyList()
     ): CapturedControlNode? {
         val eligible = controls.filter { node ->
+            val realControlId = node.controlId.takeUnless { it.startsWith("node_") }.orEmpty()
             node.isClickable && node.isEnabled && excludeKeywords.none { ex ->
                 node.label.contains(ex, ignoreCase = true) ||
-                    node.controlId.contains(ex, ignoreCase = true)
+                    (realControlId.isNotEmpty() && realControlId.contains(ex, ignoreCase = true))
             }
         }
         if (eligible.isEmpty() || keywords.isEmpty()) return null
@@ -91,14 +92,15 @@ data class CapturedScreenSnapshot(
         for (node in eligible) {
             val trimmedLabel = node.label.trim()
             val normalizedLabel = normalizeActionLabel(trimmedLabel)
+            val realControlId = node.controlId.takeUnless { it.startsWith("node_") }.orEmpty()
             var nodeBestMatchScore = Int.MIN_VALUE
 
             for ((kwIndex, kw) in keywords.withIndex()) {
                 val matchTier = when {
                     trimmedLabel.equals(kw, ignoreCase = true) -> 400
                     normalizedLabel.isNotEmpty() && normalizedLabel.equals(kw, ignoreCase = true) -> 360
-                    node.controlId.contains(kw, ignoreCase = true) && trimmedLabel.length <= 28 -> 240
-                    trimmedLabel.contains(kw, ignoreCase = true) || node.controlId.contains(kw, ignoreCase = true) -> 130
+                    realControlId.isNotEmpty() && realControlId.contains(kw, ignoreCase = true) && trimmedLabel.length <= 28 -> 240
+                    trimmedLabel.contains(kw, ignoreCase = true) || (realControlId.isNotEmpty() && realControlId.contains(kw, ignoreCase = true)) -> 130
                     else -> continue
                 }
                 val kwPriorityBonus = ((keywords.size - kwIndex).coerceAtLeast(0)) * 12
@@ -871,12 +873,17 @@ class ShiptAdapter : PlatformAdapter {
 
         // Shipt must only rate when the driver selects an offer and opens the detail card (not Open Metro / list screens)
         val hasClaimAction = snapshot.findControlExcluding(
-            keywords = listOf("claim order", "claim bundle", "claim offer"),
+            keywords = listOf("claim order", "claim bundle", "claim offer", "claim delivery"),
             excludeKeywords = listOf("decline", "dismiss", "cancel", "drop", "release", "unclaim", "claimed", "claiming")
         ) != null ||
+            snapshot.controls.any { node ->
+                node.isClickable && node.isEnabled &&
+                    CapturedScreenSnapshot.normalizeActionLabel(node.label).equals("claim", ignoreCase = true)
+            } ||
             lower.contains("claim order") ||
             lower.contains("claim bundle") ||
-            lower.contains("claim offer")
+            lower.contains("claim offer") ||
+            lower.contains("claim delivery")
 
         val hasDetailSheetMarkers = lower.contains("shop at") ||
             lower.contains("deliver to") ||
@@ -885,6 +892,9 @@ class ShiptAdapter : PlatformAdapter {
             lower.contains("shop and deliver") ||
             lower.contains("delivery only") ||
             lower.contains("promo pay") ||
+            lower.contains("est tip") ||
+            lower.contains("est. tip") ||
+            lower.contains("plus $") ||
             lower.contains("total item") ||
             lower.contains("min est") ||
             lower.contains("est. total")
@@ -919,15 +929,18 @@ class ShiptAdapter : PlatformAdapter {
             lower.contains("commit to delivering")
         if (hasExplicitClaimConfirmText) return true
 
-        // Fallback: Shipt modal dialog with both Cancel/Back and Confirm/Yes/Claim buttons
-        val hasCancel = snapshot.findControlExcluding(
-            keywords = listOf("cancel", "never mind", "go back", "no"),
-            excludeKeywords = listOf("claim", "confirm")
-        ) != null
-        val hasConfirm = snapshot.findControlExcluding(
-            keywords = listOf("confirm", "yes, claim", "claim order", "claim bundle", "yes"),
-            excludeKeywords = listOf("cancel", "drop", "release", "unclaim", "decline", "dismiss")
-        ) != null
+        // Fallback: genuine Shipt modal confirmation dialog with exact Cancel/No and Confirm/Yes buttons.
+        // Never match synthetic node_* IDs, substrings like "promo"/"notes", or the plain "Claim order" sheet button.
+        val hasCancel = snapshot.controls.any { node ->
+            if (!node.isClickable || !node.isEnabled) return@any false
+            val lbl = CapturedScreenSnapshot.normalizeActionLabel(node.label).lowercase()
+            lbl in setOf("cancel", "never mind", "go back", "no", "no thanks", "not now")
+        }
+        val hasConfirm = snapshot.controls.any { node ->
+            if (!node.isClickable || !node.isEnabled) return@any false
+            val lbl = CapturedScreenSnapshot.normalizeActionLabel(node.label).lowercase()
+            lbl in setOf("confirm", "confirm claim", "confirm order", "yes, claim", "yes")
+        }
         return hasCancel && hasConfirm && (lower.contains("claim") || lower.contains("confirm"))
     }
 
@@ -1079,9 +1092,9 @@ class ShiptAdapter : PlatformAdapter {
         val text = snapshot.screenText
         if (text.isBlank()) return null
 
-        // 1. Shipt combined pay + est tip line (e.g. "$8.65 pay plus $0 est tip" or "$16.50 est. pay + $5.00 est. tip")
+        // 1. Shipt combined pay + est tip line (e.g. "$7 plus $0 est tip" or "$8.65 pay plus $0 est tip")
         val payPlusTipRegex = Regex(
-            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?pay\s*(?:plus|\+)\s*\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?tip""",
+            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:(?:est\.?\s*)?pay\s*)?(?:plus|\+)\s*\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?tip""",
             RegexOption.IGNORE_CASE
         )
         payPlusTipRegex.find(text)?.let { match ->
@@ -1158,7 +1171,7 @@ class PlatformAdapterRegistry(
     )
 ) {
     fun resolveByPackage(packageName: String): PlatformAdapter? =
-        adapters.firstOrNull { it.matchesPackage(packageName) }
+        adapters.firstOrNull { it.platform.supportsLiveCapture && it.matchesPackage(packageName) }
 
     fun resolveByPlatform(platform: DeliveryPlatform): PlatformAdapter =
         adapters.first { it.platform == platform }

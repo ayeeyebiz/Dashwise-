@@ -53,7 +53,7 @@ class OfferParser {
     companion object {
         private val MONEY_REGEX = Regex("""(\+)?\$\s*(\d{1,4})(?:\.(\d{1,2}))?(\+)?""")
         private val SHIPT_PAY_PLUS_TIP_REGEX = Regex(
-            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?pay\s*(?:plus|\+)\s*\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?tip""",
+            """\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:(?:est\.?\s*)?pay\s*)?(?:plus|\+)\s*\$\s*(\d{1,4}(?:\.\d{1,2})?)\s*(?:est\.?\s*)?tip""",
             RegexOption.IGNORE_CASE
         )
         private val ADDON_PAY_REGEX = Regex("""\+\s*\$\s*(\d{1,4})(?:\.(\d{1,2}))?""")

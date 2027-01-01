@@ -8,4 +8,4 @@
     android:canTakeScreenshot="true"
     android:description="@string/accessibility_service_description"
     android:notificationTimeout="250"
-    android:packageNames="com.doordash.driverapp,com.dd.driver,com.ubercab.driver,com.ubercab.driver.lite,com.ubercab.uberlite,com.shipt.shopper" />
+    android:packageNames="com.doordash.driverapp,com.dd.driver,com.shipt.shopper" />

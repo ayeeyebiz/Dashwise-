@@ -46,7 +46,7 @@ import kotlin.coroutines.resume
 class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwareAccess {
 
     companion object {
-        private val SUPPORTED_PACKAGES: Set<String> = DeliveryPlatform.ALL_SUPPORTED_PACKAGES
+        private val SUPPORTED_PACKAGES: Set<String> = DeliveryPlatform.ACTIVE_LIVE_PACKAGES
         private const val MAX_TREE_DEPTH = 32
         private const val MAX_NODES_PER_WINDOW = 700
         private const val MAX_TOTAL_NODES = 1100
@@ -226,9 +226,7 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             preloadedWindows = windowEntries,
             preloadedActiveRoot = activeRoot
         )
-        val isUberFloatingWindow = DeliveryPlatform.fromPackage(snapshot.packageName) == DeliveryPlatform.UBER_EATS &&
-            snapshot.isFloatingOverlay
-        if ((snapshot.isReadableForeground && !snapshot.isBlankOrError) || isUberFloatingWindow) {
+        if (snapshot.isReadableForeground && !snapshot.isBlankOrError) {
             coordinator?.onLiveScreenSnapshot(snapshot)
         }
     }
@@ -381,15 +379,6 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
             } else {
                 gestureX = null
                 gestureY = null
-            }
-
-            // Uber Driver custom/Compose offer cards routinely return true on ACTION_CLICK without acting;
-            // prefer a real single-finger gesture tap on verified live button coordinates, falling back to ACTION_CLICK.
-            val isUberControl = DeliveryPlatform.fromPackage(control.packageName) == DeliveryPlatform.UBER_EATS
-            if (isUberControl && gestureX != null && gestureY != null) {
-                if (dispatchSingleTapGesture(gestureX, gestureY)) {
-                    return@withContext true
-                }
             }
 
             if (bestTarget != null && !matchedIsOversizedWrapper) {
@@ -735,8 +724,6 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                 }
             }
 
-            val isUberPackage = DeliveryPlatform.fromPackage(pkg) == DeliveryPlatform.UBER_EATS
-
             fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
                 if (node == null ||
                     depth > MAX_TREE_DEPTH ||
@@ -783,7 +770,6 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     val effectiveLabel = when {
                         ownLabel.isNotEmpty() -> ownLabel
                         !isGiantWrapper -> collectDescendantLabel(node, maxDepth = 3)
-                        isUberPackage -> collectDescendantLabel(node, maxDepth = 4)
                         else -> ""
                     }
                     if (effectiveLabel.isNotEmpty() || (!isGiantWrapper && !node.viewIdResourceName.isNullOrEmpty())) {

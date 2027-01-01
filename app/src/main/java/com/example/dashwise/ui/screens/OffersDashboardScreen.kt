@@ -320,7 +320,7 @@ fun OffersDashboardScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Live DoorDash, Uber Eats, and Shipt offers appear automatically when capture is enabled, or tap Scan Offer Screenshot above.",
+                            text = "Live DoorDash and Shipt offers appear automatically when capture is enabled, or tap Scan Offer Screenshot above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MidnightTextSecondary
                         )
@@ -714,11 +714,7 @@ private fun ActiveDeliveryCard(
                 }
             }
 
-            val companionActionLabel = when (session.platform) {
-                DeliveryPlatform.UBER_EATS -> "Pause DoorDash"
-                DeliveryPlatform.DOORDASH -> "Stop Uber Requests"
-                DeliveryPlatform.SHIPT -> null
-            }
+            val companionActionLabel: String? = null
             if (companionActionLabel != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(

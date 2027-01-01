@@ -166,18 +166,6 @@ class LiveAutomationCoordinator(
     private var lastReconciledSummaryAtMs: Long = 0L
 
     @Volatile
-    private var lastUberOfferNotificationAtMs: Long = 0L
-
-    @Volatile
-    private var lastUberOcrProbeAtMs: Long = 0L
-
-    @Volatile
-    private var lastUberIdleProbeSignature: String? = null
-
-    @Volatile
-    private var lastUberIdleProbeSignatureAtMs: Long = 0L
-
-    @Volatile
     private var isCrossAppSwitching: Boolean = false
 
     private val crossAppPausedSessionIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -197,10 +185,6 @@ class LiveAutomationCoordinator(
 
     companion object {
         private const val ADAPTIVE_OCR_COOLDOWN_MS = 1_200L
-        private const val UBER_RECENT_NOTIFICATION_WINDOW_MS = 15_000L
-        private const val UBER_URGENT_OCR_PROBE_COOLDOWN_MS = 1_200L
-        private const val UBER_IDLE_OCR_PROBE_COOLDOWN_MS = 2_400L
-        private const val UBER_IDLE_SAME_TREE_SKIP_MS = 5_000L
         private const val SHIPT_ARMED_WINDOW_MS = 180_000L
         private const val SHIPT_PREVIEW_CLAIM_WINDOW_MS = 20 * 60_000L
         private const val STANDARD_DUPLICATE_OFFER_WINDOW_MS = 30 * 60_000L
@@ -282,7 +266,7 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Triggered by DashWiseNotificationListenerService when DoorDash / Uber Eats / Shipt posts a notification.
+     * Triggered by DashWiseNotificationListenerService when DoorDash / Shipt posts a notification.
      */
     fun onPlatformNotificationReceived(
         platform: DeliveryPlatform,
@@ -291,10 +275,11 @@ class LiveAutomationCoordinator(
         text: String
     ) {
         scope.launch {
+            if (!platform.supportsLiveCapture) return@launch
             val combined = "$title\n$text"
             val lower = combined.lowercase(Locale.US)
 
-            // 1. Check for post-delivery additional tip notification (DoorDash + Uber Driver + Shipt)
+            // 1. Check for post-delivery additional tip notification (DoorDash + Shipt)
             val isOfferTipEstimate = lower.contains("expected tip") ||
                 lower.contains("est. tip") ||
                 lower.contains("est tip") ||
@@ -320,63 +305,34 @@ class LiveAutomationCoordinator(
                 }
             }
 
-            // 2. Wake accessibility reader for incoming offer notification (with retries as Uber/DoorDash offer card animates in)
-            val isOfflineStatusNotice = lower.contains("you're offline") ||
-                lower.contains("went offline") ||
-                lower.contains("summary") ||
-                lower.contains("statement") ||
-                lower.contains("cash out")
-            val isUberOfferCandidate = platform == DeliveryPlatform.UBER_EATS &&
-                !isOfflineStatusNotice &&
-                (lower.contains("delivery") ||
-                    lower.contains("order") ||
-                    lower.contains("offer") ||
-                    lower.contains("trip") ||
-                    lower.contains("request") ||
-                    lower.contains("opportunity") ||
-                    lower.contains("exclusive") ||
-                    lower.contains("shop") ||
-                    lower.contains("package") ||
-                    lower.contains("courier") ||
-                    lower.contains("uber") ||
-                    lower.contains("$"))
-
-            if (isUberOfferCandidate ||
-                lower.contains("new order") ||
+            // 2. Wake accessibility reader for incoming offer notification (with retries as offer card animates in)
+            if (lower.contains("new order") ||
                 lower.contains("new delivery") ||
                 lower.contains("delivery") ||
                 lower.contains("offer") ||
-                lower.contains("trip") ||
-                lower.contains("trip radar") ||
                 lower.contains("request") ||
                 lower.contains("opportunity") ||
                 lower.contains("exclusive") ||
                 lower.contains("shop & pay") ||
                 lower.contains("shop and pay") ||
-                lower.contains("package") ||
                 lower.contains("$")
             ) {
-                if (platform == DeliveryPlatform.UBER_EATS) {
-                    lastUberOfferNotificationAtMs = System.currentTimeMillis()
-                }
                 performanceMonitor.increment(DiagnosticCounter.UNIQUE_SIGNAL)
                 val access = hardwareAccess
                 if (access != null) {
                     val snapshot = access.readCurrentSnapshotForPlatform(platform)
                     val adapter = platformRegistry.resolveByPackage(snapshot.packageName)
-                    val shouldAttemptDirect = (snapshot.isReadableForeground && !snapshot.isBlankOrError &&
-                        (adapter?.isOfferScreen(snapshot) == true || platform == DeliveryPlatform.UBER_EATS)) ||
-                        (platform == DeliveryPlatform.UBER_EATS && snapshot.packageName.isNotEmpty())
-                    if (shouldAttemptDirect) {
+                    if (snapshot.isReadableForeground && !snapshot.isBlankOrError &&
+                        adapter?.isOfferScreen(snapshot) == true
+                    ) {
                         processLiveScreenSnapshot(snapshot)
                     }
                     if (_liveOverlay.value?.offer?.platform != platform) {
                         kotlinx.coroutines.delay(350L)
                         val delayed = access.readCurrentSnapshotForPlatform(platform)
                         val delayedAdapter = platformRegistry.resolveByPackage(delayed.packageName)
-                        if ((delayed.isReadableForeground && !delayed.isBlankOrError &&
-                                (delayedAdapter?.isOfferScreen(delayed) == true || platform == DeliveryPlatform.UBER_EATS)) ||
-                            (platform == DeliveryPlatform.UBER_EATS && delayed.packageName.isNotEmpty())
+                        if (delayed.isReadableForeground && !delayed.isBlankOrError &&
+                            delayedAdapter?.isOfferScreen(delayed) == true
                         ) {
                             processLiveScreenSnapshot(delayed)
                         }
@@ -384,9 +340,7 @@ class LiveAutomationCoordinator(
                     if (_liveOverlay.value?.offer?.platform != platform) {
                         kotlinx.coroutines.delay(450L)
                         val retry = access.readCurrentSnapshotForPlatform(platform)
-                        if ((retry.isReadableForeground && !retry.isBlankOrError) ||
-                            (platform == DeliveryPlatform.UBER_EATS && retry.packageName.isNotEmpty())
-                        ) {
+                        if (retry.isReadableForeground && !retry.isBlankOrError) {
                             processLiveScreenSnapshot(retry)
                         }
                     }
@@ -447,12 +401,8 @@ class LiveAutomationCoordinator(
         try {
             if (isCrossAppSwitching) return
             val adapter = platformRegistry.resolveByPackage(snapshot.packageName) ?: return
-            val nowMs = System.currentTimeMillis()
-            val hasRecentUberNotice = adapter.platform == DeliveryPlatform.UBER_EATS &&
-                (nowMs - lastUberOfferNotificationAtMs) in 0L..UBER_RECENT_NOTIFICATION_WINDOW_MS
-            val canProbeObfuscatedUber = adapter.platform == DeliveryPlatform.UBER_EATS &&
-                (snapshot.isFloatingOverlay || hasRecentUberNotice)
-            if ((!snapshot.isReadableForeground || snapshot.isBlankOrError) && !canProbeObfuscatedUber) {
+            if (!adapter.platform.supportsLiveCapture) return
+            if (!snapshot.isReadableForeground || snapshot.isBlankOrError) {
                 return
             }
 
@@ -467,22 +417,8 @@ class LiveAutomationCoordinator(
                 return
             }
 
-            // A. Check if this is an incoming offer screen; for Uber Driver, escalate obfuscated
-            //    or floating offer cards to bounded on-device ML Kit OCR before giving up.
-            var effectiveSnapshot = snapshot
-            if (!adapter.isOfferScreen(effectiveSnapshot) &&
-                adapter.shouldProbeWithOcr(effectiveSnapshot, hasRecentUberNotice)
-            ) {
-                val probed = probeUberOfferWithOcrIfAllowed(
-                    snapshot = effectiveSnapshot,
-                    adapter = adapter,
-                    isUrgent = effectiveSnapshot.isFloatingOverlay || hasRecentUberNotice
-                )
-                if (probed != null) {
-                    effectiveSnapshot = probed
-                }
-            }
-
+            // A. Check if this is an incoming offer screen
+            val effectiveSnapshot = snapshot
             if (adapter.isOfferScreen(effectiveSnapshot)) {
                 processIncomingLiveOffer(effectiveSnapshot, adapter.platform, currentSettings)
                 return
@@ -511,32 +447,6 @@ class LiveAutomationCoordinator(
         }
     }
 
-    private suspend fun probeUberOfferWithOcrIfAllowed(
-        snapshot: CapturedScreenSnapshot,
-        adapter: com.example.dashwise.capture.PlatformAdapter,
-        isUrgent: Boolean
-    ): CapturedScreenSnapshot? {
-        val access = hardwareAccess ?: return null
-        val now = System.currentTimeMillis()
-        val cooldown = if (isUrgent) UBER_URGENT_OCR_PROBE_COOLDOWN_MS else UBER_IDLE_OCR_PROBE_COOLDOWN_MS
-        if ((now - lastUberOcrProbeAtMs) < cooldown) return null
-
-        // When Uber is sitting idle on the map with no notification or floating card, skip repeating
-        // OCR on an unchanged Accessibility tree for 5 seconds to keep CPU & battery overhead tiny.
-        if (!isUrgent) {
-            val treeSig = "${snapshot.screenText.hashCode()}|${snapshot.controls.size}|${snapshot.controls.firstOrNull()?.controlId}"
-            if (treeSig == lastUberIdleProbeSignature && (now - lastUberIdleProbeSignatureAtMs) < UBER_IDLE_SAME_TREE_SKIP_MS) {
-                return null
-            }
-            lastUberIdleProbeSignature = treeSig
-            lastUberIdleProbeSignatureAtMs = now
-        }
-
-        lastUberOcrProbeAtMs = now
-        lastOcrCaptureMs = now
-        val enriched = enrichSnapshotWithAuthorizedOcr(snapshot, access) ?: return null
-        return if (adapter.isOfferScreen(enriched)) enriched else null
-    }
 
     private suspend fun enrichSnapshotWithAuthorizedOcr(
         snapshot: CapturedScreenSnapshot,
@@ -723,19 +633,7 @@ class LiveAutomationCoordinator(
                 access.launchPlatformApp(platform)
 
             override suspend fun readPlatformSnapshot(platform: DeliveryPlatform): CapturedScreenSnapshot {
-                val raw = access.readCurrentSnapshotForPlatform(platform)
-                if (platform == DeliveryPlatform.UBER_EATS &&
-                    (raw.isBlankOrError || raw.controls.none {
-                        it.label.contains("offline", ignoreCase = true) ||
-                            it.label.contains("request", ignoreCase = true) ||
-                            it.label.contains("online", ignoreCase = true) ||
-                            it.label.contains("break", ignoreCase = true)
-                    })
-                ) {
-                    val enriched = enrichSnapshotWithAuthorizedOcr(raw, access)
-                    if (enriched != null) return enriched
-                }
-                return raw
+                return access.readCurrentSnapshotForPlatform(platform)
             }
 
             override suspend fun dispatchTap(control: CapturedControlNode): Boolean =
@@ -747,74 +645,27 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Automatically pauses companion platforms when a delivery starts:
-     * - Uber Eats active -> pauses DoorDash (if enabled)
-     * - DoorDash active -> stops new Uber Driver requests (if enabled)
-     * Shipt has no cross-app pause automation.
+     * Live Uber Driver support has been removed; cross-app pause switching between DoorDash
+     * and Uber Driver is no longer active. Shipt has no cross-app pause automation.
      */
+    @Suppress("UNUSED_PARAMETER")
     private fun maybeTriggerCrossAppPauseForActiveDelivery(
         sessionId: String,
         anonymousOrderId: String,
         activePlatform: DeliveryPlatform,
         settings: DashWiseSettings
     ) {
-        if (settings.isPaused) return
-        val access = hardwareAccess ?: return
-        val targetPlatforms = when {
-            activePlatform == DeliveryPlatform.UBER_EATS && settings.autoPauseDoorDashOnUber ->
-                listOf(DeliveryPlatform.DOORDASH)
-            activePlatform == DeliveryPlatform.DOORDASH && settings.autoStopUberOnDoorDash ->
-                listOf(DeliveryPlatform.UBER_EATS)
-            else -> emptyList()
-        }.filter { access.isPlatformAppInstalled(it) }
-
-        if (targetPlatforms.isEmpty()) return
-        if (!crossAppPausedSessionIds.add(sessionId)) return
-
-        scope.launch {
-            executeCrossAppPauseSequence(
-                sessionId = sessionId,
-                anonymousOrderId = anonymousOrderId,
-                activePlatform = activePlatform,
-                targetPlatforms = targetPlatforms,
-                returnToActiveApp = true
-            )
-        }
+        return
     }
 
     /**
-     * Manual 1-tap trigger from the Active Delivery card:
-     * - Uber Eats -> pauses DoorDash
-     * - DoorDash -> stops new Uber Driver requests
+     * Manual cross-app pause trigger retained as a safe guard now that live Uber Driver support
+     * has been removed.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun pauseCompanionPlatformNow(activePlatform: DeliveryPlatform, sessionId: String? = null) {
-        val candidateTargets = when (activePlatform) {
-            DeliveryPlatform.UBER_EATS -> listOf(DeliveryPlatform.DOORDASH)
-            DeliveryPlatform.DOORDASH -> listOf(DeliveryPlatform.UBER_EATS)
-            DeliveryPlatform.SHIPT -> return
-        }
-        val access = hardwareAccess
-        if (access == null) {
-            val label = candidateTargets.joinToString(" & ") { it.displayName }
-            _statusEvent.value = "Enable Accessibility Service in Live Setup to pause $label"
-            return
-        }
-        val installedTargets = candidateTargets.filter { access.isPlatformAppInstalled(it) }
-        if (installedTargets.isEmpty()) {
-            val label = candidateTargets.joinToString(" or ") { it.displayName }
-            _statusEvent.value = "$label is not installed on this device"
-            return
-        }
-        scope.launch {
-            val active = sessionId?.let { repository.getOfferById(it) } ?: repository.getActiveDeliverySession()
-            executeCrossAppPauseSequence(
-                sessionId = active?.id,
-                anonymousOrderId = active?.anonymousOrderId,
-                activePlatform = activePlatform,
-                targetPlatforms = installedTargets,
-                returnToActiveApp = true
-            )
-        }
+        if (activePlatform == DeliveryPlatform.SHIPT) return
+        _statusEvent.value = "Live Uber Driver support has been removed"
     }
 
     private suspend fun executeCrossAppPauseSequence(
@@ -914,35 +765,9 @@ class LiveAutomationCoordinator(
         access: LivePlatformHardwareAccess,
         adapter: com.example.dashwise.capture.PlatformAdapter
     ): PlatformActionBridge {
-        if (adapter.platform != DeliveryPlatform.UBER_EATS) {
-            return object : PlatformActionBridge {
-                override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
-                    return access.readCurrentSnapshotForPlatform(adapter.platform)
-                }
-
-                override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
-                    return access.dispatchTap(control)
-                }
-            }
-        }
         return object : PlatformActionBridge {
             override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
-                val raw = access.readCurrentSnapshotForPlatform(DeliveryPlatform.UBER_EATS)
-                val hasBothActionControls = adapter.findAcceptControl(raw) != null &&
-                    adapter.findDeclineControl(raw) != null
-                if ((adapter.isOfferScreen(raw) && hasBothActionControls) ||
-                    adapter.isAcceptedPickupTransition(raw) ||
-                    adapter.isEarningsSummaryScreen(raw)
-                ) {
-                    return raw
-                }
-                if (raw.packageName.isNotBlank()) {
-                    val enriched = enrichSnapshotWithAuthorizedOcr(raw, access)
-                    if (enriched != null) {
-                        return enriched
-                    }
-                }
-                return raw
+                return access.readCurrentSnapshotForPlatform(adapter.platform)
             }
 
             override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
@@ -962,15 +787,10 @@ class LiveAutomationCoordinator(
         var parsed = adapter.parseOffer(workingSnapshot, offerParser)
         performanceMonitor.recordLatency(LatencyStage.PARSING, (System.currentTimeMillis() - parseStart).coerceAtLeast(1L))
 
-        // OCR Fallback: Run on-device ML Kit OCR when accessibility text is missing payout/mileage,
-        // when a shopping offer is missing its item count, OR when Uber Driver hides button controls —
-        // strictly inside authorized platform foreground!
-        val needsUberControlOcr = platform == DeliveryPlatform.UBER_EATS &&
-            adapter.findAcceptControl(workingSnapshot) == null &&
-            workingSnapshot.controls.none { it.controlId.startsWith("ocr_") }
+        // OCR Fallback: Run on-device ML Kit OCR when accessibility text is missing payout/mileage
+        // or when a shopping offer is missing its item count — strictly inside authorized platform foreground!
         val needsOcrFallback = !parsed.isEconomicsValid ||
-            (parsed.isShopping && parsed.shoppingItemCount == 0) ||
-            needsUberControlOcr
+            (parsed.isShopping && parsed.shoppingItemCount == 0)
         if (needsOcrFallback) {
             val now = System.currentTimeMillis()
             val access = hardwareAccess
@@ -1071,10 +891,13 @@ class LiveAutomationCoordinator(
         ) ?: currentOverlay?.offer?.takeIf { open ->
             val bothHaveMiles = open.listedMileage > 0.0 && parsed.listedMileage != null && parsed.listedMileage > 0.0
             val milesCompatible = !bothHaveMiles || kotlin.math.abs(open.listedMileage - parsed.listedMileage!!) <= 0.15
+            val shiptPayoutCompatible = platform != DeliveryPlatform.SHIPT ||
+                (parsed.offeredPayout != null && kotlin.math.abs(open.offeredPayout - parsed.offeredPayout) <= 0.05)
             open.platform == platform &&
                 open.isAddOn == effectiveIsAddOn &&
                 (now - open.createdAt) <= 30_000L &&
                 milesCompatible &&
+                shiptPayoutCompatible &&
                 open.status in setOf(OfferStatus.OFFER_RECEIVED, OfferStatus.OFFER_VERIFIED, OfferStatus.NEEDS_REVIEW) &&
                 (open.status == OfferStatus.NEEDS_REVIEW ||
                     (open.merchantName != "Unknown Merchant" &&
@@ -1160,7 +983,12 @@ class LiveAutomationCoordinator(
                         existingDup.status
                     }
                 )
-                repository.updateOffer(upgradedOffer)
+                if (upgradedOffer.platform != DeliveryPlatform.SHIPT || repository.getOfferById(upgradedOffer.id) != null) {
+                    repository.updateOffer(upgradedOffer)
+                } else {
+                    pendingShiptPreviewOffer = upgradedOffer
+                    pendingShiptPreviewAtMs = now
+                }
 
                 val isStillActionable = upgradedOffer.status in setOf(
                     OfferStatus.OFFER_RECEIVED,
