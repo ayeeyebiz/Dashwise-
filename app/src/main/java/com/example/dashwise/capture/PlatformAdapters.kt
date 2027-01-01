@@ -535,6 +535,9 @@ class DoorDashAdapter : PlatformAdapter {
 class UberEatsAdapter : PlatformAdapter {
     override val platform: DeliveryPlatform = DeliveryPlatform.UBER_EATS
     override val packageName: String = DeliveryPlatform.UBER_EATS.packageName
+    override val supportsAutoAccept: Boolean = false
+    override val supportsAutoDecline: Boolean = false
+    override val expectsMultiStepAccept: Boolean = false
 
     companion object {
         private val UBER_ADDON_PLUS_MILES = Regex("""\+\s*\d{1,2}(?:\.\d{1,2})?\s*(?:mi|miles|mile)\b""", RegexOption.IGNORE_CASE)
@@ -560,6 +563,12 @@ class UberEatsAdapter : PlatformAdapter {
         if (isEarningsSummaryScreen(snapshot)) return false
 
         val hasAcceptControl = findAcceptControl(snapshot) != null
+        val hasInterestedButton = lower.contains("i'm interested") ||
+            lower.contains("im interested") ||
+            snapshot.controls.any {
+                it.label.contains("i'm interested", ignoreCase = true) ||
+                    it.label.contains("im interested", ignoreCase = true)
+            }
         val hasDeclineControl = findDeclineControl(snapshot) != null
         val hasMoney = lower.contains("$")
         val hasMiles = UBER_MI_UNIT_REGEX.containsMatchIn(lower)
@@ -567,6 +576,8 @@ class UberEatsAdapter : PlatformAdapter {
         val hasTimeDistanceBadge = UBER_TIME_DISTANCE_REGEX.containsMatchIn(lower)
         val hasAddOnCue = isAddOnScreen(snapshot)
         val hasDeliveryTypeWord = lower.contains("delivery") ||
+            lower.contains("shop & deliver") ||
+            lower.contains("shop and deliver") ||
             lower.contains("shop & pay") ||
             lower.contains("shop and pay") ||
             lower.contains("package") ||
@@ -576,10 +587,13 @@ class UberEatsAdapter : PlatformAdapter {
         // Explicit live-offer cues that prove an incoming Uber Driver offer card is on screen
         // even when an active delivery screen ("Confirm pickup", "Start delivery") is underneath.
         val hasExplicitOfferCue = hasAcceptControl ||
+            hasInterestedButton ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
             lower.contains("includes expected tip") ||
             lower.contains("incl. expected tip") ||
+            lower.contains("guaranteed (incl. tip)") ||
+            lower.contains("incl. tip") ||
             lower.contains("expected tip") ||
             lower.contains("upfront tip") ||
             lower.contains("est. tip") ||
@@ -602,9 +616,9 @@ class UberEatsAdapter : PlatformAdapter {
             (hasMiles && hasMinutes) ||
             (hasDeliveryTypeWord && (hasMiles || hasMinutes))
 
-        // Allow OCR fallback if Uber Driver's Accept / Match button + distance/cue appear even without $ in accessibility nodes
+        // Allow OCR fallback if Uber Driver's Accept / Match / I'm interested button + distance/cue appear even without $ in accessibility nodes
         return (hasMoney && hasOfferCue) ||
-            (hasAcceptControl && (hasMiles || hasMinutes || hasDeclineControl || hasDeliveryTypeWord || lower.contains("exclusive") || lower.contains("trip radar")))
+            ((hasAcceptControl || hasInterestedButton) && (hasMiles || hasMinutes || hasDeclineControl || hasDeliveryTypeWord || lower.contains("exclusive") || lower.contains("trip radar")))
     }
 
     override fun shouldProbeWithOcr(
@@ -633,6 +647,12 @@ class UberEatsAdapter : PlatformAdapter {
             findDeclineControl(snapshot) != null ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
+            lower.contains("shop & deliver") ||
+            lower.contains("shop and deliver") ||
+            lower.contains("guaranteed (incl. tip)") ||
+            lower.contains("incl. tip") ||
+            lower.contains("i'm interested") ||
+            lower.contains("im interested") ||
             lower.contains("expected tip") ||
             lower.contains("upfront tip") ||
             lower.contains("add delivery") ||
@@ -641,14 +661,9 @@ class UberEatsAdapter : PlatformAdapter {
             return hasPartialOfferHint
         }
 
-        // Foreground Uber Driver online screen ("Finding trips" / "You're online" / map):
-        // Uber frequently renders its incoming offer card in a custom view/Compose surface with
-        // hidden accessibility descendants, so allow throttled on-device OCR probing when online.
-        return hasPartialOfferHint ||
-            lower.contains("finding trips") ||
-            lower.contains("you're online") ||
-            lower.contains("today's earnings") ||
-            snapshot.controls.isNotEmpty()
+        // Avoid idle OCR polling on "Finding trips" / "You're online" map screens when no offer
+        // notification, floating overlay, or partial offer cue is present.
+        return hasPartialOfferHint
     }
 
     override fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean {
@@ -660,6 +675,12 @@ class UberEatsAdapter : PlatformAdapter {
         val hasLiveOfferMarkers = findAcceptControl(snapshot) != null ||
             lower.contains("exclusive") ||
             lower.contains("trip radar") ||
+            lower.contains("shop & deliver") ||
+            lower.contains("shop and deliver") ||
+            lower.contains("guaranteed (incl. tip)") ||
+            lower.contains("incl. tip") ||
+            lower.contains("i'm interested") ||
+            lower.contains("im interested") ||
             lower.contains("includes expected tip") ||
             lower.contains("incl. expected tip") ||
             lower.contains("tap to accept") ||

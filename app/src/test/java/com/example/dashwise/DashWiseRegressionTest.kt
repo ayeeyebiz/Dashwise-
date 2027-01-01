@@ -1159,7 +1159,10 @@ class DashWiseRegressionTest {
         assertNotNull("Real DoorDash Dasher package com.doordash.driverapp must resolve", ddAdapter)
         assertEquals(DeliveryPlatform.DOORDASH, ddAdapter!!.platform)
 
-        assertNull("Live Uber Driver package com.ubercab.driver must not resolve", registry.resolveByPackage("com.ubercab.driver"))
+        val uberResolved = registry.resolveByPackage("com.ubercab.driver")
+        assertNotNull("Live Uber Driver package com.ubercab.driver must resolve for read-only overlay", uberResolved)
+        assertFalse("Uber must never auto-accept", uberResolved!!.supportsAutoAccept)
+        assertFalse("Uber must never auto-decline", uberResolved.supportsAutoDecline)
         val uberAdapterDirect = registry.resolveByPlatform(DeliveryPlatform.UBER_EATS)
 
         val coordinator = LiveAutomationCoordinator(
@@ -1229,8 +1232,13 @@ class DashWiseRegressionTest {
         )
         assertTrue(uberAdapterDirect.isOfferScreen(uberExclusive))
         coordinator.processLiveScreenSnapshot(uberExclusive)
-        assertEquals("Live Uber screen must not replace DoorDash overlay", DeliveryPlatform.DOORDASH, coordinator.liveOverlay.value?.offer?.platform)
-        assertEquals("Chipotle Mexican Grill", coordinator.liveOverlay.value?.offer?.merchantName)
+        val uberOverlay = coordinator.liveOverlay.value
+        assertNotNull("Live Uber Exclusive offer must display read-only overlay", uberOverlay)
+        assertEquals(DeliveryPlatform.UBER_EATS, uberOverlay!!.offer.platform)
+        assertEquals("McDonald's", uberOverlay.offer.merchantName)
+        assertEquals(AutomationDecisionAction.NONE, uberOverlay.ruleEvaluation.recommendedAction)
+        assertEquals("Rating Only", uberOverlay.ruleEvaluation.decisionLabel)
+        assertFalse(uberOverlay.isPendingAutomation)
 
         // 3. Uber Driver Trip Radar / Match parser check (legacy direct adapter)
         val uberTripRadar = CapturedScreenSnapshot(
@@ -1630,23 +1638,16 @@ class DashWiseRegressionTest {
             bridge = acceptBridge,
             extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
         )
-        assertEquals(AutomationState.VERIFIED_ACCEPTED, acceptRes.finalState)
-        assertEquals(listOf("uber_match_btn"), acceptTaps)
+        assertEquals("Uber auto-accept must be blocked in AutomationStateMachine", AutomationState.IDLE, acceptRes.finalState)
+        assertEquals(0, acceptTaps.size)
+        assertEquals(0, acceptRes.dispatchCount)
 
-        // Verify Uber Decline via top-right "✕" button
+        // Verify Uber auto-decline is also strictly blocked (zero taps)
         val declineTaps = mutableListOf<String>()
-        var declineStep = 0
         val declineBridge = object : PlatformActionBridge {
-            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot {
-                return if (declineStep == 0) matchSnapshot else CapturedScreenSnapshot(
-                    packageName = DeliveryPlatform.UBER_EATS.packageName,
-                    screenText = "You're online • Finding trips",
-                    controls = emptyList()
-                )
-            }
+            override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot = matchSnapshot
             override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
                 declineTaps.add(control.controlId)
-                declineStep++
                 return true
             }
         }
@@ -1659,9 +1660,9 @@ class DashWiseRegressionTest {
             requireDeclineConfirmation = true,
             extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
         )
-        assertEquals(AutomationState.VERIFIED_DECLINED, declineRes.finalState)
-        assertEquals(listOf("uber_dismiss_x"), declineTaps)
-        assertEquals(1, declineRes.dispatchCount)
+        assertEquals("Uber auto-decline must be blocked in AutomationStateMachine", AutomationState.IDLE, declineRes.finalState)
+        assertEquals(0, declineTaps.size)
+        assertEquals(0, declineRes.dispatchCount)
     }
 
     // 40. LiveAutomationCoordinator does NOT cancel in-flight 2-step DoorDash decline when intermediate frames arrive
@@ -2584,10 +2585,16 @@ class DashWiseRegressionTest {
         assertFalse("Incoming Uber offer with background Today's earnings must NOT be misclassified as earnings summary", uberAdapter.isEarningsSummaryScreen(uberOfferSnap))
         assertTrue("Incoming Uber Exclusive offer must be recognized by UberEatsAdapter", uberAdapter.isOfferScreen(uberOfferSnap))
 
-        // Live Uber Driver capture is disabled; no offer should be saved or overlaid
+        // Live Uber Driver capture is read-and-overlay only: overlay shown with Rating Only and zero automation
         coordinator.processLiveScreenSnapshot(uberOfferSnap)
-        assertEquals(0, repository.getAllOffersSnapshot().size)
-        assertNull("Live Uber overlay must not be displayed", coordinator.liveOverlay.value)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        val overlay = coordinator.liveOverlay.value
+        assertNotNull("Live Uber read-only overlay must be displayed", overlay)
+        assertEquals(DeliveryPlatform.UBER_EATS, overlay!!.offer.platform)
+        assertEquals(11.45, overlay.offer.offeredPayout, 0.01)
+        assertEquals("Rating Only", overlay.ruleEvaluation.decisionLabel)
+        assertEquals(AutomationDecisionAction.NONE, overlay.ruleEvaluation.recommendedAction)
+        assertFalse(overlay.isPendingAutomation)
 
         // Direct adapter/parser check remains valid for legacy economics parsing
         val parsed = uberAdapter.parseOffer(uberOfferSnap, parser)
@@ -2674,9 +2681,10 @@ class DashWiseRegressionTest {
             requireDeclineConfirmation = true,
             extractFingerprint = { if (uberAdapter.isOfferScreen(it)) uberAdapter.parseOffer(it, parser).fingerprint else null }
         )
-        assertEquals(AutomationState.VERIFIED_DECLINED, res.finalState)
-        assertEquals(listOf("node_42"), tapped)
-        assertEquals(1, res.dispatchCount)
+        // Auto-decline must stay strictly disabled for Uber (zero taps)
+        assertEquals(AutomationState.IDLE, res.finalState)
+        assertEquals(0, tapped.size)
+        assertEquals(0, res.dispatchCount)
     }
 
     // 50. Uber Driver Delivery (2) stacked offer and Shop & Pay offer with item count
@@ -2761,7 +2769,7 @@ class DashWiseRegressionTest {
             floatingOverlay = FloatingOfferOverlayManager(context)
         )
 
-        // 1. Primary Uber order accepted
+        // 1. Primary Uber order recognized as read-only overlay (zero auto-tap)
         val firstUber = CapturedScreenSnapshot(
             packageName = DeliveryPlatform.UBER_EATS.packageName,
             screenText = "Delivery\nExclusive\n$10.50\nIncludes expected tip\n22 mins (4.0 mi) total\nChipotle\nAccept",
@@ -2769,10 +2777,12 @@ class DashWiseRegressionTest {
             capturedAt = now
         )
         coordinator.processLiveScreenSnapshot(firstUber)
-        assertNull("Live Uber Driver capture is disabled", coordinator.liveOverlay.value)
-        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertNotNull("Live Uber read-only overlay must display", coordinator.liveOverlay.value)
+        assertEquals("Rating Only", coordinator.liveOverlay.value!!.ruleEvaluation.decisionLabel)
+        assertFalse(coordinator.liveOverlay.value!!.isPendingAutomation)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
 
-        // 2. Direct adapter still recognizes add-on text, while live coordinator ignores Uber
+        // 2. Uber add-on over active delivery screen is recognized as read-only overlay
         val uberAddOnOverActive = CapturedScreenSnapshot(
             packageName = DeliveryPlatform.UBER_EATS.packageName,
             screenText = """
@@ -2792,8 +2802,10 @@ class DashWiseRegressionTest {
         assertTrue(uberAdapter.isAddOnScreen(uberAddOnOverActive))
 
         coordinator.processLiveScreenSnapshot(uberAddOnOverActive)
-        assertNull("Live Uber add-on must be ignored while live Uber support is disabled", coordinator.liveOverlay.value)
-        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertNotNull("Live Uber add-on must display read-only overlay", coordinator.liveOverlay.value)
+        assertEquals(DeliveryPlatform.UBER_EATS, coordinator.liveOverlay.value!!.offer.platform)
+        assertEquals("Rating Only", coordinator.liveOverlay.value!!.ruleEvaluation.decisionLabel)
+        assertFalse(coordinator.liveOverlay.value!!.isPendingAutomation)
     }
 
     // 52. Uber Driver full live delivery lifecycle + post-delivery tip notification reconciliation
@@ -2821,7 +2833,7 @@ class DashWiseRegressionTest {
             floatingOverlay = FloatingOfferOverlayManager(context)
         )
 
-        // Live Uber capture is disabled; verify snapshots and notifications are ignored safely
+        // Live Uber capture is read-and-overlay only: offer is saved & rated with zero taps
         coordinator.processLiveScreenSnapshot(
             CapturedScreenSnapshot(
                 packageName = DeliveryPlatform.UBER_EATS.packageName,
@@ -2830,14 +2842,18 @@ class DashWiseRegressionTest {
                 capturedAt = now
             )
         )
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        val liveUber = coordinator.liveOverlay.value
+        assertNotNull(liveUber)
+        assertEquals("Rating Only", liveUber!!.ruleEvaluation.decisionLabel)
+        assertFalse(liveUber.isPendingAutomation)
         coordinator.onPlatformNotificationReceived(
             platform = DeliveryPlatform.UBER_EATS,
             notificationKey = "uber_tip_991",
             title = "Uber Driver",
             text = "Nice! You received a $4.50 tip!"
         )
-        assertEquals(0, repository.getAllOffersSnapshot().size)
-        assertNull(coordinator.liveOverlay.value)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
     }
 
     // 53. Real DoorDash screenshot bug: map edge noise ("sterfield", "Mountclair Rd", "$34.60 This dash"),
@@ -3610,12 +3626,18 @@ class DashWiseRegressionTest {
         }
         coordinator.onAccessibilityServiceConnected(fakeHardware)
 
-        // Live Uber Driver capture & OCR escalation are disabled: no offer, tap, or overlay may occur
+        // Obfuscated floating overlay escalates to on-device OCR for read-only rating with ZERO taps
         coordinator.processLiveScreenSnapshot(obfuscatedUberFloatingSnap)
-        assertEquals(0, repository.getAllOffersSnapshot().size)
-        assertEquals(0, tappedControls.size)
-        assertNull(coordinator.liveOverlay.value)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
+        assertEquals("Uber must receive zero taps even in FULL_AUTOMATION", 0, tappedControls.size)
+        val ocrOverlay = coordinator.liveOverlay.value
+        assertNotNull("Obfuscated Uber floating overlay must recover via OCR", ocrOverlay)
+        assertEquals("Panda Express", ocrOverlay!!.offer.merchantName)
+        assertEquals(12.80, ocrOverlay.offer.offeredPayout, 0.01)
+        assertEquals("Rating Only", ocrOverlay.ruleEvaluation.decisionLabel)
+        assertFalse(ocrOverlay.isPendingAutomation)
 
+        // Idle online screen must NOT trigger OCR probing or create false offers
         val idleOnlyUberSnap = CapturedScreenSnapshot(
             packageName = DeliveryPlatform.UBER_EATS.packageName,
             screenText = "You're online\nFinding trips",
@@ -3623,7 +3645,7 @@ class DashWiseRegressionTest {
             capturedAt = now + 10_000L
         )
         coordinator.processLiveScreenSnapshot(idleOnlyUberSnap)
-        assertEquals(0, repository.getAllOffersSnapshot().size)
+        assertEquals(1, repository.getAllOffersSnapshot().size)
         assertEquals(0, tappedControls.size)
         assertNull(coordinator.liveOverlay.value)
     }
@@ -5454,21 +5476,33 @@ class DashWiseRegressionTest {
     }
 
     @Test
-    fun testLiveUberSupportRemovedWhileHistoricalUberTaxRecordsPreserved() = runTest {
-        assertFalse(DeliveryPlatform.UBER_EATS.supportsLiveCapture)
-        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver"))
-        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver.lite"))
-        assertFalse(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.uberlite"))
+    fun testLiveUberReadOnlyOverlayWorksWithZeroTapsAndTaxRecordsPreserved() = runTest {
+        assertTrue(DeliveryPlatform.UBER_EATS.supportsLiveCapture)
+        assertFalse(DeliveryPlatform.UBER_EATS.supportsAutoTap)
+        assertTrue(DeliveryPlatform.UBER_EATS.isRatingOnly)
+        assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver"))
+        assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.driver.lite"))
+        assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains("com.ubercab.uberlite"))
         assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains(DeliveryPlatform.DOORDASH.packageName))
         assertTrue(DeliveryPlatform.ACTIVE_LIVE_PACKAGES.contains(DeliveryPlatform.SHIPT.packageName))
 
         val registry = PlatformAdapterRegistry()
-        assertNull("Live package registry must ignore Uber Driver", registry.resolveByPackage("com.ubercab.driver"))
+        val uberAdapter = registry.resolveByPackage("com.ubercab.driver")
+        assertNotNull("Live package registry must resolve Uber Driver for read-only capture", uberAdapter)
+        assertFalse("Uber must never auto-accept", uberAdapter!!.supportsAutoAccept)
+        assertFalse("Uber must never auto-decline", uberAdapter.supportsAutoDecline)
         assertNotNull(registry.resolveByPackage(DeliveryPlatform.DOORDASH.packageName))
         assertNotNull(registry.resolveByPackage(DeliveryPlatform.SHIPT.packageName))
 
         val settingsStore = SettingsDataStore(context)
         try {
+            settingsStore.updateSettings {
+                it.copy(
+                    automationMode = AutomationMode.FULL_AUTOMATION,
+                    isPaused = false
+                )
+            }
+            val tapped = mutableListOf<CapturedControlNode>()
             val coordinator = LiveAutomationCoordinator(
                 context = context,
                 repository = repository,
@@ -5488,16 +5522,35 @@ class DashWiseRegressionTest {
                 soundManager = OfferSoundAlertManager(),
                 floatingOverlay = FloatingOfferOverlayManager(context)
             )
+            coordinator.onAccessibilityServiceConnected(object : LivePlatformHardwareAccess {
+                override suspend fun readCurrentSnapshot(): CapturedScreenSnapshot =
+                    CapturedScreenSnapshot(packageName = DeliveryPlatform.UBER_EATS.packageName, screenText = "")
+                override suspend fun readCurrentSnapshotForPlatform(platform: DeliveryPlatform): CapturedScreenSnapshot =
+                    CapturedScreenSnapshot(packageName = platform.packageName, screenText = "")
+                override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                    tapped.add(control)
+                    return true
+                }
+                override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? = null
+            })
             coordinator.processLiveScreenSnapshot(
                 CapturedScreenSnapshot(
                     packageName = DeliveryPlatform.UBER_EATS.packageName,
-                    screenText = "Delivery\nExclusive\n$15.00\n4.0 mi\nAccept",
-                    controls = listOf(CapturedControlNode("uber_accept", "Accept", true, true)),
+                    screenText = "Delivery\nExclusive\n$15.00\nIncludes expected tip\n18 min (4.0 mi) total\nChipotle\nAccept",
+                    controls = listOf(CapturedControlNode("uber_accept", "Accept", true, true, packageName = "com.ubercab.driver")),
                     capturedAt = System.currentTimeMillis()
                 )
             )
-            assertNull("Uber live snapshot must not open overlay", coordinator.liveOverlay.value)
-            assertEquals("Uber live snapshot must not insert offers", 0, repository.getAllOffersSnapshot().size)
+            val overlay = coordinator.liveOverlay.value
+            assertNotNull("Uber live snapshot must open read-only overlay", overlay)
+            assertEquals(DeliveryPlatform.UBER_EATS, overlay!!.offer.platform)
+            assertFalse("Uber overlay must never pend automation", overlay.isPendingAutomation)
+            assertEquals(AutomationDecisionAction.NONE, overlay.ruleEvaluation.recommendedAction)
+            assertEquals("Rating Only", overlay.ruleEvaluation.decisionLabel)
+
+            // Even manual overlay action dispatch must NEVER tap inside Uber Driver
+            coordinator.dispatchManualOverlayAction(overlay, accept = true)
+            assertEquals("Uber must receive zero taps", 0, tapped.size)
 
             // Historical Uber Eats record must still store, query, and survive backup/restore for taxes
             val historicalUber = OfferEntity(

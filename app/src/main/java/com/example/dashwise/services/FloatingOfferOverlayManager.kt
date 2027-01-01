@@ -273,7 +273,7 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 else if (offer.isStacked && offer.dropoffCount > 1) append(" • ${offer.dropoffCount}x STACK")
                 if (offer.isShopping && offer.shoppingItemCount > 0) append(" • ${offer.shoppingItemCount} ITEMS")
                 else if (offer.isShopping) append(" • SHOP")
-                if (offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT) {
+                if (!offer.platform.supportsAutoTap) {
                     append(if (isBlocked) " • BLOCKED" else " • RATING ONLY")
                 } else {
                     append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
@@ -404,7 +404,7 @@ class FloatingOfferOverlayManager(private val context: Context) {
             })
         }
 
-        val isRatingOnlyPlatform = offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
+        val isRatingOnlyPlatform = !offer.platform.supportsAutoTap
         if (!isRatingOnlyPlatform && state.isPendingAutomation) {
             val autoRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -444,10 +444,14 @@ class FloatingOfferOverlayManager(private val context: Context) {
             card.addView(autoRow)
         }
 
-        // Row 4: Actionable Accept / Decline buttons (or rating-only guidance for Shipt)
+        // Row 4: Actionable Accept / Decline buttons (or read-only guidance for Uber Eats / Shipt)
         if (isRatingOnlyPlatform) {
             card.addView(TextView(context).apply {
-                text = "Claim or skip manually in Shipt — order amount adds when finished."
+                text = if (offer.platform == com.example.dashwise.model.DeliveryPlatform.UBER_EATS) {
+                    "Accept or decline in Uber"
+                } else {
+                    "Claim or skip manually in Shipt — order amount adds when finished."
+                }
                 setTextColor(primaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setPadding(dp(14), dp(11), dp(14), dp(11))

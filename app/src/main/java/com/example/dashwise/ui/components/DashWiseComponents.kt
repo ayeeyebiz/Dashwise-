@@ -827,7 +827,7 @@ fun LiveOfferOverlayCard(
                 }
             }
 
-            val isRatingOnlyPlatform = offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
+            val isRatingOnlyPlatform = !offer.platform.supportsAutoTap
             if (!isRatingOnlyPlatform && state.isPendingAutomation) {
                 IosRowCard(
                     containerColor = accent.copy(alpha = 0.14f),
@@ -873,7 +873,11 @@ fun LiveOfferOverlayCard(
             if (isRatingOnlyPlatform) {
                 IosRowCard {
                     Text(
-                        text = "Claim or skip manually in Shipt — order amount adds automatically when finished.",
+                        text = if (offer.platform == com.example.dashwise.model.DeliveryPlatform.UBER_EATS) {
+                            "Accept or decline in Uber"
+                        } else {
+                            "Claim or skip manually in Shipt — order amount adds automatically when finished."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MidnightTextSecondary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)

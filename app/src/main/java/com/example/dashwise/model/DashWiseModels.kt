@@ -4,7 +4,8 @@ enum class DeliveryPlatform(
     val displayName: String,
     val packageName: String,
     val packageNames: Set<String> = setOf(packageName),
-    val supportsLiveCapture: Boolean = true
+    val supportsLiveCapture: Boolean = true,
+    val supportsAutoTap: Boolean = true
 ) {
     DOORDASH(
         displayName = "DoorDash",
@@ -15,12 +16,17 @@ enum class DeliveryPlatform(
         displayName = "Uber Eats",
         packageName = "com.ubercab.driver",
         packageNames = setOf("com.ubercab.driver", "com.ubercab.driver.lite", "com.ubercab.uberlite"),
-        supportsLiveCapture = false
+        supportsLiveCapture = true,
+        supportsAutoTap = false
     ),
     SHIPT(
         displayName = "Shipt",
-        packageName = "com.shipt.shopper"
+        packageName = "com.shipt.shopper",
+        supportsAutoTap = false
     );
+
+    val isRatingOnly: Boolean
+        get() = !supportsAutoTap
 
     fun matchesPackage(pkg: String): Boolean =
         packageNames.any { it.equals(pkg, ignoreCase = true) }

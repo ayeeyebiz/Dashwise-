@@ -94,7 +94,7 @@ class OfferParser {
             RegexOption.IGNORE_CASE
         )
         private val UBER_PAREN_STACK_REGEX = Regex(
-            """(?:delivery|deliveries|shop\s*(?:&|and)\s*pay|package|connect|courier)\s*\(\s*(\d)\s*\)""",
+            """(?:delivery|deliveries|shop\s*(?:&|and)\s*(?:pay|deliver)|package|connect|courier)\s*\(\s*(\d)\s*\)""",
             RegexOption.IGNORE_CASE
         )
         private val UBER_TIME_MILE_PAIR_REGEX = Regex(
@@ -631,7 +631,8 @@ class OfferParser {
 
     private fun detectPlatform(lower: String, hint: DeliveryPlatform): DeliveryPlatform = when {
         lower.contains("ubereats") || lower.contains("uber eats") || lower.contains("uber driver") ||
-            lower.contains("trip radar") || lower.contains("includes expected tip") || lower.contains("incl. expected tip") ->
+            lower.contains("trip radar") || lower.contains("includes expected tip") ||
+            lower.contains("incl. expected tip") || lower.contains("i'm interested") ->
             DeliveryPlatform.UBER_EATS
         lower.contains("shipt") -> DeliveryPlatform.SHIPT
         lower.contains("doordash") || lower.contains("dasher") -> DeliveryPlatform.DOORDASH
@@ -1040,9 +1041,9 @@ class OfferParser {
             "pizza bag", "pizza bag required", "catering bag", "catering bag required",
             "id check", "id verification", "signature required", "pin required", "cash on delivery",
             "alcohol", "heavy item", "heavy order", "heavy pay",
-            "guaranteed", "incl. tips", "includes expected tip",
+            "guaranteed", "guaranteed (incl. tip)", "incl. tip", "incl. tips", "includes expected tip",
             "expected tip", "est. tip", "total will be higher", "leave at door", "hand it to me",
-            "exclusive", "trip radar", "match", "tap to accept", "package", "delivery", "connect",
+            "exclusive", "trip radar", "match", "i'm interested", "im interested", "tap to accept", "package", "delivery", "connect",
             "opportunity", "high paying offer", "priority access", "top dasher", "platinum", "gold", "silver",
             "google map", "google maps", "map", "my location", "zoom in", "zoom out",
             "review your order", "available orders", "open metro", "my orders",

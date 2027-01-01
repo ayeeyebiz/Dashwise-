@@ -182,8 +182,8 @@ class RuleEvaluator {
         }
 
         // Separate Auto Accept / Auto Decline switches (disabled until explicitly enabled!)
-        // Shipt is rating-only: driver manually claims or skips orders in Shipt
-        val isRatingOnlyPlatform = parsed.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
+        // Read-only platforms (Uber Eats and Shipt) are rating-only: driver manually acts inside those apps
+        val isRatingOnlyPlatform = !parsed.platform.supportsAutoTap
         val modeAllowsAccept = effectiveMode == AutomationMode.AUTO_ACCEPT || effectiveMode == AutomationMode.FULL_AUTOMATION
         val modeAllowsDecline = effectiveMode == AutomationMode.AUTO_DECLINE || effectiveMode == AutomationMode.FULL_AUTOMATION
         val blockedRequestsAutoDecline = matchedBlockedMerchant?.autoDecline == true &&
@@ -206,7 +206,7 @@ class RuleEvaluator {
         }
 
         val decisionLabel = when {
-            matchedBlockedMerchant != null && isRatingOnlyPlatform -> "Blocked (Shipt)"
+            matchedBlockedMerchant != null && isRatingOnlyPlatform -> "Blocked (${parsed.platform.displayName})"
             matchedBlockedMerchant != null && action == AutomationDecisionAction.AUTO_DECLINE -> "Blocked • Auto Decline"
             matchedBlockedMerchant != null -> "Blocked"
             isRatingOnlyPlatform -> "Rating Only"

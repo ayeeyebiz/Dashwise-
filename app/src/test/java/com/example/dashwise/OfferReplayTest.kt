@@ -270,6 +270,65 @@ class OfferReplayTest {
                 controls = emptyList()
             ),
             expectOfferScreen = false
+        ),
+        // 9. Uber Eats Delivery with "Guaranteed (incl. tip)" and "I'm interested" (anonymized)
+        OfferReplayCase(
+            name = "uber_delivery_guaranteed_incl_tip_interested",
+            platform = DeliveryPlatform.UBER_EATS,
+            snapshot = CapturedScreenSnapshot(
+                packageName = "com.ubercab.driver",
+                screenText = """
+                    Delivery
+                    $7.05
+                    Guaranteed (incl. tip)
+                    29 min (11.4 mi) total
+                    McDonald's® (000 Sample Cir)
+                    Sample Dr & Other Dr, Anytown
+                    I'm interested
+                """.trimIndent(),
+                controls = listOf(
+                    CapturedControlNode("ub_close", "X", true, true, 880, 1250, 1000, 1360, "com.ubercab.driver"),
+                    CapturedControlNode("ub_interested", "I'm interested", true, true, 60, 2020, 1020, 2170, "com.ubercab.driver")
+                )
+            ),
+            expectOfferScreen = true,
+            expectPayout = 7.05,
+            expectMileage = 11.4,
+            expectMinutes = 29,
+            expectMerchantContains = "McDonald's",
+            expectDropoffs = 1,
+            expectShopping = false
+        ),
+        // 10. Uber Eats Shop & Deliver Exclusive with "1 item (1 unit)" (anonymized)
+        OfferReplayCase(
+            name = "uber_shop_and_deliver_exclusive",
+            platform = DeliveryPlatform.UBER_EATS,
+            snapshot = CapturedScreenSnapshot(
+                packageName = "com.ubercab.driver",
+                screenText = """
+                    Shop & Deliver
+                    Exclusive
+                    $7.08
+                    Includes expected tip
+                    1 item (1 unit)
+                    32 min (11.2 mi) total
+                    PetSmart (Sample Heights)
+                    Sample St & Old Sample St, Anytown
+                    Accept
+                """.trimIndent(),
+                controls = listOf(
+                    CapturedControlNode("ub_close", "X", true, true, 880, 1180, 1000, 1290, "com.ubercab.driver"),
+                    CapturedControlNode("ub_accept", "Accept", true, true, 60, 2020, 1020, 2170, "com.ubercab.driver")
+                )
+            ),
+            expectOfferScreen = true,
+            expectPayout = 7.08,
+            expectMileage = 11.2,
+            expectMinutes = 32,
+            expectMerchantContains = "PetSmart",
+            expectDropoffs = 1,
+            expectShopping = true,
+            expectShoppingItems = 1
         )
     )
 
@@ -288,6 +347,12 @@ class OfferReplayTest {
                 fixture.expectOfferScreen,
                 adapter.isOfferScreen(fixture.snapshot)
             )
+
+            if (fixture.platform == DeliveryPlatform.UBER_EATS) {
+                assertFalse("Uber adapter must disable auto-accept", uberAdapter.supportsAutoAccept)
+                assertFalse("Uber adapter must disable auto-decline", uberAdapter.supportsAutoDecline)
+                assertFalse("Uber platform must disable auto-tap", DeliveryPlatform.UBER_EATS.supportsAutoTap)
+            }
 
             if (fixture.platform == DeliveryPlatform.SHIPT && fixture.expectOfferScreen) {
                 assertFalse(

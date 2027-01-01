@@ -13,7 +13,7 @@
         <package android:name="com.doordash.driverapp" />
         <package android:name="com.dd.driver" />
         <package android:name="com.shipt.shopper" />
-        <!-- Launch-only for multi-app pause/resume reminder notification button (no accessibility capture) -->
+        <!-- Read-and-overlay only for Uber Driver (zero taps of any kind) -->
         <package android:name="com.ubercab.driver" />
         <package android:name="com.ubercab.driver.lite" />
         <package android:name="com.ubercab.uberlite" />
@@ -53,7 +53,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Real Android AccessibilityService for DoorDash and Shipt -->
+        <!-- Real Android AccessibilityService for DoorDash, Uber Driver (read-only), and Shipt (read-only) -->
         <service
             android:name=".dashwise.services.DashWiseAccessibilityService"
             android:exported="true"
