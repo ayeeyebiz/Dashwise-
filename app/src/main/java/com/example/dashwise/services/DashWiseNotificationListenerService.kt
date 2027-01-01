@@ -4,6 +4,8 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.dashwise.DashWiseApplication
+import com.example.dashwise.diagnostics.OfferPipelineLogger
+import com.example.dashwise.diagnostics.OfferPipelineStage
 import com.example.dashwise.model.DeliveryPlatform
 
 /**
@@ -41,7 +43,21 @@ class DashWiseNotificationListenerService : NotificationListenerService() {
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString("\n")
-        if (title.isBlank() && text.isBlank()) return
+        if (title.isBlank() && text.isBlank()) {
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.EVENT,
+                reason = "Notification had blank title and text",
+                platform = platform
+            )
+            return
+        }
+
+        OfferPipelineLogger.shared.logStage(
+            stage = OfferPipelineStage.EVENT,
+            outcome = "NOTIFICATION_RECEIVED",
+            platform = platform,
+            rawSnippet = "$title\n$text"
+        )
 
         coordinator?.onPlatformNotificationReceived(
             platform = platform,

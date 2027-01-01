@@ -23,6 +23,8 @@ import com.example.dashwise.data.SettingsDataStore
 import com.example.dashwise.data.db.OfferEntity
 import com.example.dashwise.diagnostics.DiagnosticCounter
 import com.example.dashwise.diagnostics.LatencyStage
+import com.example.dashwise.diagnostics.OfferPipelineLogger
+import com.example.dashwise.diagnostics.OfferPipelineStage
 import com.example.dashwise.diagnostics.PerformanceMonitor
 import com.example.dashwise.earnings.EarningsReconciliationEngine
 import com.example.dashwise.intelligence.AdaptiveIntelligenceEngine
@@ -415,8 +417,20 @@ class LiveAutomationCoordinator(
         try {
             if (isCrossAppSwitching) return
             val adapter = platformRegistry.resolveByPackage(snapshot.packageName) ?: return
-            if (!adapter.platform.supportsLiveCapture) return
+            if (!adapter.platform.supportsLiveCapture) {
+                OfferPipelineLogger.shared.logFailure(
+                    stage = OfferPipelineStage.EVENT,
+                    reason = "Platform live capture disabled",
+                    platform = adapter.platform
+                )
+                return
+            }
             if (!snapshot.isReadableForeground || snapshot.isBlankOrError) {
+                OfferPipelineLogger.shared.logFailure(
+                    stage = OfferPipelineStage.SCREEN_TEXT,
+                    reason = "Foreground unreadable or blank",
+                    platform = adapter.platform
+                )
                 return
             }
 
@@ -427,6 +441,11 @@ class LiveAutomationCoordinator(
 
             val currentSettings = settingsStore.settingsFlow.first()
             if (currentSettings.isPaused) {
+                OfferPipelineLogger.shared.logFailure(
+                    stage = OfferPipelineStage.RULES,
+                    reason = "Automation paused by driver",
+                    platform = adapter.platform
+                )
                 hideAllOverlays()
                 return
             }
@@ -468,13 +487,34 @@ class LiveAutomationCoordinator(
     ): CapturedScreenSnapshot? {
         if (snapshot.packageName.isBlank()) return null
         val shotStart = System.currentTimeMillis()
-        val bitmap = access.captureAuthorizedScreenshot(snapshot.packageName) ?: return null
+        val bitmap = access.captureAuthorizedScreenshot(snapshot.packageName) ?: run {
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.OCR,
+                reason = "Authorized screenshot returned null",
+                platform = DeliveryPlatform.fromPackage(snapshot.packageName)
+            )
+            return null
+        }
         performanceMonitor.recordLatency(LatencyStage.SCREENSHOT, (System.currentTimeMillis() - shotStart).coerceAtLeast(1L))
         return try {
             when (val ocrRes = ocrEngine.recognizeBitmap(bitmap)) {
                 is OcrResult.Success -> {
                     performanceMonitor.recordLatency(LatencyStage.OCR, ocrRes.latencyMs)
-                    if (ocrRes.text.isBlank() && ocrRes.lines.isEmpty()) return null
+                    if (ocrRes.text.isBlank() && ocrRes.lines.isEmpty()) {
+                        OfferPipelineLogger.shared.logFailure(
+                            stage = OfferPipelineStage.OCR,
+                            reason = "OCR succeeded with empty text and zero lines",
+                            platform = DeliveryPlatform.fromPackage(snapshot.packageName)
+                        )
+                        return null
+                    }
+                    OfferPipelineLogger.shared.logStage(
+                        stage = OfferPipelineStage.OCR,
+                        outcome = "OK",
+                        platform = DeliveryPlatform.fromPackage(snapshot.packageName),
+                        reason = "chars=${ocrRes.text.length} lines=${ocrRes.lines.size} ms=${ocrRes.latencyMs}",
+                        rawSnippet = ocrRes.text
+                    )
                     val mergedText = buildString {
                         if (snapshot.screenText.isNotBlank()) {
                             append(snapshot.screenText)
@@ -492,10 +532,20 @@ class LiveAutomationCoordinator(
                 }
                 is OcrResult.TimedOut -> {
                     performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                    OfferPipelineLogger.shared.logFailure(
+                        stage = OfferPipelineStage.OCR,
+                        reason = "OCR timed out",
+                        platform = DeliveryPlatform.fromPackage(snapshot.packageName)
+                    )
                     null
                 }
                 is OcrResult.Failure -> {
                     performanceMonitor.increment(DiagnosticCounter.SERVICE_ERROR)
+                    OfferPipelineLogger.shared.logFailure(
+                        stage = OfferPipelineStage.OCR,
+                        reason = "OCR error: ${ocrRes.reason}",
+                        platform = DeliveryPlatform.fromPackage(snapshot.packageName)
+                    )
                     null
                 }
             }
@@ -1133,6 +1183,13 @@ class LiveAutomationCoordinator(
         // Never persist bogus $0.00 ghost cards (e.g., partial/active delivery frames missing payout)
         if (parsed.offeredPayout == null || parsed.offeredPayout <= 0.0) {
             performanceMonitor.increment(DiagnosticCounter.UNVERIFIED_SIGNAL)
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.PARSING,
+                reason = "Missing payout (${parsed.payoutHoldReason ?: parsed.missingFields.joinToString(",")})",
+                platform = platform,
+                offerRef = parsed.fingerprint.take(10),
+                rawSnippet = workingSnapshot.screenText
+            )
             return
         }
 
@@ -1213,6 +1270,23 @@ class LiveAutomationCoordinator(
             isReliablyLinkedAddOn = isAddOnContext,
             blockedMerchants = currentSettings.blockedMerchants
         )
+        if (rating.isRatingWithheld) {
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.PARSING,
+                reason = "Rating withheld: ${rating.withheldReason ?: "unverified economics"}",
+                platform = platform,
+                offerRef = parsed.fingerprint.take(10),
+                rawSnippet = workingSnapshot.screenText
+            )
+        } else {
+            OfferPipelineLogger.shared.logStage(
+                stage = OfferPipelineStage.RULES,
+                outcome = ruleEval.recommendedAction.name,
+                platform = platform,
+                offerRef = parsed.fingerprint.take(10),
+                reason = "score=${rating.score} payout=$${"%.2f".format(Locale.US, parsed.offeredPayout ?: 0.0)} mi=${parsed.listedMileage ?: 0.0} mode=${currentSettings.effectiveAutomationMode.name}"
+            )
+        }
 
         val commitStart = System.currentTimeMillis()
         val offerId = "offer_${UUID.randomUUID().toString().take(10)}"

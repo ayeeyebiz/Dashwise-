@@ -20,6 +20,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.example.dashwise.DashWiseApplication
 import com.example.dashwise.capture.CapturedControlNode
 import com.example.dashwise.capture.CapturedScreenSnapshot
+import com.example.dashwise.diagnostics.OfferPipelineLogger
+import com.example.dashwise.diagnostics.OfferPipelineStage
 import com.example.dashwise.model.DeliveryPlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -246,6 +248,12 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
         )
         if (snapshot.isReadableForeground && !snapshot.isBlankOrError) {
             coordinator?.onLiveScreenSnapshot(snapshot)
+        } else {
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.SCREEN_TEXT,
+                reason = "Snapshot unreadable or blank (readable=${snapshot.isReadableForeground}, blank=${snapshot.isBlankOrError})",
+                platform = DeliveryPlatform.fromPackage(targetPkg)
+            )
         }
     }
 
@@ -364,6 +372,11 @@ class DashWiseAccessibilityService : AccessibilityService(), LivePlatformHardwar
                     preferredY = control.centerY
                 )
                 if (safePt == null) {
+                    OfferPipelineLogger.shared.logFailure(
+                        stage = OfferPipelineStage.OVERLAY,
+                        reason = "OCR tap blocked by floating window",
+                        platform = targetPlatform
+                    )
                     coordinator?.onTapBlockedByFloatingWindow(control.label)
                     return@withContext false
                 }

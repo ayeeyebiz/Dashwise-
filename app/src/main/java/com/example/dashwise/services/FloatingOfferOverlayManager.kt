@@ -16,6 +16,8 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.example.dashwise.diagnostics.OfferPipelineLogger
+import com.example.dashwise.diagnostics.OfferPipelineStage
 import com.example.dashwise.model.AutomationDecisionAction
 import com.example.dashwise.ui.LiveOfferOverlayState
 import java.util.Locale
@@ -54,7 +56,15 @@ class FloatingOfferOverlayManager(private val context: Context) {
         onCancelAutomation: () -> Unit,
         onDismiss: () -> Unit
     ) {
-        if (!canDrawOverlays()) return
+        if (!canDrawOverlays()) {
+            OfferPipelineLogger.shared.logFailure(
+                stage = OfferPipelineStage.OVERLAY,
+                reason = "Overlay permission (SYSTEM_ALERT_WINDOW) not granted",
+                platform = state.offer.platform,
+                offerRef = state.offer.anonymousOrderId
+            )
+            return
+        }
         val renderKey = "${state.offer.id}|${state.offer.fingerprint}|${state.isCheckingHold}|${state.isPendingAutomation}|${state.rating.score}"
         if (attachedView != null && lastRenderedKey == renderKey) {
             // Prevent duplicate overlay churn on repeated OCR readings of the same offer
@@ -98,9 +108,21 @@ class FloatingOfferOverlayManager(private val context: Context) {
             runCatching {
                 windowManager.addView(cardView, params)
                 attachedView = cardView
-            }.onFailure {
+                OfferPipelineLogger.shared.logStage(
+                    stage = OfferPipelineStage.OVERLAY,
+                    outcome = "RENDERED",
+                    platform = state.offer.platform,
+                    offerRef = state.offer.anonymousOrderId
+                )
+            }.onFailure { err ->
                 attachedView = null
                 lastRenderedKey = null
+                OfferPipelineLogger.shared.logFailure(
+                    stage = OfferPipelineStage.OVERLAY,
+                    reason = "WindowManager.addView failed: ${err.javaClass.simpleName}",
+                    platform = state.offer.platform,
+                    offerRef = state.offer.anonymousOrderId
+                )
             }
         }
     }
