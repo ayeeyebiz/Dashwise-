@@ -91,6 +91,7 @@ fun ReportsScreen(
     onExportCsv: () -> Unit,
     onEraseTodayTotals: () -> Unit,
     onEraseLiveOrderHistory: () -> Unit,
+    onClearOrderCards: () -> Unit = {},
     onUpdateSettings: ((DashWiseSettings) -> DashWiseSettings) -> Unit
 ) {
     var activeSubTab by remember { mutableIntStateOf(0) } // 0 = Financial Ledger, 1 = DAI Intelligence
@@ -294,11 +295,11 @@ fun ReportsScreen(
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_reports_erase_all"),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
+                        border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.7f))
                     ) {
-                        Icon(Icons.Filled.Delete, contentDescription = null, tint = DashRed, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = DashGreen, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Erase All Orders", color = DashRed, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
+                        Text("Clear Order Cards", color = DashGreen, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                     }
                 }
             }
@@ -680,23 +681,61 @@ fun ReportsScreen(
         AlertDialog(
             onDismissRequest = { showEraseAllDialog = false },
             containerColor = MidnightCard,
-            title = { Text("Erase All Live Order History?", color = MidnightTextPrimary) },
+            title = { Text("Clear Order Cards or Delete Tax Data", color = MidnightTextPrimary) },
             text = {
-                Text(
-                    "Permanently delete all captured orders, delivery stops, earnings totals, and manual adjustments? Your saved rule profiles and app settings will NOT be deleted.",
-                    color = MidnightTextSecondary
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Clearing order cards removes them from History & Offers while keeping ALL earnings, mileage, tips, adjustments, Reports, CSV exports, and backups intact for taxes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MidnightTextSecondary
+                    )
+                    Button(
+                        onClick = {
+                            onClearOrderCards()
+                            showEraseAllDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_reports_clear_cards"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                    ) {
+                        Text(
+                            "Clear Order Cards Only (Keep Tax History)",
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
+                    Text(
+                        "Only use the option below to permanently wipe ALL financial totals (a safety backup is saved automatically first).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DashRed.copy(alpha = 0.9f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onEraseLiveOrderHistory()
+                            showEraseAllDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_reports_erase_all"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, DashRed.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            "Permanently Wipe All Orders (Save Safety Backup)",
+                            color = DashRed,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
+                }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onEraseLiveOrderHistory()
-                        showEraseAllDialog = false
-                    },
-                    modifier = Modifier.testTag("confirm_reports_erase_all"),
-                    colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
-                ) { Text("Erase All", fontWeight = FontWeight.Bold) }
-            },
+            confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showEraseAllDialog = false }) { Text("Cancel") }
             }

@@ -697,9 +697,11 @@ fun LiveSetupScreen(
                     }
                     Text(
                         text = if (backupStatus.lastBackupAt != null) {
-                            "Auto-synced ${backupFmt.format(Date(backupStatus.lastBackupAt))} • app settings, ${backupStatus.profileCount} profiles, ${backupStatus.offerCount} orders saved to ${backupStatus.locationLabel}."
+                            val gross = String.format(java.util.Locale.US, "$%.2f", backupStatus.totalGrossEarnings)
+                            val miles = String.format(java.util.Locale.US, "%.1f mi", backupStatus.totalMileage)
+                            "Auto-synced ${backupFmt.format(Date(backupStatus.lastBackupAt))} • ${backupStatus.offerCount} orders ($gross • $miles), ${backupStatus.adjustmentCount} adjustments, ${backupStatus.profileCount} profiles & settings saved to ${backupStatus.locationLabel}. Clearing order cards keeps all tax & financial backups intact."
                         } else {
-                            "Android Auto Backup + automatic mirror to Downloads/DashWise/dashwise_auto_backup.json keep all app settings, profiles, rules, and earnings safe across app updates and reinstalls."
+                            "Android Auto Backup + automatic mirror to Downloads/DashWise/dashwise_auto_backup.json keep all earnings, mileage, tips, adjustments, settings, and profiles safe for tax records across updates and reinstalls."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MidnightTextSecondary

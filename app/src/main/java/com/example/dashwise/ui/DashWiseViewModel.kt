@@ -1402,8 +1402,13 @@ class DashWiseViewModel(
 
     fun clearHistorySafely() {
         viewModelScope.launch {
+            _liveOverlay.value?.let { overlay ->
+                automationMachine.cancelPendingDecision(overlay.offer.id)
+                _liveOverlay.value = null
+            }
+            liveCoordinator.hideAllOverlays()
             repository.clearHistorySafely()
-            _statusBannerMessage.value = "History list hidden (earnings, profiles & settings preserved)"
+            _statusBannerMessage.value = "Order cards cleared — all earnings, mileage, tax records, profiles & settings preserved"
         }
     }
 
@@ -1418,20 +1423,30 @@ class DashWiseViewModel(
                 }
             }
             liveCoordinator.hideAllOverlays()
+            val safetyFile = backupManager.savePreWipeSafetySnapshot()
             repository.eraseDayTotals(start, end)
-            _statusBannerMessage.value = "Today's orders and day totals erased"
+            _statusBannerMessage.value = if (safetyFile != null) {
+                "Today's totals erased (safety backup saved: $safetyFile)"
+            } else {
+                "Today's orders and day totals erased"
+            }
         }
     }
 
-    fun eraseLiveOrderHistory(includeAdjustments: Boolean = true) {
+    fun eraseLiveOrderHistory(includeAdjustments: Boolean = false) {
         viewModelScope.launch {
             _liveOverlay.value?.let { overlay ->
                 automationMachine.cancelPendingDecision(overlay.offer.id)
                 _liveOverlay.value = null
             }
             liveCoordinator.hideAllOverlays()
+            val safetyFile = backupManager.savePreWipeSafetySnapshot()
             repository.eraseLiveOrderHistory(includeAdjustments = includeAdjustments)
-            _statusBannerMessage.value = "All live order history erased (rule profiles & settings preserved)"
+            _statusBannerMessage.value = if (safetyFile != null) {
+                "History wiped (tax safety backup saved to Downloads/DashWise/$safetyFile)"
+            } else {
+                "All live order history erased (rule profiles & settings preserved)"
+            }
         }
     }
 
@@ -1518,7 +1533,9 @@ class DashWiseViewModel(
         viewModelScope.launch {
             val status = backupManager.autoBackupToDownloads(force = true)
             _statusBannerMessage.value = if (status.lastError == null) {
-                "Saved backup (app settings, ${status.profileCount} profiles, ${status.offerCount} orders) to ${status.locationLabel}"
+                val gross = String.format(java.util.Locale.US, "$%.2f", status.totalGrossEarnings)
+                val miles = String.format(java.util.Locale.US, "%.1f mi", status.totalMileage)
+                "Backed up settings, ${status.profileCount} profiles, ${status.offerCount} orders ($gross • $miles), ${status.adjustmentCount} adj to ${status.locationLabel}"
             } else {
                 "Backup failed: ${status.lastError}"
             }
@@ -1529,8 +1546,10 @@ class DashWiseViewModel(
         viewModelScope.launch {
             runCatching { backupManager.exportBackupToUri(uri) }
                 .onSuccess { status ->
+                    val gross = String.format(java.util.Locale.US, "$%.2f", status.totalGrossEarnings)
+                    val miles = String.format(java.util.Locale.US, "%.1f mi", status.totalMileage)
                     _statusBannerMessage.value =
-                        "Exported backup (app settings, ${status.profileCount} profiles, ${status.offerCount} orders)"
+                        "Exported settings, ${status.profileCount} profiles, ${status.offerCount} orders ($gross • $miles), ${status.adjustmentCount} adj"
                 }
                 .onFailure { err ->
                     _statusBannerMessage.value = "Export failed: ${err.message ?: "Unable to save file"}"

@@ -434,7 +434,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onOfferClick = { inspectedOfferId = it.id },
                             onClearHistory = viewModel::clearHistorySafely,
                             onEraseTodayTotals = viewModel::eraseTodayTotals,
-                            onEraseLiveOrderHistory = viewModel::eraseLiveOrderHistory
+                            onEraseLiveOrderHistory = viewModel::clearHistorySafely
                         )
 
                         DashWiseTab.REPORTS -> ReportsScreen(
@@ -457,7 +457,8 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                                 shareCsvExport(context, csv)
                             },
                             onEraseTodayTotals = viewModel::eraseTodayTotals,
-                            onEraseLiveOrderHistory = viewModel::eraseLiveOrderHistory,
+                            onEraseLiveOrderHistory = { viewModel.eraseLiveOrderHistory(includeAdjustments = false) },
+                            onClearOrderCards = viewModel::clearHistorySafely,
                             onUpdateSettings = viewModel::updateSettings
                         )
                     }

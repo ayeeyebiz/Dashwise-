@@ -261,15 +261,35 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { showEraseDialog = false },
             containerColor = MidnightCard,
-            title = { Text("Erase Order History or Day Totals", color = MidnightTextPrimary) },
+            title = { Text("Clear Order Cards", color = MidnightTextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Choose what to erase. Your saved rule profiles and automation settings are always preserved.",
+                        "Clearing order cards removes them from History & Offers while keeping ALL earnings, mileage, tips, manual adjustments, Reports, CSV exports, and tax backups completely safe.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MidnightTextSecondary
                     )
                     Button(
+                        onClick = {
+                            onClearHistory()
+                            showEraseDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_dialog_erase_all_history"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
+                    ) {
+                        Text(
+                            "Clear Live Order Cards (Keep Earnings & Tax Data)",
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
+                    OutlinedButton(
                         onClick = {
                             onEraseTodayTotals()
                             showEraseDialog = false
@@ -280,39 +300,15 @@ fun HistoryScreen(
                             .testTag("btn_dialog_erase_today"),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DashOrange, contentColor = MidnightBackground)
+                        border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
                     ) {
-                        Text("Erase Today's Totals & Orders", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
-                    Button(
-                        onClick = {
-                            onEraseLiveOrderHistory()
-                            showEraseDialog = false
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_dialog_erase_all_history"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DashRed, contentColor = MidnightBackground)
-                    ) {
-                        Text("Erase All Live Order History", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onClearHistory()
-                            showEraseDialog = false
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_dialog_hide_history_only"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, MidnightOutline)
-                    ) {
-                        Text("Hide History List Only (Keep Totals)", color = MidnightTextPrimary, textAlign = TextAlign.Center, maxLines = 2)
+                        Text(
+                            "Erase Today's Totals & Orders Only",
+                            color = DashOrange,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
                     }
                 }
             },

@@ -5586,6 +5586,127 @@ class DashWiseRegressionTest {
             settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
         }
     }
+
+    @Test
+    fun testClearOrderCardsPreservesTaxFinancialsAndBackupNeverOverwritesWithEmpty() = runTest {
+        val settingsStore = SettingsDataStore(context)
+        val backupManager = com.example.dashwise.data.DashWiseBackupManager(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore
+        )
+        val mirrorFile = java.io.File(context.filesDir, com.example.dashwise.data.DashWiseBackupManager.AUTO_BACKUP_FILENAME)
+        if (mirrorFile.exists()) mirrorFile.delete()
+
+        try {
+            val now = System.currentTimeMillis()
+            val completedOrder = OfferEntity(
+                id = "tax_order_1",
+                anonymousOrderId = "ORD-TAX1",
+                fingerprint = "fp_tax_order_1",
+                platform = DeliveryPlatform.DOORDASH,
+                merchantName = "Target",
+                merchantLocationId = "doordash_target",
+                offeredPayout = 18.50,
+                verifiedFinalPayout = 21.00,
+                additionalTip = 5.00,
+                listedMileage = 6.2,
+                actualMileage = 6.8,
+                estimatedMinutes = 30,
+                pickupCount = 1,
+                dropoffCount = 1,
+                isShopping = true,
+                shoppingItemCount = 8,
+                shoppingUnitCount = 10,
+                isStacked = false,
+                isAddOn = false,
+                isMixedStack = false,
+                smartRating = 88,
+                ratingCategory = RatingCategory.fromScore(88),
+                dollarsPerMile = 2.98,
+                estimatedHourly = 37.0,
+                estimatedExpense = 2.38,
+                estimatedProfit = 18.62,
+                status = OfferStatus.EARNINGS_RECONCILED,
+                workflowType = DeliveryWorkflowType.SHOPPING_CHECKOUT,
+                createdAt = now - 3_600_000L,
+                completedAt = now - 1_800_000L
+            )
+            repository.upsertOffer(completedOrder)
+            val adj = EarningsAdjustmentEntity(
+                id = "tax_adj_1",
+                amount = 12.50,
+                dateEpochMillis = now - 1_000_000L,
+                merchantName = "Cash Tip",
+                reason = "Off-app tip for tax ledger",
+                createdAt = now - 1_000_000L
+            )
+            repository.addEarningsAdjustment(adj)
+
+            // 1. Clearing live order cards hides them from History/Offers but preserves ALL tax & financial data!
+            repository.clearHistorySafely()
+            assertTrue("Order cards must be hidden from visible history", repository.visibleHistoryOffers.first().isEmpty())
+            val allAfterClear = repository.getAllOffersSnapshot()
+            assertEquals("Completed order must stay in DB for tax reporting", 1, allAfterClear.size)
+            assertTrue(allAfterClear.first().isHistoryCleared)
+            assertEquals(26.00, allAfterClear.first().effectivePayout, 0.01)
+            assertEquals(6.8, allAfterClear.first().effectiveMileage, 0.01)
+            assertEquals(1, repository.getAllAdjustments().size)
+
+            // 2. Full backup captures cleared-card financial records & adjustments with accurate summary totals
+            val status = backupManager.autoBackupToDownloads(force = true)
+            assertEquals(1, status.offerCount)
+            assertEquals(1, status.completedOfferCount)
+            assertEquals(1, status.adjustmentCount)
+            assertEquals(38.50, status.totalGrossEarnings, 0.01)
+            assertEquals(6.8, status.totalMileage, 0.01)
+            assertTrue("Backup mirror must exist on disk", mirrorFile.exists())
+            val savedJson = mirrorFile.readText(Charsets.UTF_8)
+            assertTrue(savedJson.contains("full_financial_and_settings"))
+
+            // 3. Pre-wipe safety snapshot preserves full tax ledger before any destructive erase
+            val safetyName = backupManager.savePreWipeSafetySnapshot()
+            assertNotNull("Safety snapshot filename must be returned", safetyName)
+            val safetyFile = java.io.File(context.filesDir, safetyName!!)
+            assertTrue("Safety snapshot must exist on disk", safetyFile.exists())
+
+            // 4. Even after a full destructive wipe + non-default settings, auto-backup MUST NOT overwrite
+            //    the populated financial backup with an empty database!
+            repository.eraseLiveOrderHistory(includeAdjustments = true)
+            settingsStore.updateSettings { it.copy(dailyEarningsGoal = 300.0) }
+            assertEquals(0, repository.getAllOffersSnapshot().size)
+            assertEquals(0, repository.getAllAdjustments().size)
+
+            backupManager.autoBackupToDownloads(force = false)
+            val mirrorAfterWipe = org.json.JSONObject(mirrorFile.readText(Charsets.UTF_8))
+            assertEquals(
+                "Auto-backup must NEVER overwrite populated financial backup with 0 offers",
+                1,
+                mirrorAfterWipe.getJSONArray("offers").length()
+            )
+            assertEquals(
+                "Auto-backup must NEVER overwrite populated adjustments backup with 0 adjustments",
+                1,
+                mirrorAfterWipe.getJSONArray("adjustments").length()
+            )
+
+            // 5. Restore recovers 100% of tax/financial records faithfully
+            val restoreSummary = backupManager.restoreFromJson(safetyFile.readText(Charsets.UTF_8))
+            assertEquals(1, restoreSummary.offerCount)
+            assertEquals(1, restoreSummary.adjustmentCount)
+            val restoredOrder = repository.getOfferById("tax_order_1")!!
+            assertEquals(21.00, restoredOrder.verifiedFinalPayout ?: 0.0, 0.01)
+            assertEquals(5.00, restoredOrder.additionalTip, 0.01)
+            assertEquals(26.00, restoredOrder.effectivePayout, 0.01)
+            assertEquals(6.8, restoredOrder.effectiveMileage, 0.01)
+            assertEquals(12.50, repository.getAllAdjustments().first().amount, 0.01)
+
+            safetyFile.delete()
+        } finally {
+            if (mirrorFile.exists()) mirrorFile.delete()
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
 }
 
 

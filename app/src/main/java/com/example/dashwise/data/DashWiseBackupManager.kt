@@ -36,7 +36,10 @@ data class BackupStatus(
     val locationLabel: String = "Downloads/DashWise/dashwise_auto_backup.json",
     val profileCount: Int = 0,
     val offerCount: Int = 0,
+    val completedOfferCount: Int = 0,
     val adjustmentCount: Int = 0,
+    val totalGrossEarnings: Double = 0.0,
+    val totalMileage: Double = 0.0,
     val settingsIncluded: Boolean = true,
     val lastError: String? = null
 )
@@ -83,6 +86,7 @@ class DashWiseBackupManager(
 
         val root = JSONObject().apply {
             put("backupVersion", BACKUP_VERSION)
+            put("backupType", "full_financial_and_settings")
             put("exportedAt", System.currentTimeMillis())
             put("settings", encodeSettings(settings))
             put("profiles", JSONArray().apply { profiles.forEach { put(encodeProfile(it)) } })
@@ -92,6 +96,56 @@ class DashWiseBackupManager(
             put("observations", JSONArray().apply { observations.forEach { put(encodeObservation(it)) } })
         }
         root.toString(2)
+    }
+
+    private fun computeFinancialSummary(
+        offers: List<OfferEntity>,
+        adjustments: List<EarningsAdjustmentEntity>
+    ): Triple<Int, Double, Double> {
+        val completed = offers.filter {
+            !it.isSimulated &&
+                it.status.isCompletedOrReconciled() &&
+                !(it.isAddOn && it.parentSessionId != null)
+        }
+        val gross = completed.sumOf { it.effectivePayout } + adjustments.sumOf { it.amount }
+        val miles = completed.sumOf { it.effectiveMileage }
+        return Triple(completed.size, gross, miles)
+    }
+
+    private fun existingBackupHasFinancialData(): Boolean {
+        val mirror = File(context.filesDir, AUTO_BACKUP_FILENAME)
+        if (!mirror.exists()) return false
+        return runCatching {
+            val root = JSONObject(mirror.readText(Charsets.UTF_8))
+            val offersLen = root.optJSONArray("offers")?.length() ?: 0
+            val adjLen = root.optJSONArray("adjustments")?.length() ?: 0
+            offersLen > 0 || adjLen > 0
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Writes an immutable timestamped safety snapshot before any destructive erase so
+     * yearly tax and financial records can always be recovered even after a full wipe.
+     */
+    suspend fun savePreWipeSafetySnapshot(): String? = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val offers = repository.getAllOffersSnapshot()
+            val adjustments = repository.getAllAdjustments()
+            if (offers.isEmpty() && adjustments.isEmpty()) return@withContext null
+            runCatching {
+                val json = createBackupJson()
+                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HHmmss", java.util.Locale.US)
+                    .format(java.util.Date())
+                val safetyName = "dashwise_tax_safety_$stamp.json"
+                File(context.filesDir, safetyName).writeText(json, Charsets.UTF_8)
+                // Also preserve as the latest internal mirror when non-empty
+                File(context.filesDir, AUTO_BACKUP_FILENAME).writeText(json, Charsets.UTF_8)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    writeToMediaStoreDownloads(json, fileName = safetyName)
+                }
+                safetyName
+            }.getOrNull()
+        }
     }
 
     /**
@@ -129,12 +183,17 @@ class DashWiseBackupManager(
             if (!force && !hasMeaningfulUserData()) {
                 return@withContext _backupStatus.value
             }
+            val profiles = repository.getAllProfilesSnapshot()
+            val offers = repository.getAllOffersSnapshot()
+            val adjustments = repository.getAllAdjustments()
+            if (!force && offers.isEmpty() && adjustments.isEmpty() && existingBackupHasFinancialData()) {
+                // Never overwrite a populated financial/tax backup with an empty database automatically
+                return@withContext _backupStatus.value
+            }
+            val (completedCount, grossTotal, totalMiles) = computeFinancialSummary(offers, adjustments)
             val now = System.currentTimeMillis()
             runCatching {
                 val json = createBackupJson()
-                val profiles = repository.getAllProfilesSnapshot()
-                val offers = repository.getAllOffersSnapshot()
-                val adjustments = repository.getAllAdjustments()
 
                 // Always update internal mirror first
                 File(context.filesDir, AUTO_BACKUP_FILENAME).writeText(json, Charsets.UTF_8)
@@ -151,7 +210,10 @@ class DashWiseBackupManager(
                     locationLabel = locationLabel,
                     profileCount = profiles.size,
                     offerCount = offers.size,
+                    completedOfferCount = completedCount,
                     adjustmentCount = adjustments.size,
+                    totalGrossEarnings = grossTotal,
+                    totalMileage = totalMiles,
                     settingsIncluded = true,
                     lastError = null
                 )
@@ -173,6 +235,7 @@ class DashWiseBackupManager(
             val profiles = repository.getAllProfilesSnapshot()
             val offers = repository.getAllOffersSnapshot()
             val adjustments = repository.getAllAdjustments()
+            val (completedCount, grossTotal, totalMiles) = computeFinancialSummary(offers, adjustments)
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 out.write(json.toByteArray(Charsets.UTF_8))
                 out.flush()
@@ -182,7 +245,11 @@ class DashWiseBackupManager(
                 locationLabel = "Exported backup file",
                 profileCount = profiles.size,
                 offerCount = offers.size,
+                completedOfferCount = completedCount,
                 adjustmentCount = adjustments.size,
+                totalGrossEarnings = grossTotal,
+                totalMileage = totalMiles,
+                settingsIncluded = true,
                 lastError = null
             )
             _backupStatus.value = status
@@ -265,27 +332,29 @@ class DashWiseBackupManager(
         )
     }
 
-    private fun writeToMediaStoreDownloads(json: String): String? {
+    private fun writeToMediaStoreDownloads(json: String, fileName: String = AUTO_BACKUP_FILENAME): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/DashWise/"
 
-            // Reuse existing entry owned by this install to keep a single clean latest file
+            // Reuse existing entry owned by this install only for the rolling auto-backup file
             var existingUri: Uri? = null
             var existingDisplayName: String? = null
-            resolver.query(
-                collection,
-                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
-                arrayOf("dashwise_auto_backup%", relativePath),
-                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val id = cursor.getLong(0)
-                    existingUri = ContentUris.withAppendedId(collection, id)
-                    existingDisplayName = cursor.getString(1)
+            if (fileName == AUTO_BACKUP_FILENAME) {
+                resolver.query(
+                    collection,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                    arrayOf("dashwise_auto_backup%", relativePath),
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val id = cursor.getLong(0)
+                        existingUri = ContentUris.withAppendedId(collection, id)
+                        existingDisplayName = cursor.getString(1)
+                    }
                 }
             }
 
@@ -297,11 +366,11 @@ class DashWiseBackupManager(
                     }
                     true
                 }.getOrDefault(false)
-                if (updated) return@runCatching existingDisplayName ?: AUTO_BACKUP_FILENAME
+                if (updated) return@runCatching existingDisplayName ?: fileName
             }
 
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, AUTO_BACKUP_FILENAME)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
