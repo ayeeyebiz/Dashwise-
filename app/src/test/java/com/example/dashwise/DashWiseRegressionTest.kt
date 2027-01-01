@@ -5445,6 +5445,8 @@ class DashWiseRegressionTest {
             assertFalse("Active Food Lion + Wawa stack must NOT contain Chili's", newActive.merchantName.contains("Chili", ignoreCase = true))
             assertTrue("Active merchant should include Food Lion", newActive.merchantName.contains("Food Lion", ignoreCase = true))
             assertTrue("Active merchant should include Wawa", newActive.merchantName.contains("Wawa", ignoreCase = true))
+            val foodLionStops = repository.getStopsForSession(newActive.id).sortedBy { it.stopIndex }
+            assertEquals(listOf("Lotus A", "Ciara J"), foodLionStops.map { it.customerLabel })
 
             // 5. Explicit unassign screen cancels the active session immediately
             val unassignedSnap = CapturedScreenSnapshot(
@@ -5473,6 +5475,113 @@ class DashWiseRegressionTest {
             coordinator.processLiveScreenSnapshot(idleSnap)
             assertNull("Active session must clear when back on Looking for offers", repository.getActiveDeliverySession())
             assertEquals(OfferStatus.CANCELED, repository.getOfferById("idle_cancel_test")?.status)
+        } finally {
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun testCustomerNamesAttachToActiveStopsWithoutCreatingNewCards() = runTest {
+        val pickupChecklistText = """
+            Pick up by 1:18 AM
+            2 orders
+            Mone't G
+            1 item • Drink
+            tyler t
+            11 items • Drink, Dessert,
+            Frequently missed
+            Start pickup
+        """.trimIndent()
+
+        assertEquals(
+            listOf("Mone't G", "tyler t"),
+            OfferParser.extractDoorDashCustomerNames(pickupChecklistText)
+        )
+
+        val settingsStore = SettingsDataStore(context)
+        try {
+            settingsStore.updateSettings {
+                it.copy(
+                    automationMode = AutomationMode.MONITORING_ONLY,
+                    deliveryCompletionTracking = true
+                )
+            }
+            val coordinator = LiveAutomationCoordinator(
+                context = context,
+                repository = repository,
+                settingsStore = settingsStore,
+                ocrEngine = MlKitOcrEngine(),
+                offerParser = parser,
+                platformRegistry = PlatformAdapterRegistry(),
+                ratingEngine = ratingEngine,
+                ruleEvaluator = RuleEvaluator(),
+                automationMachine = AutomationStateMachine(),
+                lifecycleEngine = lifecycleEngine,
+                stackedManager = stackedManager,
+                addonManager = addonManager,
+                earningsEngine = earningsEngine,
+                performanceMonitor = PerformanceMonitor(repository),
+                daiEngine = daiEngine,
+                soundManager = OfferSoundAlertManager(),
+                floatingOverlay = FloatingOfferOverlayManager(context)
+            )
+
+            val now = System.currentTimeMillis()
+            val stackOrder = OfferEntity(
+                id = "dd_stack_names_1",
+                anonymousOrderId = "ORD-NAME",
+                fingerprint = "fp_dd_stack_names_1",
+                platform = DeliveryPlatform.DOORDASH,
+                merchantName = "Taco Bell",
+                merchantLocationId = "doordash_taco_bell",
+                offeredPayout = 14.50,
+                listedMileage = 4.2,
+                estimatedMinutes = 22,
+                pickupCount = 1,
+                dropoffCount = 2,
+                isShopping = false,
+                shoppingItemCount = 0,
+                shoppingUnitCount = 0,
+                isStacked = true,
+                isAddOn = false,
+                isMixedStack = false,
+                smartRating = 85,
+                ratingCategory = RatingCategory.fromScore(85),
+                dollarsPerMile = 2.03,
+                estimatedHourly = 26.0,
+                estimatedExpense = 1.47,
+                estimatedProfit = 13.03,
+                status = OfferStatus.ACCEPTED,
+                workflowType = DeliveryWorkflowType.STANDARD,
+                createdAt = now - 60_000L,
+                outcomeVerifiedAt = now - 60_000L
+            )
+            repository.upsertOffer(stackOrder)
+            repository.upsertStops(
+                stackedManager.createInitialStopsForSession(
+                    parent = stackOrder,
+                    stopMerchants = listOf("Taco Bell"),
+                    customerLabels = listOf("Customer 1", "Customer 2"),
+                    isMixedShoppingAndRestaurant = false
+                )
+            )
+
+            coordinator.processLiveScreenSnapshot(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = pickupChecklistText,
+                    capturedAt = now
+                )
+            )
+
+            // Must NOT create any new offer cards
+            assertEquals(1, repository.getAllOffersSnapshot().size)
+            // Must attach both customer names onto the existing stops in place
+            val updatedStops = repository.getStopsForSession(stackOrder.id).sortedBy { it.stopIndex }
+            assertEquals(listOf("Mone't G", "tyler t"), updatedStops.map { it.customerLabel })
+            // Must NOT leak raw customer names into lifecycle events / diagnostics
+            val events = repository.getEventsForOffer(stackOrder.id)
+            assertTrue(events.none { it.details.contains("Mone't", ignoreCase = true) || it.details.contains("tyler", ignoreCase = true) })
         } finally {
             settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
         }

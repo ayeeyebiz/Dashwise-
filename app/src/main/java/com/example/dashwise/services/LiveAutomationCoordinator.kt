@@ -2020,6 +2020,7 @@ class LiveAutomationCoordinator(
             active = reconcileActiveStackFromRouteScreen(active, snapshot.screenText, lower, now)
             active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
             active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
+            attachCustomerNamesToActiveStops(active, snapshot.screenText)
         }
         val activeSession = active ?: return
         if (isActiveDeliveryScreen && activeSession.platform == adapter.platform) {
@@ -2216,10 +2217,15 @@ class LiveAutomationCoordinator(
                     outcomeVerifiedAt = matchingOpenOffer.outcomeVerifiedAt ?: now
                 )
                 repository.updateOffer(promoted)
+                val extractedCustomerNames = OfferParser.extractDoorDashCustomerNames(rawScreenText)
+                val targetDropoffs = maxOf(promoted.dropoffCount, OfferParser.extractDoorDashRouteDropoffCount(rawScreenText)).coerceAtLeast(1)
+                val resolvedCustomerLabels = (1..targetDropoffs).map { idx ->
+                    extractedCustomerNames.getOrNull(idx - 1) ?: "Customer $idx"
+                }
                 val initialStops = stackedManager.createInitialStopsForSession(
                     parent = promoted,
                     stopMerchants = routePickups,
-                    customerLabels = (1..maxOf(promoted.dropoffCount, OfferParser.extractDoorDashRouteDropoffCount(rawScreenText)).coerceAtLeast(1)).map { "Customer $it" },
+                    customerLabels = resolvedCustomerLabels,
                     isMixedShoppingAndRestaurant = promoted.isMixedStack || lowerScreenText.contains("shop •")
                 )
                 repository.upsertStops(initialStops)
@@ -2275,6 +2281,60 @@ class LiveAutomationCoordinator(
             updatedParent
         } else {
             active
+        }
+    }
+
+    /**
+     * Extracts customer names from active DoorDash route / "Start pickup" screens and attaches
+     * them directly to existing delivery stops that still have generic placeholder labels
+     * ("Customer 1", "Customer 2", etc.). Never creates new cards, never alters payout/mileage,
+     * and never logs raw customer names into diagnostics or lifecycle events.
+     */
+    private suspend fun attachCustomerNamesToActiveStops(
+        active: OfferEntity,
+        rawScreenText: String
+    ) {
+        if (active.platform != DeliveryPlatform.DOORDASH) return
+        val extractedNames = OfferParser.extractDoorDashCustomerNames(rawScreenText)
+        if (extractedNames.isEmpty()) return
+
+        val stops = repository.getStopsForSession(active.id)
+        if (stops.isEmpty()) return
+
+        val alreadyUsedLower = stops
+            .filterNot { OfferParser.isGenericCustomerPlaceholder(it.customerLabel) }
+            .map { it.customerLabel.lowercase(Locale.US) }
+            .toMutableSet()
+
+        val remainingNames = extractedNames.filter { name ->
+            name.lowercase(Locale.US) !in alreadyUsedLower
+        }.toMutableList()
+        if (remainingNames.isEmpty()) return
+
+        // If the screen shows the exact same count of names as stops, match positionally by stop index
+        val positionalMatch = extractedNames.size == stops.size
+        var changed = false
+        val updatedStops = stops.mapIndexed { idx, stop ->
+            if (!OfferParser.isGenericCustomerPlaceholder(stop.customerLabel)) {
+                stop
+            } else {
+                val chosenName = if (positionalMatch) {
+                    extractedNames.getOrNull(idx)?.takeIf { it.lowercase(Locale.US) !in alreadyUsedLower }
+                } else {
+                    remainingNames.firstOrNull()
+                }
+                if (chosenName != null) {
+                    alreadyUsedLower.add(chosenName.lowercase(Locale.US))
+                    remainingNames.removeAll { it.equals(chosenName, ignoreCase = true) }
+                    changed = true
+                    stop.copy(customerLabel = chosenName)
+                } else {
+                    stop
+                }
+            }
+        }
+        if (changed) {
+            repository.upsertStops(updatedStops)
         }
     }
 
@@ -2503,10 +2563,17 @@ class LiveAutomationCoordinator(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .ifEmpty { listOf(promoted.merchantName) }
+            val extractedNames = if (platform == DeliveryPlatform.DOORDASH && rawScreenText != null) {
+                OfferParser.extractDoorDashCustomerNames(rawScreenText)
+            } else {
+                emptyList()
+            }
             val stops = stackedManager.createInitialStopsForSession(
                 parent = promoted,
                 stopMerchants = stopMerchants,
-                customerLabels = (1..promoted.dropoffCount.coerceAtLeast(1)).map { "Customer $it" },
+                customerLabels = (1..promoted.dropoffCount.coerceAtLeast(1)).map { idx ->
+                    extractedNames.getOrNull(idx - 1) ?: "Customer $idx"
+                },
                 isMixedShoppingAndRestaurant = promoted.isMixedStack
             )
             repository.upsertStops(stops)

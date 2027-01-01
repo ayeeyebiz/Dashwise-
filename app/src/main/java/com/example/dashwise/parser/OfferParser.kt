@@ -322,6 +322,80 @@ class OfferParser {
                 ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(line.trim())
             }
         }
+
+        private val PICKUP_ITEM_COUNT_LINE_REGEX = Regex(
+            """^\d+\s+items?\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val GENERIC_CUSTOMER_PLACEHOLDER_REGEX = Regex(
+            """^customer(?:\s+\d+)?$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isGenericCustomerPlaceholder(label: String): Boolean {
+            return label.isBlank() || GENERIC_CUSTOMER_PLACEHOLDER_REGEX.matches(label.trim())
+        }
+
+        private fun isSafeCustomerNameCandidate(candidate: String): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.length !in 2..32) return false
+            if (trimmed.any { it.isDigit() || it == '$' || it == '•' || it == ':' }) return false
+            if (isUiChromeLabel(trimmed)) return false
+            if (isGenericCustomerPlaceholder(trimmed)) return false
+            if (ROUTE_PICKUP_TIME_LINE_REGEX.containsMatchIn(trimmed)) return false
+            if (ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(trimmed)) return false
+            if (PICKUP_ITEM_COUNT_LINE_REGEX.containsMatchIn(trimmed)) return false
+            if (STREET_ADDRESS_REGEX.containsMatchIn(trimmed)) return false
+            val lower = trimmed.lowercase(Locale.US)
+            if (KNOWN_MERCHANT_HINTS.any { hint -> lower.contains(hint) }) return false
+            if (MENU_ITEM_MODIFIER_WORDS.any { word -> lower == word || lower.contains(" $word") || lower.contains("$word ") }) {
+                return false
+            }
+            return CUSTOMER_INITIAL_NAME_REGEX.matches(trimmed) ||
+                Regex("""^[A-Za-z][A-Za-z'\-]{1,18}(?:\s+[A-Za-z][A-Za-z'\-]{0,18})?$""").matches(trimmed)
+        }
+
+        /**
+         * Extracts customer names ONLY from active DoorDash delivery screens:
+         *  - Route screen: line immediately above `Drop off • 7:21 PM` (e.g. "Lotus A", "Ciara J")
+         *  - Pickup checklist screen ("Start pickup" / "N orders"): line immediately above
+         *    `1 item • ...` / `11 items • ...` (e.g. "Mone't G", "tyler t")
+         * Strictly rejects UI chrome, merchant brands, addresses, and menu item labels.
+         */
+        fun extractDoorDashCustomerNames(rawText: String): List<String> {
+            val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val lowerAll = rawText.lowercase(Locale.US)
+            val names = mutableListOf<String>()
+
+            // 1. Route screen "Drop off • <time>" anchors
+            for (i in lines.indices) {
+                if (ROUTE_DROPOFF_TIME_LINE_REGEX.containsMatchIn(lines[i])) {
+                    val prev = lines.getOrNull(i - 1)?.trim().orEmpty()
+                    if (isSafeCustomerNameCandidate(prev)) {
+                        names.add(prev)
+                    }
+                }
+            }
+
+            // 2. Pickup checklist screen ("Start pickup" / "Pick up by" / "N orders") item anchors
+            val isPickupChecklist = lowerAll.contains("start pickup") ||
+                lowerAll.contains("pick up by") ||
+                lowerAll.contains("pickup by") ||
+                Regex("""\b\d+\s+orders?\b""").containsMatchIn(lowerAll)
+            if (isPickupChecklist) {
+                for (i in lines.indices) {
+                    if (PICKUP_ITEM_COUNT_LINE_REGEX.containsMatchIn(lines[i])) {
+                        val prev = lines.getOrNull(i - 1)?.trim().orEmpty()
+                        if (isSafeCustomerNameCandidate(prev) && CUSTOMER_INITIAL_NAME_REGEX.matches(prev)) {
+                            names.add(prev)
+                        }
+                    }
+                }
+            }
+
+            return names.distinctBy { it.lowercase(Locale.US) }
+        }
     }
 
     fun parse(
