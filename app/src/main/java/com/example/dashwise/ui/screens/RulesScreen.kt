@@ -77,6 +77,17 @@ import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
 import com.example.ui.theme.DashYellow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.graphics.Color
+import com.example.dashwise.ui.components.IosActionButton
+import com.example.dashwise.ui.components.IosRowCard
+import com.example.dashwise.ui.components.IosSectionHeader
+import com.example.dashwise.ui.components.iosSwitchColors
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
+import com.example.ui.theme.IosSegmentedTrack
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
@@ -129,11 +140,7 @@ fun RulesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "SMART RULES PROFILES",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MidnightTextSecondary
-                )
+                IosSectionHeader(text = "Smart Rules Profiles")
                 Row {
                     IconButton(
                         onClick = {
@@ -175,7 +182,7 @@ fun RulesScreen(
             }
 
             LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 items(profiles, key = { it.id }) { profile ->
@@ -183,6 +190,7 @@ fun RulesScreen(
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelectProfile(profile.id) },
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("profile_chip_${profile.id}"),
@@ -206,18 +214,18 @@ fun RulesScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DashGreen.copy(alpha = 0.2f),
+                            selectedContainerColor = DashGreen.copy(alpha = 0.16f),
                             selectedLabelColor = DashGreen,
-                            containerColor = MidnightCardElevated,
+                            containerColor = IosCardSurface,
                             labelColor = MidnightTextPrimary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = isSelected,
-                            borderColor = MidnightTextMuted.copy(alpha = 0.55f),
-                            selectedBorderColor = DashGreen,
+                            borderColor = IosRowBorder,
+                            selectedBorderColor = DashGreen.copy(alpha = 0.65f),
                             borderWidth = 1.dp,
-                            selectedBorderWidth = 1.5.dp
+                            selectedBorderWidth = 1.dp
                         )
                     )
                 }
@@ -225,45 +233,35 @@ fun RulesScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedButton(
+            IosActionButton(
+                text = "Restore Smart Rules Defaults",
                 onClick = { showRestoreDialog = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("btn_restore_defaults"),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                border = BorderStroke(1.dp, DashCyan.copy(alpha = 0.5f))
-            ) {
-                Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = DashCyan, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Restore Smart Rules Defaults", color = DashCyan, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
-            }
+                containerColor = IosActionSlate,
+                contentColor = MidnightTextPrimary,
+                leadingIcon = Icons.Filled.RestartAlt,
+                modifier = Modifier.testTag("btn_restore_defaults")
+            )
         }
 
         // 2. Separate Auto-Accept & Auto-Decline Controls (Step 15)
         item {
-            MidnightCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "AUTOMATION DECISION RULES",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = DashGreen,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        val reviewText = if (selectedProfile.autoDeclineBelowScore < selectedProfile.autoAcceptMinScore) {
-                            "Review ${selectedProfile.autoDeclineBelowScore}–${selectedProfile.autoAcceptMinScore - 1}"
-                        } else {
-                            "No Review Band"
-                        }
-                        StatusPill(text = reviewText, color = DashYellow)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IosSectionHeader(text = "Automation", modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    val reviewText = if (selectedProfile.autoDeclineBelowScore < selectedProfile.autoAcceptMinScore) {
+                        "Review ${selectedProfile.autoDeclineBelowScore}–${selectedProfile.autoAcceptMinScore - 1}"
+                    } else {
+                        "No Review Band"
                     }
+                    StatusPill(text = reviewText, color = DashYellow)
+                }
+                MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
                     ToggleRow(
                         title = "Auto Accept (${selectedProfile.name})",
@@ -344,37 +342,45 @@ fun RulesScreen(
                             }
                         }
                     )
+                    }
                 }
             }
         }
 
-        // 3. Section Tabs: Delivery & Vehicle | Shopping | Filters & Weights
+        // 3. Section Tabs: Delivery | Shopping | Filters (iOS segmented control)
         item {
-            Row(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                shape = RoundedCornerShape(16.dp),
+                color = IosSegmentedTrack,
+                border = BorderStroke(1.dp, IosRowBorder)
             ) {
-                SectionToggleButton(
-                    label = "Delivery",
-                    icon = Icons.Filled.LocalShipping,
-                    selected = selectedSection == 0,
-                    onClick = { selectedSection = 0 },
-                    modifier = Modifier.weight(1f).testTag("tab_delivery_rules")
-                )
-                SectionToggleButton(
-                    label = "Shopping",
-                    icon = Icons.Filled.ShoppingCart,
-                    selected = selectedSection == 1,
-                    onClick = { selectedSection = 1 },
-                    modifier = Modifier.weight(1f).testTag("tab_shopping_rules")
-                )
-                SectionToggleButton(
-                    label = "Filters",
-                    icon = Icons.Filled.Edit,
-                    selected = selectedSection == 2,
-                    onClick = { selectedSection = 2 },
-                    modifier = Modifier.weight(1f).testTag("tab_filters_weights")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SectionToggleButton(
+                        label = "Delivery",
+                        icon = Icons.Filled.LocalShipping,
+                        selected = selectedSection == 0,
+                        onClick = { selectedSection = 0 },
+                        modifier = Modifier.weight(1f).testTag("tab_delivery_rules")
+                    )
+                    SectionToggleButton(
+                        label = "Shopping",
+                        icon = Icons.Filled.ShoppingCart,
+                        selected = selectedSection == 1,
+                        onClick = { selectedSection = 1 },
+                        modifier = Modifier.weight(1f).testTag("tab_shopping_rules")
+                    )
+                    SectionToggleButton(
+                        label = "Filters",
+                        icon = Icons.Filled.Edit,
+                        selected = selectedSection == 2,
+                        onClick = { selectedSection = 2 },
+                        modifier = Modifier.weight(1f).testTag("tab_filters_weights")
+                    )
+                }
             }
         }
 
@@ -1138,29 +1144,24 @@ private fun BlockedMerchantsCard(
                     checked = newAutoDecline,
                     onCheckedChange = { newAutoDecline = it },
                     modifier = Modifier.testTag("switch_new_blocked_auto_decline"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MidnightBackground,
-                        checkedTrackColor = DashRed,
-                        uncheckedThumbColor = MidnightTextSecondary,
-                        uncheckedTrackColor = MidnightCardElevated
-                    )
+                    colors = iosSwitchColors(checkedTrackColor = DashRed)
                 )
             }
 
             if (blockedMerchants.isEmpty()) {
                 Text(
                     text = "No blocked merchants yet. Add one above or tap Block inside any offer details.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MidnightTextMuted
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MidnightTextSecondary
                 )
             } else {
-                HorizontalDivider(color = MidnightOutline)
+                HorizontalDivider(color = IosRowBorder)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     blockedMerchants.forEach { item ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MidnightCardElevated,
-                            border = BorderStroke(1.dp, DashRed.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightBackground,
+                            border = BorderStroke(1.dp, DashRed.copy(alpha = 0.3f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1186,12 +1187,7 @@ private fun BlockedMerchantsCard(
                                     checked = item.autoDecline,
                                     onCheckedChange = { enabled -> onToggleAutoDecline(item.name, enabled) },
                                     modifier = Modifier.testTag("switch_blocked_merchant_${item.name}"),
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = MidnightBackground,
-                                        checkedTrackColor = DashRed,
-                                        uncheckedThumbColor = MidnightTextSecondary,
-                                        uncheckedTrackColor = MidnightCard
-                                    )
+                                    colors = iosSwitchColors(checkedTrackColor = DashRed)
                                 )
                                 IconButton(
                                     onClick = { onRemoveBlockedMerchant(item.name) },
@@ -1321,14 +1317,7 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MidnightBackground,
-                checkedTrackColor = DashGreen,
-                checkedBorderColor = DashGreen,
-                uncheckedThumbColor = MidnightTextPrimary,
-                uncheckedTrackColor = MidnightCardElevated,
-                uncheckedBorderColor = MidnightTextMuted
-            )
+            colors = iosSwitchColors(checkedTrackColor = DashGreen)
         )
     }
 }
@@ -1341,19 +1330,19 @@ private fun SectionToggleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    OutlinedButton(
+    Button(
         onClick = onClick,
         modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-        border = BorderStroke(1.5.dp, if (selected) DashGreen else MidnightOutline),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (selected) DashGreen.copy(alpha = 0.14f) else MidnightCard,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) IosActionSlate else Color.Transparent,
             contentColor = if (selected) DashGreen else MidnightTextSecondary
-        )
+        ),
+        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -1363,6 +1352,7 @@ private fun SectionToggleButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RuleSlider(
     resetKey: Any,
@@ -1426,17 +1416,22 @@ private fun RuleSlider(
         showNumberDialog = false
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // FlowRow prevents the green value badge from EVER overlapping the label or + button
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = if (enabled) MidnightTextPrimary else MidnightTextSecondary,
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                modifier = Modifier.padding(end = 8.dp)
             )
             if (allowDirectInput) {
                 Surface(
@@ -1446,10 +1441,10 @@ private fun RuleSlider(
                     },
                     enabled = enabled,
                     shape = RoundedCornerShape(10.dp),
-                    color = if (enabled) MidnightCardElevated else MidnightCard,
+                    color = if (enabled) IosActionSlate else MidnightBackground,
                     border = BorderStroke(
                         1.dp,
-                        if (enabled) DashGreen.copy(alpha = 0.45f) else MidnightOutline
+                        if (enabled) DashGreen.copy(alpha = 0.4f) else IosRowBorder
                     ),
                     modifier = if (valueBadgeTestTag != null) Modifier.testTag(valueBadgeTestTag) else Modifier
                 ) {
@@ -1468,7 +1463,7 @@ private fun RuleSlider(
                             Icon(
                                 imageVector = Icons.Filled.Edit,
                                 contentDescription = "Type exact value for $label",
-                                tint = DashGreen.copy(alpha = 0.8f),
+                                tint = DashGreen.copy(alpha = 0.85f),
                                 modifier = Modifier.size(12.dp)
                             )
                         }
@@ -1485,7 +1480,8 @@ private fun RuleSlider(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (showSteppers) {
                 IconButton(
@@ -1499,15 +1495,15 @@ private fun RuleSlider(
                     modifier = if (minusTestTag != null) Modifier.testTag(minusTestTag) else Modifier
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MidnightCardElevated,
-                        border = BorderStroke(1.dp, MidnightOutline)
+                        shape = RoundedCornerShape(12.dp),
+                        color = IosActionSlate,
+                        border = BorderStroke(1.dp, IosRowBorder)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Remove,
                             contentDescription = "Decrease $label",
                             tint = if (enabled && sliderPosition > range.start) MidnightTextPrimary else MidnightTextMuted,
-                            modifier = Modifier.padding(6.dp).size(18.dp)
+                            modifier = Modifier.padding(7.dp).size(18.dp)
                         )
                     }
                 }
@@ -1540,10 +1536,10 @@ private fun RuleSlider(
                 colors = SliderDefaults.colors(
                     thumbColor = DashGreen,
                     activeTrackColor = DashGreen,
-                    inactiveTrackColor = MidnightCardElevated,
+                    inactiveTrackColor = IosActionSlate,
                     disabledThumbColor = MidnightTextMuted,
                     disabledActiveTrackColor = MidnightTextMuted,
-                    disabledInactiveTrackColor = MidnightCardElevated
+                    disabledInactiveTrackColor = IosCardSurface
                 )
             )
 
@@ -1559,15 +1555,15 @@ private fun RuleSlider(
                     modifier = if (plusTestTag != null) Modifier.testTag(plusTestTag) else Modifier
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MidnightCardElevated,
-                        border = BorderStroke(1.dp, MidnightOutline)
+                        shape = RoundedCornerShape(12.dp),
+                        color = IosActionSlate,
+                        border = BorderStroke(1.dp, IosRowBorder)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Add,
                             contentDescription = "Increase $label",
                             tint = if (enabled && sliderPosition < range.endInclusive) MidnightTextPrimary else MidnightTextMuted,
-                            modifier = Modifier.padding(6.dp).size(18.dp)
+                            modifier = Modifier.padding(7.dp).size(18.dp)
                         )
                     }
                 }

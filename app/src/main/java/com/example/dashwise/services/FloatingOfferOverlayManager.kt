@@ -202,21 +202,69 @@ class FloatingOfferOverlayManager(private val context: Context) {
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
 
+        val cardSurfaceColor = Color.parseColor("#171B22")
+        val rowBorderColor = Color.parseColor("#232936")
+        val slateActionColor = Color.parseColor("#262D3B")
+        val primaryTextColor = Color.parseColor("#F4F5F7")
+        val secondaryTextColor = Color.parseColor("#A1A6B0")
+
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(12), dp(14), dp(14))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F51B1F28"))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(2), accentInt)
+                setColor(Color.parseColor("#F50E1015"))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), rowBorderColor)
             }
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
         }
 
-        // Row 1: Platform tag + Decision recommendation + Close button
+        fun makeRowCard(strokeColor: Int = rowBorderColor, bgColor: Int = cardSurfaceColor): LinearLayout {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(bgColor)
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), strokeColor)
+                }
+            }
+        }
+
+        fun addMetricRow(label: String, value: String, valueColor: Int = secondaryTextColor) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = GradientDrawable().apply {
+                    setColor(cardSurfaceColor)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), rowBorderColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            row.addView(TextView(context).apply {
+                text = label
+                setTextColor(primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(TextView(context).apply {
+                text = value
+                setTextColor(valueColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            card.addView(row)
+        }
+
+        // Row 1: Platform eyebrow + Decision label + Close button
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, 0, dp(6))
         }
         val tagText = TextView(context).apply {
             text = buildString {
@@ -231,14 +279,15 @@ class FloatingOfferOverlayManager(private val context: Context) {
                     append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
                 }
             }
-            setTextColor(accentInt)
+            setTextColor(secondaryTextColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.06f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = TextView(context).apply {
             text = "✕"
-            setTextColor(Color.parseColor("#A1A6B0"))
+            setTextColor(secondaryTextColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             setPadding(dp(12), dp(4), dp(6), dp(4))
             setOnClickListener { onDismiss() }
@@ -247,37 +296,39 @@ class FloatingOfferOverlayManager(private val context: Context) {
         headerRow.addView(closeBtn)
         card.addView(headerRow)
 
-        // Row 2: Large Payout + Merchant + Score Badge
-        val mainRow = LinearLayout(context).apply {
+        // Row 2: Hero rating + payout + merchant card
+        val heroCard = makeRowCard(strokeColor = accentInt).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(dp(16), dp(14), dp(14), dp(14))
         }
         val leftCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val payoutTv = TextView(context).apply {
+        leftCol.addView(TextView(context).apply {
+            text = if (isHold) "HOLD — CHECKING" else "✓ ${state.rating.category.label.uppercase(Locale.US)}"
+            setTextColor(accentInt)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        leftCol.addView(TextView(context).apply {
             text = if (state.isCheckingHold && state.parsed.offeredPayout == null) {
                 "Checking..."
             } else {
                 val prefix = if (offer.isAddOn) "+" else ""
                 String.format(Locale.US, "%s$%.2f", prefix, offer.offeredPayout)
             }
-            setTextColor(accentInt)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            setTextColor(primaryTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f)
             typeface = Typeface.DEFAULT_BOLD
-        }
-        val merchantTv = TextView(context).apply {
+        })
+        leftCol.addView(TextView(context).apply {
             text = offer.merchantName
-            setTextColor(Color.parseColor("#F4F5F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(secondaryTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             maxLines = 1
-        }
-        leftCol.addView(payoutTv)
-        leftCol.addView(merchantTv)
-
+        })
         state.projectedCombinedSummary?.let { summary ->
             leftCol.addView(TextView(context).apply {
                 text = summary
@@ -291,66 +342,65 @@ class FloatingOfferOverlayManager(private val context: Context) {
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#232836"))
+                setColor(slateActionColor)
                 cornerRadius = dp(14).toFloat()
                 setStroke(dp(1), accentInt)
             }
             addView(TextView(context).apply {
                 text = if (state.rating.isRatingWithheld) "--" else state.rating.score.toString()
                 setTextColor(accentInt)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             })
             addView(TextView(context).apply {
-                text = if (state.rating.isRatingWithheld) "WITHHELD" else state.rating.category.label.uppercase(Locale.US)
-                setTextColor(Color.parseColor("#A1A6B0"))
+                text = if (state.rating.isRatingWithheld) "HOLD" else "SCORE"
+                setTextColor(secondaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
                 gravity = Gravity.CENTER
             })
         }
+        heroCard.addView(leftCol)
+        heroCard.addView(scoreBadge)
+        card.addView(heroCard)
 
-        mainRow.addView(leftCol)
-        mainRow.addView(scoreBadge)
-        card.addView(mainRow)
-
-        // Row 3: Financial metrics strip (effective $/mi, effective $/hr, listed distance & time)
-        val metricsRow = TextView(context).apply {
-            text = if (state.rating.isRatingWithheld) {
-                String.format(
+        // Row 3+: Stacked clean iOS metric rows
+        addMetricRow(
+            label = "Listed distance and time",
+            value = String.format(Locale.US, "%.1f mi · %d min", offer.listedMileage, offer.estimatedMinutes)
+        )
+        addMetricRow(
+            label = "Pay per mile (listed)",
+            value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f", state.rating.dollarsPerMile),
+            valueColor = if (state.rating.isRatingWithheld) secondaryTextColor else accentInt
+        )
+        if (!state.rating.isRatingWithheld) {
+            addMetricRow(
+                label = "Eff. hourly (after fuel)",
+                value = String.format(
                     Locale.US,
-                    "%.1f mi  •  %dm  •  %s",
-                    offer.listedMileage,
-                    offer.estimatedMinutes,
-                    state.rating.withheldReason ?: "Verification needed"
-                )
-            } else {
-                String.format(
-                    Locale.US,
-                    "$%.2f/eff mi  •  $%.0f/hr ($%.0f net)  •  %.1f mi  •  %dm",
-                    state.rating.dollarsPerMile,
+                    "$%.0f/hr ($%.0f net)",
                     state.rating.estimatedHourly,
-                    state.rating.effectiveHourlyAfterFuel,
-                    offer.listedMileage,
-                    offer.estimatedMinutes
+                    state.rating.effectiveHourlyAfterFuel
                 )
-            }
-            setTextColor(Color.parseColor("#F4F5F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#232836"))
-                cornerRadius = dp(10).toFloat()
-            }
+            )
         }
-        card.addView(metricsRow)
 
         if (isHold && (state.holdReason != null || state.rating.withheldReason != null)) {
             card.addView(TextView(context).apply {
                 text = "Hold: ${state.holdReason ?: state.rating.withheldReason}"
                 setTextColor(Color.parseColor("#FACC15"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, dp(8), 0, 0)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2E2710"))
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), Color.parseColor("#FACC15"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
             })
         }
 
@@ -359,7 +409,16 @@ class FloatingOfferOverlayManager(private val context: Context) {
             val autoRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
+                setPadding(dp(12), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(cardSurfaceColor)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), accentInt)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
             }
             autoRow.addView(TextView(context).apply {
                 text = if (state.pendingAction == AutomationDecisionAction.AUTO_ACCEPT) {
@@ -375,9 +434,10 @@ class FloatingOfferOverlayManager(private val context: Context) {
             autoRow.addView(Button(context).apply {
                 text = "CANCEL"
                 setTextColor(Color.parseColor("#0E1015"))
+                typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#FACC15"))
-                    cornerRadius = dp(10).toFloat()
+                    cornerRadius = dp(12).toFloat()
                 }
                 setOnClickListener { onCancelAutomation() }
             })
@@ -388,27 +448,38 @@ class FloatingOfferOverlayManager(private val context: Context) {
         if (isRatingOnlyPlatform) {
             card.addView(TextView(context).apply {
                 text = "Claim or skip manually in Shipt — order amount adds when finished."
-                setTextColor(Color.parseColor("#A1A6B0"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, dp(10), 0, dp(8))
+                setTextColor(primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = GradientDrawable().apply {
+                    setColor(cardSurfaceColor)
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), rowBorderColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
             })
             card.addView(Button(context).apply {
                 text = "Dismiss"
-                setTextColor(Color.parseColor("#F4F5F7"))
-                textSize = 14f
+                setTextColor(primaryTextColor)
+                textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#232836"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#3E4452"))
+                    setColor(slateActionColor)
+                    cornerRadius = dp(16).toFloat()
                 }
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(50)
+                ).apply { topMargin = dp(8) }
                 setOnClickListener { onDismiss() }
             })
         } else if (!state.isCheckingHold) {
             val btnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(12), 0, 0)
+                setPadding(0, dp(10), 0, 0)
             }
             val declineBtn = Button(context).apply {
                 text = "Decline"
@@ -416,11 +487,10 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#32171B"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#F87171"))
+                    setColor(slateActionColor)
+                    cornerRadius = dp(16).toFloat()
                 }
-                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply {
                     marginEnd = dp(8)
                 }
                 setOnClickListener { onDecline() }
@@ -432,9 +502,9 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#34D399"))
-                    cornerRadius = dp(12).toFloat()
+                    cornerRadius = dp(16).toFloat()
                 }
-                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f)
                 setOnClickListener { onAccept() }
             }
             btnRow.addView(declineBtn)

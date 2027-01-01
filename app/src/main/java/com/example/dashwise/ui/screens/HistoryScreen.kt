@@ -77,6 +77,12 @@ import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
 import com.example.ui.theme.DashYellow
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.example.dashwise.ui.components.IosActionButton
+import com.example.dashwise.ui.components.IosRowCard
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightOutline
@@ -132,10 +138,18 @@ fun HistoryScreen(
                 OutlinedTextField(
                     value = filter.query,
                     onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                    placeholder = { Text("Search merchant, ID, notes") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    placeholder = { Text("Search merchant, ID, notes", color = MidnightTextSecondary) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MidnightTextSecondary) },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = IosCardSurface,
+                        unfocusedContainerColor = IosCardSurface,
+                        focusedBorderColor = DashGreen.copy(alpha = 0.6f),
+                        unfocusedBorderColor = IosRowBorder,
+                        focusedTextColor = MidnightTextPrimary,
+                        unfocusedTextColor = MidnightTextPrimary
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("history_search_input")
@@ -186,10 +200,19 @@ fun HistoryScreen(
                     FilterChip(
                         selected = filter.platform == null,
                         onClick = { onUpdateFilter { it.copy(platform = null) } },
+                        shape = RoundedCornerShape(14.dp),
                         label = { Text("All Platforms") },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DashGreen.copy(alpha = 0.2f),
-                            selectedLabelColor = DashGreen
+                            selectedContainerColor = DashGreen.copy(alpha = 0.18f),
+                            selectedLabelColor = DashGreen,
+                            containerColor = IosCardSurface,
+                            labelColor = MidnightTextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filter.platform == null,
+                            borderColor = IosRowBorder,
+                            selectedBorderColor = DashGreen.copy(alpha = 0.6f)
                         )
                     )
                 }
@@ -197,10 +220,19 @@ fun HistoryScreen(
                     FilterChip(
                         selected = filter.platform == p,
                         onClick = { onUpdateFilter { it.copy(platform = p) } },
+                        shape = RoundedCornerShape(14.dp),
                         label = { Text(p.displayName) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DashGreen.copy(alpha = 0.2f),
-                            selectedLabelColor = DashGreen
+                            selectedContainerColor = DashGreen.copy(alpha = 0.18f),
+                            selectedLabelColor = DashGreen,
+                            containerColor = IosCardSurface,
+                            labelColor = MidnightTextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filter.platform == p,
+                            borderColor = IosRowBorder,
+                            selectedBorderColor = DashGreen.copy(alpha = 0.6f)
                         )
                     )
                 }
@@ -212,10 +244,19 @@ fun HistoryScreen(
                     FilterChip(
                         selected = filter.statusFilter == key,
                         onClick = { onUpdateFilter { it.copy(statusFilter = key) } },
+                        shape = RoundedCornerShape(14.dp),
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = DashYellow.copy(alpha = 0.2f),
-                            selectedLabelColor = DashYellow
+                            selectedContainerColor = DashYellow.copy(alpha = 0.18f),
+                            selectedLabelColor = DashYellow,
+                            containerColor = IosCardSurface,
+                            labelColor = MidnightTextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filter.statusFilter == key,
+                            borderColor = IosRowBorder,
+                            selectedBorderColor = DashYellow.copy(alpha = 0.55f)
                         )
                     )
                 }
@@ -223,18 +264,17 @@ fun HistoryScreen(
         }
 
         if (offers.isEmpty()) {
-            MidnightCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
+            IosRowCard(
+                modifier = Modifier.padding(16.dp)
             ) {
-                Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("No matching offers", style = MaterialTheme.typography.titleMedium, color = MidnightTextPrimary)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "Captured offers and completed deliveries will appear here chronologically.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MidnightTextSecondary
+                        color = MidnightTextSecondary,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -244,7 +284,7 @@ fun HistoryScreen(
                     .fillMaxSize()
                     .testTag("history_offers_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(offers, key = { it.id }) { offer ->
                     CompactOfferRow(
@@ -252,7 +292,16 @@ fun HistoryScreen(
                         onClick = { onOfferClick(offer) }
                     )
                 }
-                item { Spacer(modifier = Modifier.height(16.dp)) }
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    IosActionButton(
+                        text = "Clear Order Cards",
+                        onClick = { showEraseDialog = true },
+                        containerColor = IosActionSlate,
+                        contentColor = MidnightTextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
             }
         }
     }

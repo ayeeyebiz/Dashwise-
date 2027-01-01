@@ -92,17 +92,23 @@ import com.example.ui.theme.MidnightTextPrimary
 import com.example.ui.theme.MidnightTextSecondary
 import java.io.File
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.IosRowBorder
+
 private enum class DashWiseTab(
     val titleRes: Int,
+    val headerTitle: String,
+    val navLabel: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val tag: String
 ) {
-    OFFERS(R.string.tab_offers, Icons.Filled.LocalOffer, Icons.Outlined.LocalOffer, "nav_offers"),
-    RULES(R.string.tab_rules, Icons.Filled.Tune, Icons.Outlined.Tune, "nav_rules"),
-    LIVE_SETUP(R.string.tab_live_setup, Icons.Filled.SettingsInputComponent, Icons.Outlined.SettingsInputComponent, "nav_live_setup"),
-    HISTORY(R.string.tab_history, Icons.Filled.History, Icons.Outlined.History, "nav_history"),
-    REPORTS(R.string.tab_reports, Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_reports")
+    OFFERS(R.string.tab_offers, "Offers", "Offers", Icons.Filled.LocalOffer, Icons.Outlined.LocalOffer, "nav_offers"),
+    RULES(R.string.tab_rules, "Rules", "Rules", Icons.Filled.Tune, Icons.Outlined.Tune, "nav_rules"),
+    LIVE_SETUP(R.string.tab_live_setup, "Live Setup", "Setup", Icons.Filled.SettingsInputComponent, Icons.Outlined.SettingsInputComponent, "nav_live_setup"),
+    HISTORY(R.string.tab_history, "History", "History", Icons.Filled.History, Icons.Outlined.History, "nav_history"),
+    REPORTS(R.string.tab_reports, "Reports", "Reports", Icons.Filled.Analytics, Icons.Outlined.Analytics, "nav_reports")
 }
 
 class MainActivity : ComponentActivity() {
@@ -250,7 +256,7 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (useRail) {
                 NavigationRail(
-                    containerColor = MidnightSurface,
+                    containerColor = MidnightBackground,
                     modifier = Modifier.fillMaxHeight()
                 ) {
                     DashWiseTab.entries.forEach { tab ->
@@ -264,11 +270,16 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                                     contentDescription = stringResource(tab.titleRes)
                                 )
                             },
-                            label = { Text(stringResource(tab.titleRes)) },
+                            label = {
+                                Text(
+                                    text = tab.navLabel,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = DashGreen,
                                 selectedTextColor = DashGreen,
-                                indicatorColor = DashGreen.copy(alpha = 0.16f),
+                                indicatorColor = Color.Transparent,
                                 unselectedIconColor = MidnightTextSecondary,
                                 unselectedTextColor = MidnightTextSecondary
                             ),
@@ -289,66 +300,67 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             .fillMaxWidth()
                             .background(MidnightBackground)
                             .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.Bottom
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "DashWise",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MidnightTextPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = stringResource(currentTab.titleRes),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DashGreen
-                            )
-                        }
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            text = currentTab.headerTitle,
+                            style = MaterialTheme.typography.displayMedium,
+                            color = MidnightTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MidnightTextSecondary,
-                            modifier = Modifier.testTag("app_version_label")
+                            color = MidnightTextSecondary.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .testTag("app_version_label")
                         )
                     }
                 },
                 bottomBar = {
                     if (!useRail) {
-                        NavigationBar(
-                            containerColor = MidnightSurface,
-                            tonalElevation = 0.dp
-                        ) {
-                            DashWiseTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = stringResource(tab.titleRes)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = stringResource(tab.titleRes),
-                                            maxLines = 2,
-                                            softWrap = true,
-                                            textAlign = TextAlign.Center,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = DashGreen,
-                                        selectedTextColor = DashGreen,
-                                        indicatorColor = DashGreen.copy(alpha = 0.16f),
-                                        unselectedIconColor = MidnightTextSecondary,
-                                        unselectedTextColor = MidnightTextSecondary
-                                    ),
-                                    modifier = Modifier.testTag(tab.tag)
-                                )
+                        Column(modifier = Modifier.fillMaxWidth().background(MidnightBackground)) {
+                            HorizontalDivider(thickness = 0.5.dp, color = IosRowBorder)
+                            NavigationBar(
+                                containerColor = MidnightBackground,
+                                tonalElevation = 0.dp
+                            ) {
+                                DashWiseTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = stringResource(tab.titleRes)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.navLabel,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                textAlign = TextAlign.Center,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = DashGreen,
+                                            selectedTextColor = DashGreen,
+                                            indicatorColor = Color.Transparent,
+                                            unselectedIconColor = MidnightTextSecondary,
+                                            unselectedTextColor = MidnightTextSecondary
+                                        ),
+                                        modifier = Modifier.testTag(tab.tag)
+                                    )
+                                }
                             }
                         }
                     }

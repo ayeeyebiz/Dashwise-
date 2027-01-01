@@ -27,6 +27,13 @@ val DashRedContainer = Color(0xFF32171B)
 val DashCyan = Color(0xFF38BDF8)
 val DashCyanContainer = Color(0xFF102836)
 
+// Clean iOS-inspired dark surface tokens matching reference screenshots
+val IosCardSurface = Color(0xFF171B22)
+val IosRowBorder = Color(0xFF232936)
+val IosActionSlate = Color(0xFF262D3B)
+val IosSegmentedTrack = Color(0xFF141820)
+val IosSwitchOffTrack = Color(0xFF2C3344)
+
 fun ratingColor(score: Int): Color = when {
     score >= 80 -> DashGreen
     score >= 70 -> DashYellow

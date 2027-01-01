@@ -95,6 +95,15 @@ import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
 import com.example.ui.theme.DashYellow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.example.dashwise.ui.components.IosActionButton
+import com.example.dashwise.ui.components.IosRowCard
+import com.example.dashwise.ui.components.IosSectionHeader
+import com.example.dashwise.ui.components.iosSwitchColors
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
@@ -170,22 +179,19 @@ fun LiveSetupScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "LIVE ANDROID PERMISSIONS & SERVICES",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MidnightTextSecondary,
+                IosSectionHeader(
+                    text = "Permissions & Services",
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                OutlinedButton(
+                TextButton(
                     onClick = {
                         notifPermissionGranted = isPostNotificationsGranted(context)
                         onRefreshServiceStatus()
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Refresh", color = DashCyan, textAlign = TextAlign.Center, maxLines = 2)
+                    Text("Refresh", color = DashGreen, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -290,12 +296,7 @@ fun LiveSetupScreen(
 
         // 2. Automation Modes
         item {
-            Text(
-                text = "AUTOMATION MODE",
-                style = MaterialTheme.typography.labelMedium,
-                color = MidnightTextSecondary,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            IosSectionHeader(text = "Automation Mode")
         }
 
         item {
@@ -358,9 +359,10 @@ fun LiveSetupScreen(
 
         // 3. Automation, Tracking & Audio Controls
         item {
-            MidnightCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("CONTROLS & AUDIO ALERTS", style = MaterialTheme.typography.labelMedium, color = DashGreen)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                IosSectionHeader(text = "Controls & Audio Alerts")
+                MidnightCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
                     SetupToggleRow(
                         title = "Automatic decline confirmation",
@@ -419,15 +421,20 @@ fun LiveSetupScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Alert sound volume", style = MaterialTheme.typography.bodyMedium, color = MidnightTextPrimary)
+                            Text(
+                                text = "Alert sound volume",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MidnightTextPrimary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
                             Surface(
                                 onClick = {
                                     volumeInputText = (volumeSlider * 100f).roundToInt().toString()
                                     showVolumeInputDialog = true
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                color = MidnightCardElevated,
-                                border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.45f)),
+                                color = IosActionSlate,
+                                border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.4f)),
                                 modifier = Modifier.testTag("badge_sound_volume")
                             ) {
                                 Row(
@@ -444,15 +451,17 @@ fun LiveSetupScreen(
                                     Icon(
                                         imageVector = Icons.Filled.Edit,
                                         contentDescription = "Type exact alert sound volume",
-                                        tint = DashGreen.copy(alpha = 0.8f),
+                                        tint = DashGreen.copy(alpha = 0.85f),
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             IconButton(
                                 onClick = {
@@ -464,15 +473,15 @@ fun LiveSetupScreen(
                                 modifier = Modifier.testTag("btn_volume_minus")
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MidnightCardElevated,
-                                    border = BorderStroke(1.dp, MidnightOutline)
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = IosActionSlate,
+                                    border = BorderStroke(1.dp, IosRowBorder)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Remove,
                                         contentDescription = "Decrease alert sound volume",
                                         tint = if (volumeSlider > 0f) MidnightTextPrimary else MidnightTextMuted,
-                                        modifier = Modifier.padding(6.dp).size(18.dp)
+                                        modifier = Modifier.padding(7.dp).size(18.dp)
                                     )
                                 }
                             }
@@ -492,7 +501,7 @@ fun LiveSetupScreen(
                                 colors = SliderDefaults.colors(
                                     thumbColor = DashGreen,
                                     activeTrackColor = DashGreen,
-                                    inactiveTrackColor = MidnightCardElevated
+                                    inactiveTrackColor = IosActionSlate
                                 )
                             )
                             IconButton(
@@ -505,15 +514,15 @@ fun LiveSetupScreen(
                                 modifier = Modifier.testTag("btn_volume_plus")
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MidnightCardElevated,
-                                    border = BorderStroke(1.dp, MidnightOutline)
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = IosActionSlate,
+                                    border = BorderStroke(1.dp, IosRowBorder)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Add,
                                         contentDescription = "Increase alert sound volume",
                                         tint = if (volumeSlider < 1f) MidnightTextPrimary else MidnightTextMuted,
-                                        modifier = Modifier.padding(6.dp).size(18.dp)
+                                        modifier = Modifier.padding(7.dp).size(18.dp)
                                     )
                                 }
                             }
@@ -573,36 +582,26 @@ fun LiveSetupScreen(
                                 }
                             )
                         }
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
+                            IosActionButton(
+                                text = "Test Ka-Ching",
                                 onClick = onPreviewAutoAcceptSound,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("btn_preview_accept_sound"),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.6f))
-                            ) {
-                                Text("Test Ka-Ching", color = DashGreen, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2)
-                            }
-                            OutlinedButton(
+                                containerColor = IosActionSlate,
+                                contentColor = DashGreen,
+                                modifier = Modifier.testTag("btn_preview_accept_sound")
+                            )
+                            IosActionButton(
+                                text = "Test Decline",
                                 onClick = onPreviewAutoDeclineSound,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("btn_preview_decline_sound"),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                border = BorderStroke(1.dp, DashRed.copy(alpha = 0.6f))
-                            ) {
-                                Text("Test Decline", color = DashRed, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 2)
-                            }
+                                containerColor = IosActionSlate,
+                                contentColor = DashRed,
+                                modifier = Modifier.testTag("btn_preview_decline_sound")
+                            )
                         }
                     }
                     SetupToggleRow(
@@ -613,17 +612,20 @@ fun LiveSetupScreen(
                     )
                 }
             }
+            }
         }
 
         // 3b. Automatic Data Retention & Local Backup / Restore
         item {
             val backupFmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
-            MidnightCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("data_backup_card"),
-                borderColor = DashGreen.copy(alpha = 0.35f)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                IosSectionHeader(text = "Data & Backup")
+                MidnightCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("data_backup_card"),
+                    borderColor = IosRowBorder
+                ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -664,60 +666,36 @@ fun LiveSetupScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MidnightTextSecondary
                     )
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        IosActionButton(
+                            text = "Backup Now",
                             onClick = onBackupNow,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_backup_now"),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.65f))
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, tint = DashGreen, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Backup Now", color = DashGreen, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
-                        }
-                        Button(
+                            containerColor = IosActionSlate,
+                            contentColor = DashGreen,
+                            leadingIcon = Icons.Filled.Save,
+                            modifier = Modifier.testTag("btn_backup_now")
+                        )
+                        IosActionButton(
+                            text = "Restore",
                             onClick = onRestoreBackup,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_restore_backup"),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DashCyan,
-                                contentColor = MidnightBackground
-                            )
-                        ) {
-                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Restore", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onExportBackup,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_export_backup"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, MidnightOutline)
-                    ) {
-                        Text(
+                            containerColor = IosActionSlate,
+                            contentColor = MidnightTextPrimary,
+                            leadingIcon = Icons.Filled.Restore,
+                            modifier = Modifier.testTag("btn_restore_backup")
+                        )
+                        IosActionButton(
                             text = "Export Backup Copy to Custom Folder",
-                            color = MidnightTextPrimary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2
+                            onClick = onExportBackup,
+                            containerColor = MidnightBackground,
+                            contentColor = MidnightTextSecondary,
+                            modifier = Modifier.testTag("btn_export_backup")
                         )
                     }
                 }
+            }
             }
         }
 
@@ -962,11 +940,11 @@ private fun SetupStatusCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onAction: () -> Unit
 ) {
-    MidnightCard(
-        modifier = Modifier.fillMaxWidth(),
-        borderColor = if (isEnabled) DashGreen.copy(alpha = 0.35f) else MidnightOutline
+    IosRowCard(
+        borderColor = IosRowBorder,
+        onClick = onAction
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -977,26 +955,30 @@ private fun SetupStatusCard(
                         imageVector = if (isEnabled) Icons.Filled.CheckCircle else icon,
                         contentDescription = null,
                         tint = if (isEnabled) DashGreen else MidnightTextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = MidnightTextPrimary, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MidnightTextPrimary
+                    )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                StatusPill(text = statusText, color = if (isEnabled) DashGreen else DashOrange)
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isEnabled) DashGreen else DashOrange
+                )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onAction,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                border = BorderStroke(1.dp, MidnightOutline)
-            ) {
-                Text(actionLabel, color = MidnightTextPrimary, textAlign = TextAlign.Center, maxLines = 2)
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "$actionLabel ›",
+                style = MaterialTheme.typography.labelLarge,
+                color = DashCyan
+            )
         }
     }
 }
@@ -1029,14 +1011,7 @@ private fun SetupToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MidnightBackground,
-                checkedTrackColor = DashGreen,
-                checkedBorderColor = DashGreen,
-                uncheckedThumbColor = MidnightTextPrimary,
-                uncheckedTrackColor = MidnightCardElevated,
-                uncheckedBorderColor = MidnightTextMuted
-            )
+            colors = iosSwitchColors(checkedTrackColor = DashGreen)
         )
     }
 }

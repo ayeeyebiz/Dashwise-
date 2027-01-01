@@ -28,22 +28,22 @@ private val MidnightColorScheme = darkColorScheme(
     onBackground = MidnightTextPrimary,
     surface = MidnightSurface,
     onSurface = MidnightTextPrimary,
-    surfaceVariant = MidnightCard,
+    surfaceVariant = IosCardSurface,
     onSurfaceVariant = MidnightTextSecondary,
     surfaceContainerLowest = MidnightBackground,
     surfaceContainerLow = MidnightSurface,
-    surfaceContainer = MidnightCard,
+    surfaceContainer = IosCardSurface,
     surfaceContainerHigh = MidnightCardElevated,
-    surfaceContainerHighest = MidnightCardElevated,
-    outline = MidnightTextMuted,
-    outlineVariant = MidnightOutline
+    surfaceContainerHighest = IosActionSlate,
+    outline = MidnightTextSecondary.copy(alpha = 0.55f),
+    outlineVariant = IosRowBorder
 )
 
 val DashWiseShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
 @Composable

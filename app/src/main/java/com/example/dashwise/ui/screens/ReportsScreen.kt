@@ -66,6 +66,17 @@ import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
 import com.example.ui.theme.DashYellow
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import com.example.dashwise.ui.components.IosActionButton
+import com.example.dashwise.ui.components.IosMetricRow
+import com.example.dashwise.ui.components.IosRowCard
+import com.example.dashwise.ui.components.IosSectionHeader
+import com.example.dashwise.ui.components.iosSwitchColors
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
+import com.example.ui.theme.IosSegmentedTrack
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
@@ -115,39 +126,46 @@ fun ReportsScreen(
     ) {
         // Sub-tab switcher: Financial Ledger vs DashWise Adaptive Intelligence (DAI)
         item {
-            Row(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                shape = RoundedCornerShape(16.dp),
+                color = IosSegmentedTrack,
+                border = BorderStroke(1.dp, IosRowBorder)
             ) {
-                OutlinedButton(
-                    onClick = { activeSubTab = 0 },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_ledger"),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                    border = BorderStroke(1.5.dp, if (activeSubTab == 0) DashGreen else MidnightOutline),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (activeSubTab == 0) DashGreen.copy(alpha = 0.16f) else MidnightCard,
-                        contentColor = if (activeSubTab == 0) DashGreen else MidnightTextSecondary
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Financial Ledger", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
-                }
-                OutlinedButton(
-                    onClick = { activeSubTab = 1 },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_dai"),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                    border = BorderStroke(1.5.dp, if (activeSubTab == 1) DashCyan else MidnightOutline),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = if (activeSubTab == 1) DashCyan.copy(alpha = 0.16f) else MidnightCard,
-                        contentColor = if (activeSubTab == 1) DashCyan else MidnightTextSecondary
-                    )
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Adaptive AI (DAI)", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
+                    Button(
+                        onClick = { activeSubTab = 0 },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_ledger"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeSubTab == 0) IosActionSlate else Color.Transparent,
+                            contentColor = if (activeSubTab == 0) DashGreen else MidnightTextSecondary
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+                    ) {
+                        Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Financial Ledger", fontWeight = if (activeSubTab == 0) FontWeight.Bold else FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 2)
+                    }
+                    Button(
+                        onClick = { activeSubTab = 1 },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("subtab_dai"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeSubTab == 1) IosActionSlate else Color.Transparent,
+                            contentColor = if (activeSubTab == 1) DashCyan else MidnightTextSecondary
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Adaptive AI (DAI)", fontWeight = if (activeSubTab == 1) FontWeight.Bold else FontWeight.Medium, textAlign = TextAlign.Center, maxLines = 2)
+                    }
                 }
             }
         }
@@ -176,141 +194,104 @@ fun ReportsScreen(
                 }
             }
 
-            // Gross vs Estimated Expenses vs Estimated Net Card
+            // Gross vs Estimated Expenses vs Estimated Net stacked hero cards
             item {
-                MidnightCard(
+                Column(
                     modifier = Modifier.fillMaxWidth().testTag("reports_summary_card"),
-                    borderColor = DashGreen.copy(alpha = 0.35f)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(selectedRange.label.uppercase(Locale.US), style = MaterialTheme.typography.labelMedium, color = DashGreen)
-                            StatusPill(text = "Verified vs Estimated", color = DashCyan)
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Column {
-                                Text("Gross Earnings", style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
-                                Text(
-                                    text = String.format(Locale.US, "$%.2f", report.grossEarnings),
-                                    style = MaterialTheme.typography.displayMedium,
-                                    color = MidnightTextPrimary,
-                                    fontWeight = FontWeight.Bold
-                                )
+                    IosRowCard {
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Gross Earnings", style = MaterialTheme.typography.bodyMedium, color = MidnightTextSecondary)
+                                StatusPill(text = selectedRange.label, color = DashCyan)
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("Est. Net Earnings", style = MaterialTheme.typography.bodySmall, color = MidnightTextSecondary)
-                                Text(
-                                    text = String.format(Locale.US, "$%.2f", report.estimatedNetEarnings),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = DashGreen,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Verified Final", String.format(Locale.US, "$%.2f", report.verifiedFinalEarnings), DashGreen, Modifier.weight(1f))
-                            MetricPill("Est. Expenses", String.format(Locale.US, "-$%.2f", report.estimatedVehicleExpenses), DashOrange, Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Total Miles", String.format(Locale.US, "%.1f mi", report.totalMileage), modifier = Modifier.weight(1f))
-                            MetricPill("Avg $/Mile", String.format(Locale.US, "$%.2f", report.averageDollarsPerMile), modifier = Modifier.weight(1f))
-                            MetricPill("Actual $/Hr", String.format(Locale.US, "$%.2f", report.actualHourlyEarnings), DashGreen, Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Completed", "${report.completedDeliveries}", DashGreen, Modifier.weight(1f))
-                            MetricPill("Avg Payout", String.format(Locale.US, "$%.2f", report.averagePayout), modifier = Modifier.weight(1f))
-                            MetricPill("Extra Tips", String.format(Locale.US, "$%.2f", report.additionalTipsTotal), DashYellow, Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Accepted", "${report.acceptedOrders}", DashGreen, Modifier.weight(1f))
-                            MetricPill("Declined", "${report.declinedOrders}", DashRed, Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricPill("Canceled", "${report.canceledOrders}", DashOrange, Modifier.weight(1f))
-                            MetricPill("Unverified", "${report.unverifiedOutcomes}", DashYellow, Modifier.weight(1f))
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = String.format(Locale.US, "$%.2f", report.grossEarnings),
+                                style = MaterialTheme.typography.displayMedium,
+                                color = MidnightTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
+
+                    IosRowCard {
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+                            Text("Est. Net Earnings", style = MaterialTheme.typography.bodyMedium, color = MidnightTextSecondary)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = String.format(Locale.US, "$%.2f", report.estimatedNetEarnings),
+                                style = MaterialTheme.typography.displayMedium,
+                                color = DashGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    IosMetricRow("Verified Final", String.format(Locale.US, "$%.2f", report.verifiedFinalEarnings), valueColor = DashGreen)
+                    IosMetricRow("Est. Expenses", String.format(Locale.US, "-$%.2f", report.estimatedVehicleExpenses), valueColor = DashOrange)
+                    IosMetricRow("Total Miles", String.format(Locale.US, "%.1f mi", report.totalMileage))
+                    IosMetricRow("Avg $/Mile", String.format(Locale.US, "$%.2f", report.averageDollarsPerMile))
+                    IosMetricRow("Actual $/Hr", String.format(Locale.US, "$%.2f", report.actualHourlyEarnings), valueColor = DashGreen)
+                    IosMetricRow("Completed", "${report.completedDeliveries}", valueColor = DashGreen)
+                    IosMetricRow("Avg Payout", String.format(Locale.US, "$%.2f", report.averagePayout))
+                    IosMetricRow("Extra Tips", String.format(Locale.US, "$%.2f", report.additionalTipsTotal), valueColor = DashYellow)
+                    IosMetricRow("Accepted / Declined", "${report.acceptedOrders} / ${report.declinedOrders}")
+                    IosMetricRow("Canceled / Unverified", "${report.canceledOrders} / ${report.unverifiedOutcomes}")
                 }
             }
 
-            // Export CSV & Add Manual Adjustment Buttons
+            // Full-width slate action pills matching 5-reports reference
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IosActionButton(
+                        text = "Manual Entry",
                         onClick = {
                             adjAmount = ""
                             adjMerchant = ""
                             adjReason = ""
                             showAdjustmentDialog = true
                         },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_add_adjustment"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = DashGreen, contentColor = MidnightBackground)
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Manual Entry", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
-                    OutlinedButton(
+                        containerColor = IosActionSlate,
+                        contentColor = DashGreen,
+                        leadingIcon = Icons.Filled.Add,
+                        modifier = Modifier.testTag("btn_add_adjustment")
+                    )
+                    IosActionButton(
+                        text = "Export CSV",
                         onClick = onExportCsv,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_export_csv"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, DashCyan)
-                    ) {
-                        Icon(Icons.Filled.FileDownload, contentDescription = null, tint = DashCyan, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export CSV", color = DashCyan, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
-                }
-            }
-
-            // Erase Today's Totals & Erase All Live Order History Controls
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
+                        containerColor = IosActionSlate,
+                        contentColor = MidnightTextPrimary,
+                        leadingIcon = Icons.Filled.FileDownload,
+                        modifier = Modifier.testTag("btn_export_csv")
+                    )
+                    IosActionButton(
+                        text = "Erase Day Totals",
                         onClick = { showEraseTodayDialog = true },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_reports_erase_today"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, DashOrange.copy(alpha = 0.7f))
-                    ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = DashOrange, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Erase Day Totals", color = DashOrange, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
-                    OutlinedButton(
+                        containerColor = IosActionSlate,
+                        contentColor = DashOrange,
+                        leadingIcon = Icons.Filled.DeleteSweep,
+                        modifier = Modifier.testTag("btn_reports_erase_today")
+                    )
+                    IosActionButton(
+                        text = "Clear Order Cards",
                         onClick = { showEraseAllDialog = true },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("btn_reports_erase_all"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.7f))
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = null, tint = DashGreen, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Clear Order Cards", color = DashGreen, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
-                    }
+                        containerColor = IosActionSlate,
+                        contentColor = MidnightTextSecondary,
+                        leadingIcon = Icons.Filled.Delete,
+                        modifier = Modifier.testTag("btn_reports_erase_all")
+                    )
                 }
             }
 
             // Separate Manual Earnings Adjustment Ledger
             item {
-                Text(
-                    text = "MANUAL ADJUSTMENT LEDGER (${adjustments.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MidnightTextSecondary
-                )
+                IosSectionHeader(text = "Manual Adjustment Ledger (${adjustments.size})")
             }
 
             if (adjustments.isEmpty()) {
@@ -771,14 +752,7 @@ private fun DaiToggleRow(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MidnightBackground,
-                checkedTrackColor = DashCyan,
-                checkedBorderColor = DashCyan,
-                uncheckedThumbColor = MidnightTextPrimary,
-                uncheckedTrackColor = MidnightCardElevated,
-                uncheckedBorderColor = MidnightOutline
-            )
+            colors = iosSwitchColors(checkedTrackColor = DashGreen)
         )
     }
 }

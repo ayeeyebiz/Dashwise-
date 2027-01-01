@@ -1564,7 +1564,7 @@ class LiveAutomationCoordinator(
                     resolveLiveFingerprintForOverlay(snap, adapter, overlay)
                 }
             )
-            handleAutomationOutcome(overlay, result)
+            handleAutomationOutcome(overlay, result, requestedAction = overlay.pendingAction)
         }
     }
 
@@ -1628,10 +1628,11 @@ class LiveAutomationCoordinator(
                     cancellationIntervalMs = 0L,
                     declineVerificationIntervalMs = 1_600L
                 )
+                val requestedAction = if (accept) AutomationDecisionAction.AUTO_ACCEPT else AutomationDecisionAction.AUTO_DECLINE
                 val res = immediateMachine.executeDecision(
                     offerId = overlay.offer.id,
                     expectedFingerprint = overlay.offer.fingerprint,
-                    action = if (accept) AutomationDecisionAction.AUTO_ACCEPT else AutomationDecisionAction.AUTO_DECLINE,
+                    action = requestedAction,
                     adapter = adapter,
                     bridge = bridge,
                     requireDeclineConfirmation = currentSettings.autoDeclineConfirmation,
@@ -1646,7 +1647,7 @@ class LiveAutomationCoordinator(
                         resolveLiveFingerprintForOverlay(snap, adapter, overlay)
                     }
                 )
-                handleAutomationOutcome(overlay, res)
+                handleAutomationOutcome(overlay, res, requestedAction = requestedAction)
             } else {
                 val now = System.currentTimeMillis()
                 if (accept) {
@@ -1673,9 +1674,10 @@ class LiveAutomationCoordinator(
         )
     }
 
-    private suspend fun handleAutomationOutcome(
+    internal suspend fun handleAutomationOutcome(
         overlay: LiveOfferOverlayState,
-        result: AutomationExecutionResult
+        result: AutomationExecutionResult,
+        requestedAction: AutomationDecisionAction = overlay.pendingAction
     ) {
         val baseEventTs = maxOf(
             result.decisionRequestedAt,
@@ -1732,24 +1734,66 @@ class LiveAutomationCoordinator(
                 if (result.dispatchCount == 0) {
                     performanceMonitor.increment(DiagnosticCounter.PRE_TAP_TIMEOUT)
                 }
-                repository.updateOffer(
-                    overlay.offer.copy(
-                        status = result.resultingOfferStatus,
-                        decisionRequestedAt = result.decisionRequestedAt,
-                        nativeTapDispatchedAt = result.nativeTapDispatchedAt,
-                        confirmationDispatchedAt = result.confirmationDispatchedAt,
-                        outcomeVerifiedAt = result.outcomeVerifiedAt
-                    )
-                )
-                hideAllOverlays()
+                val effectiveAction = requestedAction.takeIf {
+                    it == AutomationDecisionAction.AUTO_ACCEPT || it == AutomationDecisionAction.AUTO_DECLINE
+                } ?: overlay.ruleEvaluation.recommendedAction
+
                 val blockedMsg = lastTapBlockedMessage?.takeIf {
                     System.currentTimeMillis() - lastTapBlockedAtMs <= 8_000L
                 }
                 if (blockedMsg != null) {
                     lastTapBlockedMessage = null
-                    _statusEvent.value = blockedMsg
+                }
+
+                if (result.resultingOfferStatus == OfferStatus.OUTCOME_UNKNOWN &&
+                    effectiveAction == AutomationDecisionAction.AUTO_DECLINE
+                ) {
+                    repository.recordLifecycleEvent(
+                        offerId = overlay.offer.id,
+                        anonymousOrderId = overlay.offer.anonymousOrderId,
+                        eventType = "DECLINED_ASSUMED",
+                        details = "Outcome unverified — recorded as Declined (${result.reason})",
+                        timestamp = baseEventTs + result.timelineEvents.size
+                    )
+                    commitDeclinedOffer(
+                        overlay = overlay,
+                        decisionRequestedAt = result.decisionRequestedAt,
+                        tapAt = result.nativeTapDispatchedAt,
+                        confirmAt = result.confirmationDispatchedAt,
+                        verifiedAt = result.outcomeVerifiedAt,
+                        logOutcomeEvent = false
+                    )
+                    _statusEvent.value = blockedMsg ?: "Declined (${result.reason})"
+                } else if (result.resultingOfferStatus == OfferStatus.OUTCOME_UNKNOWN &&
+                    effectiveAction == AutomationDecisionAction.AUTO_ACCEPT
+                ) {
+                    repository.recordLifecycleEvent(
+                        offerId = overlay.offer.id,
+                        anonymousOrderId = overlay.offer.anonymousOrderId,
+                        eventType = "ACCEPTED_ASSUMED",
+                        details = "Outcome unverified — recorded as Accepted (${result.reason})",
+                        timestamp = baseEventTs + result.timelineEvents.size
+                    )
+                    commitAcceptedOffer(
+                        overlay = overlay,
+                        decisionRequestedAt = result.decisionRequestedAt,
+                        tapAt = result.nativeTapDispatchedAt,
+                        verifiedAt = result.outcomeVerifiedAt,
+                        logOutcomeEvent = false
+                    )
+                    _statusEvent.value = blockedMsg ?: "Accepted (${result.reason})"
                 } else {
-                    _statusEvent.value = result.reason
+                    repository.updateOffer(
+                        overlay.offer.copy(
+                            status = result.resultingOfferStatus,
+                            decisionRequestedAt = result.decisionRequestedAt,
+                            nativeTapDispatchedAt = result.nativeTapDispatchedAt,
+                            confirmationDispatchedAt = result.confirmationDispatchedAt,
+                            outcomeVerifiedAt = result.outcomeVerifiedAt
+                        )
+                    )
+                    hideAllOverlays()
+                    _statusEvent.value = blockedMsg ?: result.reason
                 }
             }
         }

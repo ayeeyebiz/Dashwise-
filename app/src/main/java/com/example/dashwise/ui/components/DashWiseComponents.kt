@@ -58,6 +58,13 @@ import com.example.ui.theme.DashGreen
 import com.example.ui.theme.DashOrange
 import com.example.ui.theme.DashRed
 import com.example.ui.theme.DashYellow
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
+import com.example.ui.theme.IosSwitchOffTrack
 import com.example.ui.theme.MidnightBackground
 import com.example.ui.theme.MidnightCard
 import com.example.ui.theme.MidnightCardElevated
@@ -74,8 +81,8 @@ import java.util.Locale
 @Composable
 fun MidnightCard(
     modifier: Modifier = Modifier,
-    borderColor: Color = MidnightOutline,
-    containerColor: Color = MidnightCard,
+    borderColor: Color = IosRowBorder,
+    containerColor: Color = IosCardSurface,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -93,6 +100,143 @@ fun MidnightCard(
         content()
     }
 }
+
+@Composable
+fun IosSectionHeader(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MidnightTextSecondary
+) {
+    Text(
+        text = text.uppercase(Locale.US),
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        ),
+        color = color,
+        modifier = modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+fun IosRowCard(
+    modifier: Modifier = Modifier,
+    borderColor: Color = IosRowBorder,
+    containerColor: Color = IosCardSurface,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val baseModifier = modifier
+        .fillMaxWidth()
+        .heightIn(min = 52.dp)
+    Surface(
+        modifier = if (onClick != null) baseModifier.clickable(onClick = onClick) else baseModifier,
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun IosMetricRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: Color = MidnightTextSecondary,
+    onClick: (() -> Unit)? = null
+) {
+    IosRowCard(
+        modifier = modifier,
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MidnightTextPrimary,
+                modifier = Modifier.weight(1f).padding(end = 12.dp)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = valueColor,
+                textAlign = TextAlign.End
+            )
+        }
+    }
+}
+
+@Composable
+fun IosActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = IosActionSlate,
+    contentColor: Color = MidnightTextPrimary,
+    enabled: Boolean = true,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = IosCardSurface,
+            disabledContentColor = MidnightTextSecondary.copy(alpha = 0.5f)
+        ),
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp
+        )
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun iosSwitchColors(
+    checkedTrackColor: Color = DashGreen
+): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = checkedTrackColor,
+    checkedBorderColor = checkedTrackColor,
+    uncheckedThumbColor = Color.White,
+    uncheckedTrackColor = IosSwitchOffTrack,
+    uncheckedBorderColor = Color.Transparent,
+    disabledCheckedThumbColor = Color.White.copy(alpha = 0.6f),
+    disabledCheckedTrackColor = checkedTrackColor.copy(alpha = 0.4f),
+    disabledUncheckedThumbColor = Color.White.copy(alpha = 0.5f),
+    disabledUncheckedTrackColor = IosSwitchOffTrack.copy(alpha = 0.5f),
+    disabledUncheckedBorderColor = Color.Transparent
+)
 
 @Composable
 fun SmartRatingBadge(
@@ -404,17 +548,15 @@ fun CompactOfferRow(
     val statusAccent = offerStatusColor(offer.status)
     val timeText = SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(offer.createdAt))
 
-    MidnightCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("offer_row_${offer.anonymousOrderId}"),
-        borderColor = statusAccent.copy(alpha = 0.30f),
+    IosRowCard(
+        modifier = modifier.testTag("offer_row_${offer.anonymousOrderId}"),
+        borderColor = IosRowBorder,
         onClick = onClick
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SmartRatingBadge(score = offer.smartRating, compact = true)
@@ -422,7 +564,8 @@ fun CompactOfferRow(
             Column(modifier = Modifier.weight(1f)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = offer.merchantName,
@@ -439,16 +582,16 @@ fun CompactOfferRow(
                         StatusPill(text = "${offer.pickupCount}P STACK", color = DashOrange)
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = if (offer.isShopping) Icons.Filled.ShoppingCart else Icons.Filled.LocalShipping,
                         contentDescription = if (offer.isShopping) "Shopping order" else "Delivery order",
                         tint = MidnightTextSecondary,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = String.format(
@@ -465,14 +608,19 @@ fun CompactOfferRow(
                 Spacer(modifier = Modifier.height(4.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MidnightTextSecondary
                     )
-                    StatusPill(text = offer.status.label, color = statusAccent)
+                    Text(
+                        text = offer.status.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = statusAccent
+                    )
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -523,20 +671,23 @@ fun LiveOfferOverlayCard(
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("live_offer_overlay"),
         shape = RoundedCornerShape(22.dp),
-        color = MidnightCard,
+        color = MidnightBackground.copy(alpha = 0.97f),
         tonalElevation = 8.dp,
-        shadowElevation = 12.dp,
-        border = BorderStroke(2.dp, accent)
+        shadowElevation = 14.dp,
+        border = BorderStroke(1.dp, IosRowBorder)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Header strip
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Eyebrow header strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(accent)
                 )
@@ -546,9 +697,13 @@ fun LiveOfferOverlayCard(
                         append(offer.platform.displayName.uppercase(Locale.US))
                         if (offer.isAddOn) append(" • ADD-ON")
                         else if (offer.isStacked) append(" • STACKED (${offer.dropoffCount})")
+                        else if (offer.isShopping && offer.shoppingItemCount > 0) append(" • ${offer.shoppingItemCount} ITEMS")
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = accent,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp
+                    ),
+                    color = MidnightTextSecondary,
                     modifier = Modifier.weight(1f)
                 )
                 StatusPill(
@@ -568,109 +723,92 @@ fun LiveOfferOverlayCard(
                 }
             }
 
-            // Large Payout + Merchant + Smart Rating Score
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (state.isCheckingHold && state.parsed.offeredPayout == null) {
-                            "Checking..."
-                        } else {
-                            val prefix = if (offer.isAddOn) "+" else ""
-                            String.format(Locale.US, "%s$%.2f", prefix, offer.offeredPayout)
-                        },
-                        style = MaterialTheme.typography.displayMedium,
-                        color = accent,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = offer.merchantName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MidnightTextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (state.projectedCombinedSummary != null) {
+            // Hero Rating + Payout Card
+            IosRowCard(borderColor = accent.copy(alpha = 0.45f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = state.projectedCombinedSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = DashGreen
+                            text = if (state.rating.isRatingWithheld) "HOLD — CHECKING" else "✓ ${state.rating.category.label.uppercase(Locale.US)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (state.rating.isRatingWithheld) DashYellow else accent
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (state.isCheckingHold && state.parsed.offeredPayout == null) {
+                                "Checking..."
+                            } else {
+                                val prefix = if (offer.isAddOn) "+" else ""
+                                String.format(Locale.US, "%s$%.2f", prefix, offer.offeredPayout)
+                            },
+                            style = MaterialTheme.typography.displayMedium,
+                            color = MidnightTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = offer.merchantName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MidnightTextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (state.projectedCombinedSummary != null) {
+                            Text(
+                                text = state.projectedCombinedSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = DashGreen
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    SmartRatingBadge(
+                        score = state.rating.score,
+                        isWithheld = state.rating.isRatingWithheld
+                    )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                SmartRatingBadge(
-                    score = state.rating.score,
-                    isWithheld = state.rating.isRatingWithheld
-                )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Metrics Grid
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MetricPill(
-                    label = "Eff. $/Mi",
-                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f", state.rating.dollarsPerMile),
-                    valueColor = accent,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = "Eff. Hourly",
-                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.1f/hr", state.rating.estimatedHourly),
-                    valueColor = accent,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = "Listed Mi",
-                    value = if (state.parsed.listedMileage == null) "Hold" else String.format(Locale.US, "%.1f mi", offer.listedMileage),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MetricPill(
-                    label = "Listed Time",
-                    value = "${offer.estimatedMinutes} min",
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = "After-Fuel/Hr",
-                    value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.1f/hr", state.rating.effectiveHourlyAfterFuel),
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = if (offer.isShopping) "Items" else "Stops",
+            // Clean stacked iOS metric rows
+            IosMetricRow(
+                label = "Listed distance and time",
+                value = if (state.parsed.listedMileage == null) {
+                    "Hold • ${offer.estimatedMinutes} min"
+                } else {
+                    String.format(Locale.US, "%.1f mi · %d min", offer.listedMileage, offer.estimatedMinutes)
+                }
+            )
+            IosMetricRow(
+                label = "Pay per mile (listed)",
+                value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.2f", state.rating.dollarsPerMile),
+                valueColor = if (state.rating.isRatingWithheld) MidnightTextSecondary else accent
+            )
+            IosMetricRow(
+                label = "Eff. hourly (after fuel)",
+                value = if (state.rating.isRatingWithheld) "--" else String.format(Locale.US, "$%.1f/hr ($%.1f)", state.rating.estimatedHourly, state.rating.effectiveHourlyAfterFuel)
+            )
+            if (offer.isShopping || offer.dropoffCount > 1) {
+                IosMetricRow(
+                    label = if (offer.isShopping) "Shopping items" else "Customer drop-offs",
                     value = if (offer.isShopping) {
                         if (offer.shoppingItemCount > 0) "${offer.shoppingItemCount} (${offer.shoppingUnitCount}u)" else "Unlisted"
                     } else {
-                        "${offer.dropoffCount} drop-off${if (offer.dropoffCount > 1) "s" else ""}"
-                    },
-                    modifier = Modifier.weight(1f)
+                        "${offer.dropoffCount} drop-offs"
+                    }
                 )
             }
 
             if (isHold && (state.holdReason != null || state.rating.withheldReason != null)) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = DashYellow.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, DashYellow.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+                IosRowCard(
+                    containerColor = DashYellow.copy(alpha = 0.12f),
+                    borderColor = DashYellow.copy(alpha = 0.45f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -691,16 +829,14 @@ fun LiveOfferOverlayCard(
 
             val isRatingOnlyPlatform = offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
             if (!isRatingOnlyPlatform && state.isPendingAutomation) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = accent.copy(alpha = 0.14f),
-                    modifier = Modifier.fillMaxWidth()
+                IosRowCard(
+                    containerColor = accent.copy(alpha = 0.14f),
+                    borderColor = accent.copy(alpha = 0.45f)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -725,50 +861,49 @@ fun LiveOfferOverlayCard(
                         OutlinedButton(
                             onClick = onCancelAutomation,
                             border = BorderStroke(1.dp, accent),
-                            modifier = Modifier.testTag("overlay_cancel_auto_button")
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("overlay_cancel_auto_button")
                         ) {
-                            Text("Cancel", color = accent)
+                            Text("Cancel", color = accent, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
             if (isRatingOnlyPlatform) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Claim or skip manually in Shipt — order amount adds automatically when finished.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MidnightTextSecondary
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("overlay_dismiss_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    border = BorderStroke(1.dp, MidnightOutline)
-                ) {
-                    Text("Dismiss", color = MidnightTextPrimary, fontWeight = FontWeight.SemiBold)
+                IosRowCard {
+                    Text(
+                        text = "Claim or skip manually in Shipt — order amount adds automatically when finished.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MidnightTextSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
                 }
+                IosActionButton(
+                    text = "Dismiss",
+                    onClick = onDismiss,
+                    containerColor = IosActionSlate,
+                    contentColor = MidnightTextPrimary,
+                    modifier = Modifier.testTag("overlay_dismiss_button")
+                )
             } else if (!state.isCheckingHold) {
-                Spacer(modifier = Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = onDecline,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 50.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("overlay_decline_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        border = BorderStroke(1.5.dp, DashRed),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DashRed)
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = IosActionSlate,
+                            contentColor = DashRed
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
@@ -782,14 +917,15 @@ fun LiveOfferOverlayCard(
                         onClick = onAccept,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 50.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("overlay_accept_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = DashGreen,
                             contentColor = MidnightBackground
-                        )
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Check,

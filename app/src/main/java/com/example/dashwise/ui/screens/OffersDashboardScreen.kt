@@ -94,8 +94,15 @@ import java.util.Locale
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import com.example.dashwise.rating.SmartRatingResult
+import com.example.dashwise.ui.components.IosActionButton
+import com.example.dashwise.ui.components.IosMetricRow
+import com.example.dashwise.ui.components.IosRowCard
+import com.example.dashwise.ui.components.IosSectionHeader
 import com.example.dashwise.ui.components.OfferProfitabilityBreakdownSection
 import com.example.dashwise.ui.components.decisionBadgeColor
+import com.example.ui.theme.IosActionSlate
+import com.example.ui.theme.IosCardSurface
+import com.example.ui.theme.IosRowBorder
 
 @Composable
 fun OffersDashboardScreen(
@@ -217,41 +224,15 @@ fun OffersDashboardScreen(
 
         // 3. Quick On-Device OCR Capture Action
         item {
-            Button(
+            IosActionButton(
+                text = if (isScanningOcr) "Scanning OCR..." else "Scan Offer Screenshot (OCR)",
                 onClick = onScanOfferScreenshot,
                 enabled = !isScanningOcr,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .testTag("scan_ocr_offer_button"),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = DashGreen,
-                    contentColor = MidnightBackground
-                )
-            ) {
-                if (isScanningOcr) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        color = MidnightBackground,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.DocumentScanner,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isScanningOcr) "Scanning OCR..." else "Scan Offer Screenshot (OCR)",
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2
-                )
-            }
+                containerColor = DashGreen,
+                contentColor = MidnightBackground,
+                leadingIcon = if (isScanningOcr) null else Icons.Filled.DocumentScanner,
+                modifier = Modifier.testTag("scan_ocr_offer_button")
+            )
         }
 
         // 4. Active Delivery Progress Card (with individual stacked stops & merchant wait stopwatch)
@@ -272,12 +253,7 @@ fun OffersDashboardScreen(
 
         // 5. Latest Incoming Offer Large Card
         item {
-            Text(
-                text = "LATEST OFFER",
-                style = MaterialTheme.typography.labelMedium,
-                color = MidnightTextSecondary,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            IosSectionHeader(text = "Latest Offer")
         }
 
         item {
@@ -340,12 +316,7 @@ fun OffersDashboardScreen(
         // 6. Recent Offers Compact List
         if (recentOffers.size > 1) {
             item {
-                Text(
-                    text = "RECENT OFFERS",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MidnightTextSecondary,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                IosSectionHeader(text = "Recent Offers")
             }
             items(recentOffers.drop(1).take(12), key = { it.id }) { offer ->
                 CompactOfferRow(
@@ -395,28 +366,19 @@ private fun TodayEarningsHeroCard(
     val mins = summary.activeWorkingMinutes % 60
     val activeTimeText = if (hours > 0) "${hours}h ${mins}m" else "${mins}m"
 
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("today_earnings_card"),
-        shape = RoundedCornerShape(22.dp),
-        color = MidnightCard,
-        border = BorderStroke(1.dp, DashGreen.copy(alpha = 0.28f))
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            DashGreen.copy(alpha = 0.11f),
-                            MidnightCard
-                        )
-                    )
-                )
-                .padding(18.dp)
-        ) {
-            Column {
+        // Hero card matching 1-offers reference
+        IosRowCard(borderColor = IosRowBorder) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 18.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -424,11 +386,10 @@ private fun TodayEarningsHeroCard(
                 ) {
                     Text(
                         text = "TODAY'S EARNINGS",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MidnightTextSecondary,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -450,49 +411,37 @@ private fun TodayEarningsHeroCard(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = String.format(Locale.US, "$%.2f", summary.grossEarnings),
                     style = MaterialTheme.typography.displayLarge,
                     color = MidnightTextPrimary,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MetricPill(
-                        label = "Actual / Hr",
-                        value = String.format(Locale.US, "$%.2f", summary.actualHourlyEarnings),
-                        valueColor = DashGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricPill(
-                        label = "Deliveries",
-                        value = "${summary.completedDeliveries}",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MetricPill(
-                        label = "Earnings / Mi",
-                        value = String.format(Locale.US, "$%.2f", summary.averageDollarsPerMile),
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricPill(
-                        label = "Active Time",
-                        value = activeTimeText,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
             }
         }
+
+        // Stacked individual iOS metric rows
+        IosMetricRow(
+            label = "Actual / Hr",
+            value = String.format(Locale.US, "$%.2f", summary.actualHourlyEarnings),
+            valueColor = if (summary.actualHourlyEarnings > 0) DashGreen else MidnightTextSecondary
+        )
+        IosMetricRow(
+            label = "Deliveries",
+            value = "${summary.completedDeliveries}",
+            valueColor = MidnightTextPrimary
+        )
+        IosMetricRow(
+            label = "Earnings / Mi",
+            value = String.format(Locale.US, "$%.2f", summary.averageDollarsPerMile),
+            valueColor = MidnightTextPrimary
+        )
+        IosMetricRow(
+            label = "Active Time",
+            value = activeTimeText,
+            valueColor = MidnightTextSecondary
+        )
     }
 }
 
@@ -526,21 +475,19 @@ private fun AutomationStatusCard(
         }
     }
 
-    MidnightCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("automation_status_card"),
-        borderColor = accent.copy(alpha = 0.4f)
+    IosRowCard(
+        modifier = Modifier.testTag("automation_status_card"),
+        borderColor = IosRowBorder
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(12.dp)
+                    .size(10.dp)
                     .clip(CircleShape)
                     .background(accent)
             )
@@ -566,12 +513,13 @@ private fun AutomationStatusCard(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("quick_pause_button"),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isPaused) DashGreen else MidnightCardElevated,
+                    containerColor = if (isPaused) DashGreen else IosActionSlate,
                     contentColor = if (isPaused) MidnightBackground else MidnightTextPrimary
-                )
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
             ) {
                 Icon(
                     imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,

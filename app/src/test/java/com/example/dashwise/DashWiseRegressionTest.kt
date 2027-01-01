@@ -5651,6 +5651,143 @@ class DashWiseRegressionTest {
             db.close()
         }
     }
+
+    @Test
+    fun test_outcomeUnknown_resolvesToDeclinedOrAccepted() = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.dashwise.data.db.DashWiseDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repository = com.example.dashwise.data.DashWiseRepository(db)
+        val settingsStore = com.example.dashwise.data.SettingsDataStore(context)
+        val coordinator = com.example.dashwise.services.LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = com.example.dashwise.ocr.MlKitOcrEngine(),
+            offerParser = com.example.dashwise.parser.OfferParser(),
+            platformRegistry = com.example.dashwise.capture.PlatformAdapterRegistry(),
+            ratingEngine = SmartRatingEngine(),
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = DeliveryLifecycleEngine(),
+            stackedManager = StackedOrderManager(DeliveryLifecycleEngine()),
+            addonManager = AddonOrderManager(SmartRatingEngine(), StackedOrderManager(DeliveryLifecycleEngine())),
+            earningsEngine = EarningsReconciliationEngine(),
+            performanceMonitor = com.example.dashwise.diagnostics.PerformanceMonitor(repository, context),
+            daiEngine = AdaptiveIntelligenceEngine(),
+            soundManager = com.example.dashwise.capture.OfferSoundAlertManager(),
+            floatingOverlay = com.example.dashwise.services.FloatingOfferOverlayManager(context)
+        )
+
+        try {
+            val now = System.currentTimeMillis()
+            val declineOffer = OfferEntity(
+                id = "unk_dec_1",
+                anonymousOrderId = "DW-UD1",
+                fingerprint = "fp_unk_dec_1",
+                platform = DeliveryPlatform.DOORDASH,
+                merchantName = "Wingstop",
+                merchantLocationId = "loc_ws_1",
+                offeredPayout = 3.50,
+                listedMileage = 7.5,
+                estimatedMinutes = 25,
+                smartRating = 32,
+                ratingCategory = RatingCategory.REJECT,
+                dollarsPerMile = 0.47,
+                estimatedHourly = 8.40,
+                estimatedExpense = 5.03,
+                estimatedProfit = -1.53,
+                status = OfferStatus.OFFER_VERIFIED,
+                createdAt = now
+            )
+            repository.upsertOffer(declineOffer)
+            val declineParsed = parser.parse("DoorDash New Order\nMerchant: Wingstop\n$3.50\n7.5 miles\n25 min\nAccept\nDecline")
+            val testProfile = com.example.dashwise.data.db.RuleProfileEntity(
+                id = "p_test",
+                name = "Test",
+                autoAcceptEnabled = true,
+                autoDeclineEnabled = true
+            )
+            val declineOverlay = com.example.dashwise.ui.LiveOfferOverlayState(
+                offer = declineOffer,
+                parsed = declineParsed,
+                rating = ratingEngine.evaluate(
+                    com.example.dashwise.rating.SmartRatingInput(
+                        offeredPayout = 3.50,
+                        listedMileage = 7.5,
+                        estimatedMinutes = 25
+                    ),
+                    testProfile
+                ),
+                ruleEvaluation = com.example.dashwise.rules.RuleEvaluationResult(
+                    recommendedAction = AutomationDecisionAction.AUTO_DECLINE,
+                    passedHardLimits = false,
+                    passedAcceptRules = false,
+                    triggeredDeclineRule = true,
+                    decisionLabel = "Decline",
+                    reasons = listOf("Below score")
+                ),
+                isPendingAutomation = true,
+                pendingAction = AutomationDecisionAction.AUTO_DECLINE
+            )
+            val unknownDeclineResult = com.example.dashwise.automation.AutomationExecutionResult(
+                finalState = AutomationState.OUTCOME_UNKNOWN_NEEDS_REVIEW,
+                resultingOfferStatus = OfferStatus.OUTCOME_UNKNOWN,
+                decisionRequestedAt = now,
+                nativeTapDispatchedAt = now + 50L,
+                confirmationDispatchedAt = null,
+                outcomeVerifiedAt = null,
+                dispatchCount = 1,
+                timelineEvents = listOf("VERIFY_CHECK_1_FAILED" to "Unverified exit"),
+                reason = "Offer exit not reliably verified"
+            )
+            coordinator.handleAutomationOutcome(declineOverlay, unknownDeclineResult, AutomationDecisionAction.AUTO_DECLINE)
+            assertEquals(OfferStatus.DECLINED, repository.getOfferById("unk_dec_1")?.status)
+            assertTrue(
+                repository.getEventsForOffer("unk_dec_1").any { it.eventType == "DECLINED_ASSUMED" }
+            )
+
+            val acceptOffer = declineOffer.copy(
+                id = "unk_acc_1",
+                anonymousOrderId = "DW-UA1",
+                fingerprint = "fp_unk_acc_1",
+                merchantName = "Chipotle",
+                offeredPayout = 14.00,
+                listedMileage = 3.5,
+                estimatedMinutes = 16,
+                smartRating = 92,
+                ratingCategory = RatingCategory.EXCELLENT,
+                status = OfferStatus.OFFER_VERIFIED
+            )
+            repository.upsertOffer(acceptOffer)
+            val acceptParsed = parser.parse("DoorDash New Order\nMerchant: Chipotle\n$14.00\n3.5 miles\n16 min\nAccept\nDecline")
+            val acceptOverlay = declineOverlay.copy(
+                offer = acceptOffer,
+                parsed = acceptParsed,
+                ruleEvaluation = com.example.dashwise.rules.RuleEvaluationResult(
+                    recommendedAction = AutomationDecisionAction.AUTO_ACCEPT,
+                    passedHardLimits = true,
+                    passedAcceptRules = true,
+                    triggeredDeclineRule = false,
+                    decisionLabel = "Accept",
+                    reasons = emptyList()
+                ),
+                pendingAction = AutomationDecisionAction.AUTO_ACCEPT
+            )
+            val unknownAcceptResult = unknownDeclineResult.copy(
+                reason = "Could not verify transition into pickup screen"
+            )
+            coordinator.handleAutomationOutcome(acceptOverlay, unknownAcceptResult, AutomationDecisionAction.AUTO_ACCEPT)
+            assertEquals(OfferStatus.ACCEPTED, repository.getOfferById("unk_acc_1")?.status)
+            assertTrue(
+                repository.getEventsForOffer("unk_acc_1").any { it.eventType == "ACCEPTED_ASSUMED" }
+            )
+        } finally {
+            db.close()
+        }
+    }
 }
 
 
