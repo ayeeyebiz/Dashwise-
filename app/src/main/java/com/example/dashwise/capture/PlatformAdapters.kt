@@ -149,6 +149,8 @@ interface PlatformAdapter {
     fun isDeclineConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean
     fun isAcceptConfirmationDialog(snapshot: CapturedScreenSnapshot): Boolean = false
     fun isAcceptedPickupTransition(snapshot: CapturedScreenSnapshot): Boolean
+    fun isUnassignedOrCanceledScreen(snapshot: CapturedScreenSnapshot): Boolean = false
+    fun isIdleSearchingScreen(snapshot: CapturedScreenSnapshot): Boolean = false
     fun isEarningsSummaryScreen(snapshot: CapturedScreenSnapshot): Boolean = false
     fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? = null
     fun findOfferCardControl(
@@ -298,10 +300,73 @@ class DoorDashAdapter : PlatformAdapter {
             lower.contains("pick up by") ||
             lower.contains("pickup by") ||
             lower.contains("looking for orders") ||
+            lower.contains("looking for offers") ||
+            lower.contains("finding offers") ||
+            lower.contains("finding orders") ||
             lower.contains("hotspots nearby") ||
             lower.contains("pause orders") ||
             (lower.contains("deliver to") && !lower.contains("guaranteed") && !lower.contains("incl. tips")) ||
             ((lower.contains("leave at door") || lower.contains("hand it to me")) && !lower.contains("$"))
+    }
+
+    override fun isUnassignedOrCanceledScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        val lower = snapshot.screenText.lowercase()
+        // Never treat a decline-offer modal as canceling an active delivery
+        if (isDeclineConfirmationDialog(snapshot) || isOfferScreen(snapshot)) return false
+        return lower.contains("order unassigned") ||
+            lower.contains("offer unassigned") ||
+            lower.contains("order has been unassigned") ||
+            lower.contains("offer has been unassigned") ||
+            lower.contains("successfully unassigned") ||
+            lower.contains("unassigned from this order") ||
+            lower.contains("unassigned from this delivery") ||
+            lower.contains("you unassigned") ||
+            lower.contains("you've been unassigned") ||
+            lower.contains("removed from your dash") ||
+            lower.contains("order was canceled") ||
+            lower.contains("order was cancelled") ||
+            lower.contains("order canceled") ||
+            lower.contains("order cancelled") ||
+            lower.contains("offer canceled") ||
+            lower.contains("offer cancelled") ||
+            lower.contains("this order has been canceled") ||
+            lower.contains("this order has been cancelled") ||
+            lower.contains("delivery canceled") ||
+            lower.contains("delivery cancelled") ||
+            lower.contains("no longer assigned")
+    }
+
+    override fun isIdleSearchingScreen(snapshot: CapturedScreenSnapshot): Boolean {
+        if (!snapshot.isReadableForeground || snapshot.isBlankOrError) return false
+        if (isOfferScreen(snapshot) || isEarningsSummaryScreen(snapshot) || isDeclineConfirmationDialog(snapshot)) {
+            return false
+        }
+        val lower = snapshot.screenText.lowercase()
+        val hasSearchingCue = lower.contains("looking for offers") ||
+            lower.contains("finding offers") ||
+            lower.contains("looking for orders") ||
+            lower.contains("finding orders")
+        if (!hasSearchingCue) return false
+
+        val hasActiveDeliveryCue = lower.contains("in progress") ||
+            lower.contains("pick up by") ||
+            lower.contains("pickup by") ||
+            lower.contains("pick up at") ||
+            lower.contains("pickup at") ||
+            lower.contains("deliver by") ||
+            lower.contains("deliver to") ||
+            lower.contains("your route") ||
+            lower.contains("start pickup") ||
+            lower.contains("start shopping") ||
+            lower.contains("confirm pickup") ||
+            lower.contains("waiting for order") ||
+            lower.contains("leave at door") ||
+            lower.contains("hand it to me") ||
+            lower.contains("complete delivery") ||
+            OfferParser.extractDoorDashRouteDropoffCount(snapshot.screenText) > 0 ||
+            OfferParser.extractDoorDashRoutePickups(snapshot.screenText).isNotEmpty()
+        return !hasActiveDeliveryCue
     }
 
     override fun isAddOnScreen(snapshot: CapturedScreenSnapshot): Boolean {

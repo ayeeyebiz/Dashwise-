@@ -136,6 +136,7 @@ fun SmartRatingBadge(
 fun decisionBadgeColor(decisionLabel: String): Color {
     val lower = decisionLabel.lowercase(Locale.US)
     return when {
+        lower.contains("blocked") -> DashRed
         lower.contains("rating only") -> DashCyan
         lower.contains("accept") -> DashGreen
         lower.contains("reject") || lower.contains("decline") -> DashRed
@@ -506,8 +507,13 @@ fun LiveOfferOverlayCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isBlocked = state.ruleEvaluation.isBlockedMerchant
     val isHold = state.isCheckingHold || state.rating.isRatingWithheld
-    val accent = if (isHold) DashYellow else ratingColor(state.rating.score)
+    val accent = when {
+        isBlocked -> DashRed
+        isHold -> DashYellow
+        else -> ratingColor(state.rating.score)
+    }
     val decisionColor = decisionBadgeColor(state.ruleEvaluation.decisionLabel)
     val offer = state.offer
 

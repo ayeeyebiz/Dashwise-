@@ -335,7 +335,10 @@ fun OfferDetailDialog(
     onSaveChanges: (OfferStatus, Double?, Double?, String) -> Unit,
     onAddTip: (Double) -> Unit,
     onResolveStop: (String, StopStatus) -> Unit,
-    onDeleteOrder: () -> Unit
+    onDeleteOrder: () -> Unit,
+    isMerchantBlocked: Boolean = false,
+    onBlockMerchant: (String, Boolean) -> Unit = { _, _ -> },
+    onUnblockMerchant: (String) -> Unit = {}
 ) {
     var selectedStatus by remember(offer.id) { mutableStateOf(offer.status) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -402,6 +405,40 @@ fun OfferDetailDialog(
 
                 if (breakdown != null) {
                     OfferProfitabilityBreakdownSection(rating = breakdown)
+                }
+
+                if (offer.merchantName.isNotBlank() && !offer.merchantName.equals("Unknown Merchant", ignoreCase = true)) {
+                    val primaryStore = offer.merchantName.split(" + ").firstOrNull()?.trim().orEmpty().ifEmpty { offer.merchantName }
+                    val defaultAutoDecline = offer.platform != DeliveryPlatform.SHIPT
+                    OutlinedButton(
+                        onClick = {
+                            if (isMerchantBlocked) {
+                                onUnblockMerchant(primaryStore)
+                            } else {
+                                onBlockMerchant(primaryStore, defaultAutoDecline)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_toggle_block_merchant_detail"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (isMerchantBlocked) DashGreen else DashRed.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            text = if (isMerchantBlocked) {
+                                "Unblock $primaryStore"
+                            } else if (defaultAutoDecline) {
+                                "Block $primaryStore (Auto-Decline)"
+                            } else {
+                                "Block $primaryStore (Flag Only)"
+                            },
+                            color = if (isMerchantBlocked) DashGreen else DashRed,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = MidnightOutline)

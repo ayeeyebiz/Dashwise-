@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.dashwise.model.AutomationMode
+import com.example.dashwise.model.BlockedMerchant
 import com.example.dashwise.model.DashWiseSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dashWiseDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "dashwise_settings"
@@ -38,6 +41,36 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_PAUSE_DOORDASH_ON_UBER = booleanPreferencesKey("auto_pause_doordash_on_uber")
         val AUTO_STOP_UBER_ON_DOORDASH = booleanPreferencesKey("auto_stop_uber_on_doordash")
         val AUTO_RESUME_OTHER_APP = booleanPreferencesKey("auto_resume_other_app")
+        val BLOCKED_MERCHANTS_JSON = stringPreferencesKey("blocked_merchants_json")
+    }
+
+    internal fun encodeBlockedMerchants(list: List<BlockedMerchant>): String {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", item.name.trim())
+                    put("autoDecline", item.autoDecline)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    internal fun decodeBlockedMerchants(raw: String?): List<BlockedMerchant> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isNotEmpty()) {
+                        add(BlockedMerchant(name = name, autoDecline = obj.optBoolean("autoDecline", true)))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     val settingsFlow: Flow<DashWiseSettings> = context.dashWiseDataStore.data.map { prefs ->
@@ -62,7 +95,8 @@ class SettingsDataStore(private val context: Context) {
             weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
             autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
             autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
-            autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
+            autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false,
+            blockedMerchants = decodeBlockedMerchants(prefs[Keys.BLOCKED_MERCHANTS_JSON])
         )
     }
 
@@ -89,7 +123,8 @@ class SettingsDataStore(private val context: Context) {
                 weeklyEarningsGoal = prefs[Keys.WEEKLY_GOAL] ?: 1000.0,
                 autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
                 autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
-                autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false
+                autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false,
+                blockedMerchants = decodeBlockedMerchants(prefs[Keys.BLOCKED_MERCHANTS_JSON])
             )
             val updated = transform(current)
             prefs[Keys.AUTOMATION_MODE] = updated.automationMode.name
@@ -110,6 +145,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] = updated.autoPauseDoorDashOnUber
             prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] = updated.autoStopUberOnDoorDash
             prefs[Keys.AUTO_RESUME_OTHER_APP] = updated.autoResumeOtherAppAfterDelivery
+            prefs[Keys.BLOCKED_MERCHANTS_JSON] = encodeBlockedMerchants(updated.blockedMerchants)
         }
     }
 }

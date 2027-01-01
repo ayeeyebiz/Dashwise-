@@ -192,7 +192,7 @@ class OfferParser {
         )
 
         private val ROUTE_PICKUP_TIME_LINE_REGEX = Regex(
-            """^pickup\s*[•\-]\s*\d{1,2}:\d{2}\s*(?:am|pm)\b""",
+            """^(?:pickup|pick\s*up|shop(?:\s*(?:&|and)\s*deliver)?)\s*[•\-]\s*\d{1,2}:\d{2}\s*(?:am|pm)\b""",
             RegexOption.IGNORE_CASE
         )
 

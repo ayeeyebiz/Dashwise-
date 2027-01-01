@@ -557,7 +557,8 @@ class DashWiseViewModel(
             rating = rating,
             profile = profile,
             effectiveMode = currentSettings.effectiveAutomationMode,
-            isReliablyLinkedAddOn = isAddOnContext
+            isReliablyLinkedAddOn = isAddOnContext,
+            blockedMerchants = currentSettings.blockedMerchants
         )
 
         val commitStart = System.currentTimeMillis()
@@ -1050,6 +1051,52 @@ class DashWiseViewModel(
     fun updateSettings(transform: (DashWiseSettings) -> DashWiseSettings) {
         viewModelScope.launch {
             settingsStore.updateSettings(transform)
+        }
+    }
+
+    fun addOrUpdateBlockedMerchant(name: String, autoDecline: Boolean = true) {
+        val cleaned = name.trim()
+        if (cleaned.isEmpty()) return
+        val normalized = com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(cleaned)
+        if (normalized.isEmpty()) return
+        updateSettings { current ->
+            val existingIdx = current.blockedMerchants.indexOfFirst {
+                com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(it.name) == normalized
+            }
+            val updatedList = if (existingIdx >= 0) {
+                current.blockedMerchants.toMutableList().apply {
+                    this[existingIdx] = com.example.dashwise.model.BlockedMerchant(name = cleaned, autoDecline = autoDecline)
+                }
+            } else {
+                current.blockedMerchants + com.example.dashwise.model.BlockedMerchant(name = cleaned, autoDecline = autoDecline)
+            }
+            current.copy(blockedMerchants = updatedList)
+        }
+    }
+
+    fun toggleBlockedMerchantAutoDecline(name: String, autoDecline: Boolean) {
+        val normalized = com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(name)
+        updateSettings { current ->
+            current.copy(
+                blockedMerchants = current.blockedMerchants.map { item ->
+                    if (com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(item.name) == normalized) {
+                        item.copy(autoDecline = autoDecline)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun removeBlockedMerchant(name: String) {
+        val normalized = com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(name)
+        updateSettings { current ->
+            current.copy(
+                blockedMerchants = current.blockedMerchants.filterNot {
+                    com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(it.name) == normalized
+                }
+            )
         }
     }
 

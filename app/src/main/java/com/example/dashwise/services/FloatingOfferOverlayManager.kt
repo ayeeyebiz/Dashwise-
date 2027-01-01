@@ -164,8 +164,10 @@ class FloatingOfferOverlayManager(private val context: Context) {
         onDismiss: () -> Unit
     ): View {
         val offer = state.offer
+        val isBlocked = state.ruleEvaluation.isBlockedMerchant
         val isHold = state.isCheckingHold || state.rating.isRatingWithheld
         val accentInt = when {
+            isBlocked -> Color.parseColor("#F87171")
             isHold -> Color.parseColor("#FACC15")
             state.rating.score >= 80 -> Color.parseColor("#34D399")
             state.rating.score >= 70 -> Color.parseColor("#FACC15")
@@ -202,7 +204,7 @@ class FloatingOfferOverlayManager(private val context: Context) {
                 if (offer.isShopping && offer.shoppingItemCount > 0) append(" • ${offer.shoppingItemCount} ITEMS")
                 else if (offer.isShopping) append(" • SHOP")
                 if (offer.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT) {
-                    append(" • RATING ONLY")
+                    append(if (isBlocked) " • BLOCKED" else " • RATING ONLY")
                 } else {
                     append(" • ${state.ruleEvaluation.decisionLabel.uppercase(Locale.US)}")
                 }

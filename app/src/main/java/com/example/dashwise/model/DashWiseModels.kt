@@ -145,6 +145,33 @@ enum class AutomationDecisionAction {
     HOLD_FOR_VERIFICATION
 }
 
+data class BlockedMerchant(
+    val name: String,
+    val autoDecline: Boolean = true
+) {
+    fun matches(candidate: String): Boolean {
+        val needle = normalizeMerchantKey(name)
+        val haystack = normalizeMerchantKey(candidate)
+        if (needle.isEmpty() || haystack.isEmpty()) return false
+        if (haystack == needle) return true
+        return if (needle.length >= 3) {
+            haystack.contains(needle)
+        } else {
+            haystack.split(' ').any { it == needle }
+        }
+    }
+
+    companion object {
+        fun normalizeMerchantKey(raw: String): String {
+            return raw.lowercase(java.util.Locale.US)
+                .replace(Regex("""\(\s*#?\d+\s*\)"""), " ")
+                .replace(Regex("""[^a-z0-9']+"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
+    }
+}
+
 data class DashWiseSettings(
     val automationMode: AutomationMode = AutomationMode.MONITORING_ONLY,
     val isPaused: Boolean = false,
@@ -163,8 +190,18 @@ data class DashWiseSettings(
     val weeklyEarningsGoal: Double = 1000.0,
     val autoPauseDoorDashOnUber: Boolean = false,
     val autoStopUberOnDoorDash: Boolean = false,
-    val autoResumeOtherAppAfterDelivery: Boolean = false
+    val autoResumeOtherAppAfterDelivery: Boolean = false,
+    val blockedMerchants: List<BlockedMerchant> = emptyList()
 ) {
     val effectiveAutomationMode: AutomationMode
         get() = if (isPaused) AutomationMode.PAUSED else automationMode
+
+    fun findBlockedMatch(merchantName: String, stopMerchants: List<String> = emptyList()): BlockedMerchant? {
+        if (blockedMerchants.isEmpty()) return null
+        val candidates = (listOf(merchantName) + stopMerchants)
+            .filter { it.isNotBlank() && !it.equals("Unknown Merchant", ignoreCase = true) }
+        return blockedMerchants.firstOrNull { rule ->
+            candidates.any { candidate -> rule.matches(candidate) }
+        }
+    }
 }

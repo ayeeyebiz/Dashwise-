@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
@@ -99,7 +100,11 @@ fun RulesScreen(
     onDeleteProfile: (RuleProfileEntity) -> Unit,
     onUpdateSelectedProfile: ((RuleProfileEntity) -> RuleProfileEntity) -> Unit = { transform ->
         onSaveProfile(transform(selectedProfile))
-    }
+    },
+    blockedMerchants: List<com.example.dashwise.model.BlockedMerchant> = emptyList(),
+    onAddBlockedMerchant: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleBlockedMerchantAutoDecline: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveBlockedMerchant: (String) -> Unit = {}
 ) {
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Targets & Delivery, 1 = Shopping, 2 = Filters & Weights
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -919,6 +924,15 @@ fun RulesScreen(
             }
         }
 
+        item {
+            BlockedMerchantsCard(
+                blockedMerchants = blockedMerchants,
+                onAddBlockedMerchant = onAddBlockedMerchant,
+                onToggleAutoDecline = onToggleBlockedMerchantAutoDecline,
+                onRemoveBlockedMerchant = onRemoveBlockedMerchant
+            )
+        }
+
         item { Spacer(modifier = Modifier.height(16.dp)) }
     }
 
@@ -1009,6 +1023,193 @@ fun RulesScreen(
                 TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun BlockedMerchantsCard(
+    blockedMerchants: List<com.example.dashwise.model.BlockedMerchant>,
+    onAddBlockedMerchant: (String, Boolean) -> Unit,
+    onToggleAutoDecline: (String, Boolean) -> Unit,
+    onRemoveBlockedMerchant: (String) -> Unit
+) {
+    var merchantInput by remember { mutableStateOf("") }
+    var newAutoDecline by remember { mutableStateOf(true) }
+
+    MidnightCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("blocked_merchants_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Block,
+                        contentDescription = "Blocked merchants",
+                        tint = DashRed,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "BLOCKED MERCHANTS",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DashRed
+                    )
+                }
+                if (blockedMerchants.isNotEmpty()) {
+                    StatusPill(text = "${blockedMerchants.size}", color = DashRed)
+                }
+            }
+
+            Text(
+                text = "Blocked stores are flagged in red. Toggle Auto-Decline on to decline them automatically on DoorDash & Uber Eats (Shipt stays manual).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MidnightTextSecondary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = merchantInput,
+                    onValueChange = { merchantInput = it },
+                    label = { Text("Merchant name") },
+                    placeholder = { Text("e.g. Popeyes, Wingstop") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (merchantInput.isNotBlank()) {
+                                onAddBlockedMerchant(merchantInput, newAutoDecline)
+                                merchantInput = ""
+                            }
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_block_merchant")
+                )
+                Button(
+                    onClick = {
+                        if (merchantInput.isNotBlank()) {
+                            onAddBlockedMerchant(merchantInput, newAutoDecline)
+                            merchantInput = ""
+                        }
+                    },
+                    enabled = merchantInput.isNotBlank(),
+                    modifier = Modifier
+                        .heightIn(min = 52.dp)
+                        .testTag("btn_add_blocked_merchant"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DashRed,
+                        contentColor = MidnightBackground
+                    )
+                ) {
+                    Text("Block", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Auto-decline newly blocked stores",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MidnightTextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = newAutoDecline,
+                    onCheckedChange = { newAutoDecline = it },
+                    modifier = Modifier.testTag("switch_new_blocked_auto_decline"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MidnightBackground,
+                        checkedTrackColor = DashRed,
+                        uncheckedThumbColor = MidnightTextSecondary,
+                        uncheckedTrackColor = MidnightCardElevated
+                    )
+                )
+            }
+
+            if (blockedMerchants.isEmpty()) {
+                Text(
+                    text = "No blocked merchants yet. Add one above or tap Block inside any offer details.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MidnightTextMuted
+                )
+            } else {
+                HorizontalDivider(color = MidnightOutline)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    blockedMerchants.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MidnightCardElevated,
+                            border = BorderStroke(1.dp, DashRed.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MidnightTextPrimary
+                                    )
+                                    Text(
+                                        text = if (item.autoDecline) "Auto-decline enabled" else "Flag only (no auto-tap)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.autoDecline) DashRed else DashYellow
+                                    )
+                                }
+                                Switch(
+                                    checked = item.autoDecline,
+                                    onCheckedChange = { enabled -> onToggleAutoDecline(item.name, enabled) },
+                                    modifier = Modifier.testTag("switch_blocked_merchant_${item.name}"),
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MidnightBackground,
+                                        checkedTrackColor = DashRed,
+                                        uncheckedThumbColor = MidnightTextSecondary,
+                                        uncheckedTrackColor = MidnightCard
+                                    )
+                                )
+                                IconButton(
+                                    onClick = { onRemoveBlockedMerchant(item.name) },
+                                    modifier = Modifier.testTag("btn_unblock_merchant_${item.name}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Unblock ${item.name}",
+                                        tint = MidnightTextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

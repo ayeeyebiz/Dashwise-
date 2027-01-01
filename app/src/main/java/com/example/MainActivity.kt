@@ -392,7 +392,11 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                             onCreateProfile = viewModel::createNewProfile,
                             onDuplicateProfile = viewModel::duplicateProfile,
                             onRenameProfile = viewModel::renameProfile,
-                            onDeleteProfile = viewModel::deleteProfile
+                            onDeleteProfile = viewModel::deleteProfile,
+                            blockedMerchants = settings.blockedMerchants,
+                            onAddBlockedMerchant = viewModel::addOrUpdateBlockedMerchant,
+                            onToggleBlockedMerchantAutoDecline = viewModel::toggleBlockedMerchantAutoDecline,
+                            onRemoveBlockedMerchant = viewModel::removeBlockedMerchant
                         )
 
                         DashWiseTab.LIVE_SETUP -> LiveSetupScreen(
@@ -510,6 +514,14 @@ fun DashWiseAppRoot(viewModel: DashWiseViewModel) {
                 onDeleteOrder = {
                     viewModel.deleteOrder(inspectedOffer.id)
                     inspectedOfferId = null
+                },
+                isMerchantBlocked = settings.findBlockedMatch(inspectedOffer.merchantName) != null,
+                onBlockMerchant = { merchantName, autoDecline ->
+                    viewModel.addOrUpdateBlockedMerchant(merchantName, autoDecline)
+                },
+                onUnblockMerchant = { merchantName ->
+                    val matched = settings.findBlockedMatch(merchantName)
+                    viewModel.removeBlockedMerchant(matched?.name ?: merchantName)
                 }
             )
         }

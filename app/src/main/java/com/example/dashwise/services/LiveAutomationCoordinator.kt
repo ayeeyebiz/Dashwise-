@@ -207,6 +207,7 @@ class LiveAutomationCoordinator(
         private const val SHIPT_DUPLICATE_OFFER_WINDOW_MS = 2 * 3_600_000L
         private const val OVERLAY_DISMISS_COOLDOWN_MS = 10_000L
         private const val SUMMARY_RECONCILE_COOLDOWN_MS = 45_000L
+        private const val IDLE_CANCEL_GRACE_MS = 30_000L
         private val TIP_AMOUNT_REGEX = Regex("""\$\s*(\d{1,3}(?:\.\d{1,2})?)""")
         private val FINAL_EARNINGS_REGEX = Regex("""(?:you earned|total earned|this delivery|dash total|final payout|pay earned|trip earnings|delivery earnings|your earnings)\D{0,18}\$\s*(\d{1,3}\.\d{2})""", RegexOption.IGNORE_CASE)
     }
@@ -1006,9 +1007,16 @@ class LiveAutomationCoordinator(
             return
         }
 
+        // Only treat an offer as an add-on when the offer itself carries real add-on evidence
+        // (e.g. "Add to your route", "+$X.XX" + "+X.X mi"), OR when a single-stop OCR frame is
+        // missing economics (NEEDS_REVIEW) and might be a clipped add-on awaiting pickup corroboration.
+        // Any complete standalone offer arriving while a previous session is lingering (e.g. after
+        // canceling a Chili's stack) MUST be treated as a brand-new offer — NEVER merged as an add-on!
+        val isPossiblePartialAddOn = !parsed.isEconomicsValid && !parsed.isStacked && parsed.dropoffCount <= 1
         val isAddOnContext = activeSession != null &&
             activeSession.platform == platform &&
-            (parsed.isAddOn || currentSettings.addOnRecognition)
+            currentSettings.addOnRecognition &&
+            (parsed.isAddOn || isPossiblePartialAddOn)
         val effectiveIsAddOn = isAddOnContext || parsed.isAddOn
 
         // If an add-on card is captured while the active delivery's store name is still visible in the
@@ -1166,7 +1174,8 @@ class LiveAutomationCoordinator(
                         rating = upgradedRating,
                         profile = profile,
                         effectiveMode = currentSettings.effectiveAutomationMode,
-                        isReliablyLinkedAddOn = isAddOnContext
+                        isReliablyLinkedAddOn = isAddOnContext,
+                        blockedMerchants = currentSettings.blockedMerchants
                     )
                     val adapterForAuto = platformRegistry.resolveByPlatform(upgradedOffer.platform)
                     val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) && (
@@ -1244,7 +1253,8 @@ class LiveAutomationCoordinator(
                         parsed = parsed,
                         rating = existingRating,
                         profile = profile,
-                        effectiveMode = currentSettings.effectiveAutomationMode
+                        effectiveMode = currentSettings.effectiveAutomationMode,
+                        blockedMerchants = currentSettings.blockedMerchants
                     )
                     val restoredOverlay = LiveOfferOverlayState(
                         offer = existingDup,
@@ -1358,7 +1368,8 @@ class LiveAutomationCoordinator(
             rating = rating,
             profile = profile,
             effectiveMode = currentSettings.effectiveAutomationMode,
-            isReliablyLinkedAddOn = isAddOnContext
+            isReliablyLinkedAddOn = isAddOnContext,
+            blockedMerchants = currentSettings.blockedMerchants
         )
 
         val commitStart = System.currentTimeMillis()
@@ -1758,7 +1769,8 @@ class LiveAutomationCoordinator(
         val shouldMergeIntoActiveStack = activeSession != null &&
             activeSession.id != overlay.offer.id &&
             activeSession.platform == overlay.offer.platform &&
-            (overlay.offer.isAddOn || currentSettings.addOnRecognition)
+            overlay.offer.isAddOn &&
+            currentSettings.addOnRecognition
 
         if (shouldMergeIntoActiveStack) {
             val existingStops = repository.getStopsForSession(activeSession!!.id)
@@ -1786,8 +1798,25 @@ class LiveAutomationCoordinator(
             )
             _statusEvent.value = "Added ${overlay.offer.merchantName} to current stack (${result.allStops.size} stops)"
         } else {
+            // If a stale active session on the same platform was never cleared (e.g. driver
+            // canceled/unassigned a stacked order inside DoorDash), close it cleanly before
+            // starting this fresh standalone offer so the two orders never get confused or merged.
+            if (activeSession != null &&
+                activeSession.id != overlay.offer.id &&
+                activeSession.platform == overlay.offer.platform &&
+                !overlay.offer.isAddOn
+            ) {
+                cancelActiveSession(
+                    session = activeSession,
+                    reason = "Replaced by new standalone offer (${overlay.offer.merchantName})",
+                    eventType = "AUTO_CANCELED_REPLACED",
+                    now = now
+                )
+            }
             val accepted = overlay.offer.copy(
                 status = OfferStatus.ACCEPTED,
+                isAddOn = false,
+                parentSessionId = null,
                 decisionRequestedAt = decisionRequestedAt,
                 nativeTapDispatchedAt = tapAt,
                 outcomeVerifiedAt = now
@@ -1900,7 +1929,41 @@ class LiveAutomationCoordinator(
 
         // Attach/promote a recently captured DoorDash/Uber offer if the driver accepted it directly in the platform app
         var active = repository.getActiveDeliverySession()
-        val isActiveDeliveryScreen = lower.contains("waiting for order") ||
+
+        // 0b. Detect explicit order cancellation / unassign or return to idle offer search
+        // so canceled single or stacked orders never stay active and swallow the next offer!
+        if (active != null && active.platform == adapter.platform) {
+            if (adapter.isUnassignedOrCanceledScreen(snapshot)) {
+                cancelActiveSession(
+                    session = active,
+                    reason = "Order unassigned or canceled in ${adapter.platform.displayName}",
+                    eventType = "CANCELED",
+                    now = now
+                )
+                hideAllOverlays()
+                return
+            }
+            val sessionStartedAt = active.outcomeVerifiedAt ?: active.createdAt
+            if (adapter.isIdleSearchingScreen(snapshot) &&
+                (now - sessionStartedAt) >= IDLE_CANCEL_GRACE_MS
+            ) {
+                cancelActiveSession(
+                    session = active,
+                    reason = "Returned to idle offer search in ${adapter.platform.displayName} — cleared active delivery",
+                    eventType = "AUTO_CANCELED_IDLE",
+                    now = now
+                )
+                hideVisualOverlayOnly()
+                return
+            }
+        }
+
+        val hasRouteEntries = adapter.platform == DeliveryPlatform.DOORDASH && (
+            OfferParser.extractDoorDashRouteDropoffCount(snapshot.screenText) > 0 ||
+                OfferParser.extractDoorDashRoutePickups(snapshot.screenText).isNotEmpty()
+            )
+        val isActiveDeliveryScreen = hasRouteEntries ||
+            lower.contains("waiting for order") ||
             lower.contains("confirm pickup") ||
             lower.contains("pick up order") ||
             lower.contains("pick up by") ||
@@ -1943,6 +2006,7 @@ class LiveAutomationCoordinator(
             lower.contains("start pickup") ||
             lower.contains("your route") ||
             lower.contains("stops remaining") ||
+            lower.contains("pause after last stop") ||
             (lower.contains("navigate") && (lower.contains("this dash") || lower.contains("deliver by") || lower.contains("directions")))
 
         if (active == null && isActiveDeliveryScreen) {
@@ -1953,7 +2017,7 @@ class LiveAutomationCoordinator(
                 promoteRecentOpenOfferToActiveDelivery(adapter.platform, now, snapshot.screenText)
             }
         } else if (active != null && isActiveDeliveryScreen) {
-            active = reconcileActiveStackFromRouteScreen(active, snapshot.screenText, lower)
+            active = reconcileActiveStackFromRouteScreen(active, snapshot.screenText, lower, now)
             active = mergePendingAcceptedAddOnIfObserved(active, snapshot.screenText, lower, now)
             active = repairActiveMerchantNameFromPickupScreen(active, snapshot.screenText, lower)
         }
@@ -2049,6 +2113,46 @@ class LiveAutomationCoordinator(
     }
 
     /**
+     * Marks an active delivery session (and any non-terminal child stops / linked add-ons) as
+     * CANCELED so canceled or unassigned orders cannot linger and corrupt the next offer or stack.
+     */
+    private suspend fun cancelActiveSession(
+        session: OfferEntity,
+        reason: String,
+        eventType: String,
+        now: Long
+    ) {
+        val canceledParent = session.copy(
+            status = OfferStatus.CANCELED,
+            outcomeVerifiedAt = now
+        )
+        repository.updateOffer(canceledParent)
+
+        val stops = repository.getStopsForSession(session.id)
+        val canceledStops = stops.map { stop ->
+            if (!stop.status.isTerminal()) {
+                stop.copy(status = com.example.dashwise.model.StopStatus.CANCELED)
+            } else {
+                stop
+            }
+        }
+        if (canceledStops != stops) {
+            repository.upsertStops(canceledStops)
+        }
+
+        val childAddOns = repository.getAllOffersSnapshot().filter {
+            it.parentSessionId == session.id && !it.status.isCompletedOrReconciled() && it.status != OfferStatus.CANCELED
+        }
+        childAddOns.forEach { child ->
+            repository.updateOffer(child.copy(status = OfferStatus.CANCELED, outcomeVerifiedAt = now))
+        }
+
+        repository.recordLifecycleEvent(session.id, session.anonymousOrderId, eventType, reason, now)
+        lastLifecycleSignature = null
+        _statusEvent.value = "Cleared canceled order: ${session.merchantName}"
+    }
+
+    /**
      * When DoorDash's "Your route" screen is visible (showing exact Pickup stores like
      * "IHOP (4507)" + "Wawa (0692)" or "Taco Bell - 004775" + "McDonald's"), updates
      * duplicated/mislabeled store names on existing stops in place WITHOUT adding phantom stops.
@@ -2056,7 +2160,8 @@ class LiveAutomationCoordinator(
     private suspend fun reconcileActiveStackFromRouteScreen(
         active: OfferEntity,
         rawScreenText: String,
-        lowerScreenText: String
+        lowerScreenText: String,
+        now: Long = System.currentTimeMillis()
     ): OfferEntity {
         if (active.platform != DeliveryPlatform.DOORDASH) return active
         val routePickups = OfferParser.extractDoorDashRoutePickups(rawScreenText)
@@ -2064,6 +2169,80 @@ class LiveAutomationCoordinator(
         if (routePickups.isEmpty()) return active
 
         val existingStops = repository.getStopsForSession(active.id)
+
+        // Guard against stale canceled session (e.g. "Chili's Grill & Bar") getting overwritten by
+        // a brand-new unrelated active route ("Food Lion Alcohol" + "Wawa Drive")!
+        val activeNames = (active.merchantName.split(" + ") + existingStops.map { it.merchantName })
+            .map { com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(it) }
+            .filter { it.length >= 3 }
+            .distinct()
+        val hasValidActiveStore = activeNames.isNotEmpty() &&
+            active.merchantName != "Unknown Merchant" &&
+            !OfferParser.isUiChromeLabel(active.merchantName)
+        val routeMatchesActive = routePickups.any { pickup ->
+            val pKey = com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(pickup)
+            pKey.length >= 3 && activeNames.any { aKey -> pKey.contains(aKey) || aKey.contains(pKey) }
+        }
+        if (hasValidActiveStore && !routeMatchesActive && routePickups.size >= 2) {
+            val matchingOpenOffer = repository.getAllOffersSnapshot().firstOrNull { offer ->
+                offer.id != active.id &&
+                    offer.platform == DeliveryPlatform.DOORDASH &&
+                    !offer.isAddOn &&
+                    offer.parentSessionId == null &&
+                    offer.status in setOf(
+                        OfferStatus.OFFER_VERIFIED,
+                        OfferStatus.OFFER_RECEIVED,
+                        OfferStatus.NEEDS_REVIEW
+                    ) &&
+                    offer.offeredPayout > 0.0 &&
+                    (now - offer.createdAt) in 0L..(30 * 60_000L) &&
+                    routePickups.any { pickup ->
+                        val pKey = com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(pickup)
+                        val oKeys = offer.merchantName.split(" + ")
+                            .map { com.example.dashwise.model.BlockedMerchant.normalizeMerchantKey(it) }
+                            .filter { it.length >= 3 }
+                        pKey.length >= 3 && oKeys.any { oKey -> pKey.contains(oKey) || oKey.contains(pKey) }
+                    }
+            }
+            if (matchingOpenOffer != null) {
+                cancelActiveSession(
+                    session = active,
+                    reason = "Route screen shows different active stores (${routePickups.joinToString(" + ")}) — switching to ${matchingOpenOffer.merchantName}",
+                    eventType = "AUTO_CANCELED_REPLACED",
+                    now = now
+                )
+                val promoted = matchingOpenOffer.copy(
+                    status = OfferStatus.ACCEPTED,
+                    outcomeVerifiedAt = matchingOpenOffer.outcomeVerifiedAt ?: now
+                )
+                repository.updateOffer(promoted)
+                val initialStops = stackedManager.createInitialStopsForSession(
+                    parent = promoted,
+                    stopMerchants = routePickups,
+                    customerLabels = (1..maxOf(promoted.dropoffCount, OfferParser.extractDoorDashRouteDropoffCount(rawScreenText)).coerceAtLeast(1)).map { "Customer $it" },
+                    isMixedShoppingAndRestaurant = promoted.isMixedStack || lowerScreenText.contains("shop •")
+                )
+                repository.upsertStops(initialStops)
+                repository.recordLifecycleEvent(
+                    promoted.id,
+                    promoted.anonymousOrderId,
+                    "ACCEPTED",
+                    "Promoted standalone stack from DoorDash active route screen",
+                    now
+                )
+                val updatedParent = promoted.copy(
+                    merchantName = routePickups.take(3).joinToString(" + "),
+                    pickupCount = maxOf(promoted.pickupCount, routePickups.size),
+                    dropoffCount = maxOf(promoted.dropoffCount, OfferParser.extractDoorDashRouteDropoffCount(rawScreenText)),
+                    isStacked = true
+                )
+                repository.updateOffer(updatedParent)
+                return updatedParent
+            }
+            // Never corrupt a valid active session's merchant names with unrelated route stores
+            return active
+        }
+
         if (existingStops.size < 2 || routePickups.size < 2) return active
 
         val updatedStops = existingStops.mapIndexed { idx, stop ->

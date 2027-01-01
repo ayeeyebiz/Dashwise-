@@ -5071,7 +5071,11 @@ class DashWiseRegressionTest {
                 weeklyEarningsGoal = 1450.0,
                 autoPauseDoorDashOnUber = true,
                 autoStopUberOnDoorDash = true,
-                autoResumeOtherAppAfterDelivery = true
+                autoResumeOtherAppAfterDelivery = true,
+                blockedMerchants = listOf(
+                    com.example.dashwise.model.BlockedMerchant("Popeyes", autoDecline = true),
+                    com.example.dashwise.model.BlockedMerchant("Wingstop", autoDecline = false)
+                )
             )
             settingsStore.updateSettings { customSettings }
 
@@ -5096,6 +5100,379 @@ class DashWiseRegressionTest {
             assertTrue("Backup restore must report settingsRestored = true", summary.settingsRestored)
             val restored = settingsStore.settingsFlow.first()
             assertEquals(customSettings, restored)
+        } finally {
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun testBlockedMerchantMatchingAutoDeclineAndSafetyGuards() = runTest {
+        val evaluator = RuleEvaluator()
+        val settingsStore = SettingsDataStore(context)
+        val blockedList = listOf(
+            com.example.dashwise.model.BlockedMerchant("Popeyes", autoDecline = true),
+            com.example.dashwise.model.BlockedMerchant("Wingstop", autoDecline = false)
+        )
+        val profile = RuleProfileEntity(
+            id = "test_blocked_profile",
+            name = "Test Profile",
+            autoAcceptEnabled = true,
+            autoDeclineEnabled = false
+        )
+
+        val highPayingPopeyes = com.example.dashwise.parser.ParsedOffer(
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Popeyes (1234)",
+            merchantLocationId = "loc_popeyes_1234",
+            offeredPayout = 22.00,
+            listedMileage = 2.0,
+            estimatedMinutes = 15,
+            pickupCount = 1,
+            dropoffCount = 1,
+            isShopping = false,
+            shoppingItemCount = 0,
+            shoppingUnitCount = 0,
+            isStacked = false,
+            isAddOn = false,
+            isMixedStack = false,
+            workflowType = DeliveryWorkflowType.PHOTO_DELIVERY,
+            requirements = emptySet(),
+            potentialAdditionalTip = false,
+            stopMerchants = listOf("Popeyes (1234)"),
+            customerLabels = emptyList(),
+            recoveredOcrDecimal = false,
+            payoutHoldReason = null,
+            mileageHoldReason = null,
+            missingFields = emptyList(),
+            fingerprint = "fp_popeyes_1234"
+        )
+        val highRating = SmartRatingEngine().evaluate(
+            SmartRatingInput(
+                offeredPayout = 22.00,
+                listedMileage = 2.0,
+                estimatedMinutes = 15
+            ),
+            profile = profile
+        )
+        assertTrue("Expected high rating for lucrative offer, got ${highRating.score}", highRating.score >= 90)
+
+        // 1. Auto-decline ON overrides high Smart Rating & Auto-Accept (even if profile.autoDeclineEnabled is false)
+        val autoDeclineEval = evaluator.evaluate(
+            parsed = highPayingPopeyes,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            blockedMerchants = blockedList
+        )
+        assertTrue(autoDeclineEval.isBlockedMerchant)
+        assertFalse(autoDeclineEval.passedAcceptRules)
+        assertTrue(autoDeclineEval.triggeredDeclineRule)
+        assertEquals(AutomationDecisionAction.AUTO_DECLINE, autoDeclineEval.recommendedAction)
+        assertEquals("Blocked • Auto Decline", autoDeclineEval.decisionLabel)
+
+        // 2. Auto-decline OFF flags as Blocked without auto-tapping
+        val wingstopOffer = highPayingPopeyes.copy(
+            merchantName = "Wingstop",
+            stopMerchants = listOf("Wingstop")
+        )
+        val flagOnlyEval = evaluator.evaluate(
+            parsed = wingstopOffer,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            blockedMerchants = blockedList
+        )
+        assertTrue(flagOnlyEval.isBlockedMerchant)
+        assertFalse(flagOnlyEval.passedAcceptRules)
+        assertTrue(flagOnlyEval.triggeredDeclineRule)
+        assertEquals(AutomationDecisionAction.NONE, flagOnlyEval.recommendedAction)
+        assertEquals("Blocked", flagOnlyEval.decisionLabel)
+
+        // 3. Stacked order with one blocked pickup store is blocked
+        val stackedWithBlocked = highPayingPopeyes.copy(
+            merchantName = "Chipotle",
+            stopMerchants = listOf("Chipotle", "Wingstop"),
+            isStacked = true,
+            pickupCount = 2,
+            dropoffCount = 2
+        )
+        val stackedEval = evaluator.evaluate(
+            parsed = stackedWithBlocked,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            blockedMerchants = blockedList
+        )
+        assertTrue(stackedEval.isBlockedMerchant)
+        assertFalse(stackedEval.passedAcceptRules)
+        assertEquals(AutomationDecisionAction.NONE, stackedEval.recommendedAction)
+        assertEquals("Blocked", stackedEval.decisionLabel)
+
+        // 4. PAUSED and MONITORING_ONLY never auto-decline even when autoDecline = true
+        val pausedEval = evaluator.evaluate(
+            parsed = highPayingPopeyes,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.PAUSED,
+            blockedMerchants = blockedList
+        )
+        assertTrue(pausedEval.isBlockedMerchant)
+        assertEquals(AutomationDecisionAction.NONE, pausedEval.recommendedAction)
+
+        val monitoringEval = evaluator.evaluate(
+            parsed = highPayingPopeyes,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.MONITORING_ONLY,
+            blockedMerchants = blockedList
+        )
+        assertTrue(monitoringEval.isBlockedMerchant)
+        assertEquals(AutomationDecisionAction.NONE, monitoringEval.recommendedAction)
+
+        // 5. Shipt blocked merchant never auto-taps
+        val shiptBlocked = highPayingPopeyes.copy(
+            platform = DeliveryPlatform.SHIPT,
+            isShopping = true,
+            shoppingItemCount = 3,
+            shoppingUnitCount = 3
+        )
+        val shiptEval = evaluator.evaluate(
+            parsed = shiptBlocked,
+            rating = highRating,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            blockedMerchants = blockedList
+        )
+        assertTrue(shiptEval.isBlockedMerchant)
+        assertEquals("Blocked (Shipt)", shiptEval.decisionLabel)
+        assertEquals(AutomationDecisionAction.NONE, shiptEval.recommendedAction)
+
+        // 6. SettingsDataStore persists and round-trips blockedMerchants cleanly
+        try {
+            settingsStore.updateSettings { it.copy(blockedMerchants = blockedList) }
+            val persisted = settingsStore.settingsFlow.first().blockedMerchants
+            assertEquals(blockedList, persisted)
+        } finally {
+            settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun testCanceledDoubleChilisStackDoesNotMergeWithFoodLionWawaStack() = runTest {
+        val adapter = DoorDashAdapter()
+        val settingsStore = SettingsDataStore(context)
+        val foodLionWawaRouteText = """
+            In progress
+            Food Lion Alcohol - FoodLion2541a
+            Shop • 7:07 PM
+            Wawa Drive (0692)
+            Pickup • 7:12 PM
+            Lotus A
+            Drop off • 7:21 PM
+            Ciara J
+            Drop off • 7:29 PM
+            Current dash
+            Ends at 7:00 PM tomorrow
+            Pause after last stop
+            Preferences
+        """.trimIndent()
+
+        // 1. Mixed Shop + Pickup route screen extracts BOTH stores and BOTH dropoffs
+        val pickups = OfferParser.extractDoorDashRoutePickups(foodLionWawaRouteText)
+        assertEquals(
+            listOf("Food Lion Alcohol - FoodLion2541a", "Wawa Drive (0692)"),
+            pickups
+        )
+        assertEquals(2, OfferParser.extractDoorDashRouteDropoffCount(foodLionWawaRouteText))
+
+        // 2. Unassign/cancel & idle-search detectors distinguish real exits from active routes and offer screens
+        assertTrue(
+            adapter.isUnassignedOrCanceledScreen(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = "Order unassigned\nThis order has been removed from your dash."
+                )
+            )
+        )
+        assertFalse(
+            adapter.isUnassignedOrCanceledScreen(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = foodLionWawaRouteText
+                )
+            )
+        )
+        assertTrue(
+            adapter.isIdleSearchingScreen(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = "Looking for offers\nHotspots nearby\nPause orders"
+                )
+            )
+        )
+        assertFalse(
+            adapter.isIdleSearchingScreen(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = "Looking for offers\n$foodLionWawaRouteText"
+                )
+            )
+        )
+
+        try {
+            settingsStore.updateSettings {
+                it.copy(
+                    automationMode = AutomationMode.MONITORING_ONLY,
+                    addOnRecognition = true,
+                    deliveryCompletionTracking = true
+                )
+            }
+            val coordinator = LiveAutomationCoordinator(
+                context = context,
+                repository = repository,
+                settingsStore = settingsStore,
+                ocrEngine = MlKitOcrEngine(),
+                offerParser = parser,
+                platformRegistry = PlatformAdapterRegistry(),
+                ratingEngine = ratingEngine,
+                ruleEvaluator = RuleEvaluator(),
+                automationMachine = AutomationStateMachine(),
+                lifecycleEngine = lifecycleEngine,
+                stackedManager = stackedManager,
+                addonManager = addonManager,
+                earningsEngine = earningsEngine,
+                performanceMonitor = PerformanceMonitor(repository),
+                daiEngine = daiEngine,
+                soundManager = OfferSoundAlertManager(),
+                floatingOverlay = FloatingOfferOverlayManager(context)
+            )
+
+            val baseNow = System.currentTimeMillis() - 120_000L
+
+            // Seed an active double Chili's stack (as if driver accepted it at 6:33 PM)
+            val chilisParent = OfferEntity(
+                id = "chilis_stack_1",
+                anonymousOrderId = "ORD-CHIL",
+                fingerprint = "fp_chilis_double",
+                platform = DeliveryPlatform.DOORDASH,
+                merchantName = "Chili's Grill & Bar",
+                merchantLocationId = "doordash_chilis",
+                offeredPayout = 5.87,
+                listedMileage = 7.3,
+                estimatedMinutes = 25,
+                pickupCount = 1,
+                dropoffCount = 2,
+                isShopping = false,
+                shoppingItemCount = 0,
+                shoppingUnitCount = 0,
+                isStacked = true,
+                isAddOn = false,
+                isMixedStack = false,
+                smartRating = 55,
+                ratingCategory = RatingCategory.POOR,
+                dollarsPerMile = 0.80,
+                estimatedHourly = 14.09,
+                estimatedExpense = 2.55,
+                estimatedProfit = 3.32,
+                status = OfferStatus.ACCEPTED,
+                workflowType = DeliveryWorkflowType.STANDARD,
+                createdAt = baseNow,
+                outcomeVerifiedAt = baseNow
+            )
+            repository.upsertOffer(chilisParent)
+            repository.upsertStops(
+                stackedManager.createInitialStopsForSession(
+                    parent = chilisParent,
+                    stopMerchants = listOf("Chili's Grill & Bar"),
+                    customerLabels = listOf("Customer 1", "Customer 2"),
+                    isMixedShoppingAndRestaurant = false
+                )
+            )
+            assertEquals("chilis_stack_1", repository.getActiveDeliverySession()?.id)
+
+            // 3. Even if Chili's was canceled off-screen and is still lingering active, a brand-new
+            //    STANDALONE Food Lion + Wawa 2x stack offer MUST NOT be forced into add-on mode!
+            val foodLionOfferSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = """
+                    Shop & Deliver • 2 orders
+                    Food Lion Alcohol
+                    Wawa Drive (0692)
+                    $40.95 guaranteed (incl. tips)
+                    7.4 mi total • 15 items
+                    Accept
+                    Decline
+                """.trimIndent(),
+                controls = listOf(
+                    CapturedControlNode("dd_accept", "Accept", true, true, 60, 1950, 1020, 2100, DeliveryPlatform.DOORDASH.packageName),
+                    CapturedControlNode("dd_decline", "Decline", true, true, 800, 160, 1030, 260, DeliveryPlatform.DOORDASH.packageName)
+                ),
+                capturedAt = baseNow + 60_000L
+            )
+            coordinator.processLiveScreenSnapshot(foodLionOfferSnap)
+            val overlay = coordinator.liveOverlay.value
+            assertNotNull("Fresh standalone Food Lion + Wawa offer should display", overlay)
+            assertFalse(
+                "Standalone stack arriving while Chili's is lingering MUST NOT be marked as an add-on",
+                overlay!!.offer.isAddOn
+            )
+            assertEquals(40.95, overlay.offer.offeredPayout, 0.01)
+
+            // 4. Driver accepts Food Lion + Wawa directly in DoorDash -> DoorDash shows the mixed
+            //    Food Lion Alcohol (Shop) + Wawa Drive (Pickup) route screen.
+            //    Chili's must be CANCELED (never merged into a 3x $46.82 Frankenstein stack!),
+            //    and Food Lion + Wawa must become the clean active 2x stack.
+            val routeSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = foodLionWawaRouteText,
+                capturedAt = baseNow + 70_000L
+            )
+            coordinator.processLiveScreenSnapshot(routeSnap)
+
+            val updatedChilis = repository.getOfferById("chilis_stack_1")!!
+            assertEquals("Stale Chili's stack must be canceled", OfferStatus.CANCELED, updatedChilis.status)
+            assertTrue(
+                "Canceled Chili's child stops must all be CANCELED",
+                repository.getStopsForSession("chilis_stack_1").all { it.status == StopStatus.CANCELED }
+            )
+
+            val newActive = repository.getActiveDeliverySession()
+            assertNotNull("Food Lion + Wawa must now be the active delivery session", newActive)
+            assertNotEquals("Active session must not remain Chili's", "chilis_stack_1", newActive!!.id)
+            assertEquals(40.95, newActive.offeredPayout, 0.01)
+            assertEquals(7.4, newActive.listedMileage, 0.01)
+            assertEquals(2, newActive.dropoffCount)
+            assertFalse("Active Food Lion + Wawa stack must NOT contain Chili's", newActive.merchantName.contains("Chili", ignoreCase = true))
+            assertTrue("Active merchant should include Food Lion", newActive.merchantName.contains("Food Lion", ignoreCase = true))
+            assertTrue("Active merchant should include Wawa", newActive.merchantName.contains("Wawa", ignoreCase = true))
+
+            // 5. Explicit unassign screen cancels the active session immediately
+            val unassignedSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Order unassigned\nThis order has been removed from your dash.",
+                capturedAt = baseNow + 80_000L
+            )
+            coordinator.processLiveScreenSnapshot(unassignedSnap)
+            assertNull("Active session must clear on explicit unassign", repository.getActiveDeliverySession())
+            assertEquals(OfferStatus.CANCELED, repository.getOfferById(newActive.id)?.status)
+
+            // 6. Idle searching screen clears an active session once past the 30s grace window
+            val idleTestOrder = chilisParent.copy(
+                id = "idle_cancel_test",
+                status = OfferStatus.ACCEPTED,
+                createdAt = baseNow,
+                outcomeVerifiedAt = baseNow
+            )
+            repository.upsertOffer(idleTestOrder)
+            assertEquals("idle_cancel_test", repository.getActiveDeliverySession()?.id)
+            val idleSnap = CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "Looking for offers\nHotspots nearby\nPause orders",
+                capturedAt = baseNow + 90_000L
+            )
+            coordinator.processLiveScreenSnapshot(idleSnap)
+            assertNull("Active session must clear when back on Looking for offers", repository.getActiveDeliverySession())
+            assertEquals(OfferStatus.CANCELED, repository.getOfferById("idle_cancel_test")?.status)
         } finally {
             settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
         }

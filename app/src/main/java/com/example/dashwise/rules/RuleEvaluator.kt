@@ -3,6 +3,7 @@ package com.example.dashwise.rules
 import com.example.dashwise.data.db.RuleProfileEntity
 import com.example.dashwise.model.AutomationDecisionAction
 import com.example.dashwise.model.AutomationMode
+import com.example.dashwise.model.BlockedMerchant
 import com.example.dashwise.parser.ParsedOffer
 import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.rating.SmartRatingResult
@@ -14,7 +15,8 @@ data class RuleEvaluationResult(
     val triggeredDeclineRule: Boolean,
     val recommendedAction: AutomationDecisionAction,
     val decisionLabel: String,
-    val reasons: List<String>
+    val reasons: List<String>,
+    val isBlockedMerchant: Boolean = false
 )
 
 /**
@@ -41,9 +43,19 @@ class RuleEvaluator {
         rating: SmartRatingResult,
         profile: RuleProfileEntity,
         effectiveMode: AutomationMode,
-        isReliablyLinkedAddOn: Boolean = false
+        isReliablyLinkedAddOn: Boolean = false,
+        blockedMerchants: List<BlockedMerchant> = emptyList()
     ): RuleEvaluationResult {
         val reasons = mutableListOf<String>()
+
+        // Check blocked merchant list (also checks every pickup store on stacked orders)
+        val matchedBlockedMerchant = if (blockedMerchants.isNotEmpty()) {
+            val candidates = (listOf(parsed.merchantName) + parsed.stopMerchants)
+                .filter { it.isNotBlank() && !it.equals("Unknown Merchant", ignoreCase = true) }
+            blockedMerchants.firstOrNull { rule -> candidates.any { rule.matches(it) } }
+        } else {
+            null
+        }
 
         // Safety gate: never dispatch automated actions on unverified, missing, or withheld offers
         if (!parsed.isEconomicsValid || rating.isRatingWithheld) {
@@ -147,6 +159,14 @@ class RuleEvaluator {
             declineTriggered = true
         }
 
+        // 0. Blocked merchant always overrides Smart Rating & acceptance
+        if (matchedBlockedMerchant != null) {
+            hardPass = false
+            acceptPass = false
+            declineTriggered = true
+            reasons.add(0, "Blocked merchant: ${matchedBlockedMerchant.name}")
+        }
+
         // Step 18: Keep unlinked add-ons in manual review by default
         val addOnRequiresManualReview = parsed.isAddOn && !isReliablyLinkedAddOn
         if (addOnRequiresManualReview) {
@@ -155,7 +175,7 @@ class RuleEvaluator {
 
         // Step 15: Rejection takes priority over Acceptance if both conflict
         val eligibleForAutoAccept = hardPass && acceptPass && !declineTriggered && !addOnRequiresManualReview
-        val eligibleForAutoDecline = declineTriggered && !addOnRequiresManualReview
+        val eligibleForAutoDecline = declineTriggered && (!addOnRequiresManualReview || matchedBlockedMerchant != null)
 
         if (eligibleForAutoAccept && reasons.isEmpty()) {
             reasons.add("Passed Smart Rules & meets Auto Accept threshold (${rating.score} ≥ $autoAcceptThreshold)")
@@ -166,8 +186,13 @@ class RuleEvaluator {
         val isRatingOnlyPlatform = parsed.platform == com.example.dashwise.model.DeliveryPlatform.SHIPT
         val modeAllowsAccept = effectiveMode == AutomationMode.AUTO_ACCEPT || effectiveMode == AutomationMode.FULL_AUTOMATION
         val modeAllowsDecline = effectiveMode == AutomationMode.AUTO_DECLINE || effectiveMode == AutomationMode.FULL_AUTOMATION
+        val blockedRequestsAutoDecline = matchedBlockedMerchant?.autoDecline == true &&
+            effectiveMode != AutomationMode.PAUSED &&
+            effectiveMode != AutomationMode.MONITORING_ONLY
         val canAutoAccept = !isRatingOnlyPlatform && modeAllowsAccept && profile.autoAcceptEnabled
-        val canAutoDecline = !isRatingOnlyPlatform && modeAllowsDecline && profile.autoDeclineEnabled
+        val canAutoDecline = !isRatingOnlyPlatform && (
+            (modeAllowsDecline && profile.autoDeclineEnabled) || blockedRequestsAutoDecline
+            )
 
         val action = when {
             isRatingOnlyPlatform || effectiveMode == AutomationMode.PAUSED || effectiveMode == AutomationMode.MONITORING_ONLY ->
@@ -181,6 +206,9 @@ class RuleEvaluator {
         }
 
         val decisionLabel = when {
+            matchedBlockedMerchant != null && isRatingOnlyPlatform -> "Blocked (Shipt)"
+            matchedBlockedMerchant != null && action == AutomationDecisionAction.AUTO_DECLINE -> "Blocked • Auto Decline"
+            matchedBlockedMerchant != null -> "Blocked"
             isRatingOnlyPlatform -> "Rating Only"
             addOnRequiresManualReview -> "Manual Review (Add-On)"
             eligibleForAutoDecline -> if (action == AutomationDecisionAction.AUTO_DECLINE) "Auto Decline" else "Reject"
@@ -194,7 +222,8 @@ class RuleEvaluator {
             triggeredDeclineRule = declineTriggered,
             recommendedAction = action,
             decisionLabel = decisionLabel,
-            reasons = reasons.distinct()
+            reasons = reasons.distinct(),
+            isBlockedMerchant = matchedBlockedMerchant != null
         )
     }
 }

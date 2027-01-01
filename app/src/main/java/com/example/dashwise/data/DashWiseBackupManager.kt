@@ -350,6 +350,14 @@ class DashWiseBackupManager(
         put("autoPauseDoorDashOnUber", s.autoPauseDoorDashOnUber)
         put("autoStopUberOnDoorDash", s.autoStopUberOnDoorDash)
         put("autoResumeOtherAppAfterDelivery", s.autoResumeOtherAppAfterDelivery)
+        put("blockedMerchants", JSONArray().apply {
+            s.blockedMerchants.forEach { bm ->
+                put(JSONObject().apply {
+                    put("name", bm.name)
+                    put("autoDecline", bm.autoDecline)
+                })
+            }
+        })
     }
 
     private fun decodeSettings(j: JSONObject): DashWiseSettings = DashWiseSettings(
@@ -372,7 +380,23 @@ class DashWiseBackupManager(
         weeklyEarningsGoal = j.optDouble("weeklyEarningsGoal", 1000.0),
         autoPauseDoorDashOnUber = j.optBoolean("autoPauseDoorDashOnUber", false),
         autoStopUberOnDoorDash = j.optBoolean("autoStopUberOnDoorDash", false),
-        autoResumeOtherAppAfterDelivery = j.optBoolean("autoResumeOtherAppAfterDelivery", false)
+        autoResumeOtherAppAfterDelivery = j.optBoolean("autoResumeOtherAppAfterDelivery", false),
+        blockedMerchants = j.optJSONArray("blockedMerchants")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isNotEmpty()) {
+                        add(
+                            com.example.dashwise.model.BlockedMerchant(
+                                name = name,
+                                autoDecline = obj.optBoolean("autoDecline", true)
+                            )
+                        )
+                    }
+                }
+            }
+        } ?: emptyList()
     )
 
     private fun encodeProfile(p: RuleProfileEntity): JSONObject = JSONObject().apply {
