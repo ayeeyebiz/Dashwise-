@@ -419,6 +419,7 @@ class DashWiseBackupManager(
         put("autoPauseDoorDashOnUber", s.autoPauseDoorDashOnUber)
         put("autoStopUberOnDoorDash", s.autoStopUberOnDoorDash)
         put("autoResumeOtherAppAfterDelivery", s.autoResumeOtherAppAfterDelivery)
+        put("multiAppRemindersEnabled", s.multiAppRemindersEnabled)
         put("blockedMerchants", JSONArray().apply {
             s.blockedMerchants.forEach { bm ->
                 put(JSONObject().apply {
@@ -450,6 +451,7 @@ class DashWiseBackupManager(
         autoPauseDoorDashOnUber = j.optBoolean("autoPauseDoorDashOnUber", false),
         autoStopUberOnDoorDash = j.optBoolean("autoStopUberOnDoorDash", false),
         autoResumeOtherAppAfterDelivery = j.optBoolean("autoResumeOtherAppAfterDelivery", false),
+        multiAppRemindersEnabled = j.optBoolean("multiAppRemindersEnabled", true),
         blockedMerchants = j.optJSONArray("blockedMerchants")?.let { arr ->
             buildList {
                 for (i in 0 until arr.length()) {

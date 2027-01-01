@@ -387,6 +387,12 @@ fun LiveSetupScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(addOnRecognition = v) } }
                     )
                     SetupToggleRow(
+                        title = "Multi-app pause & resume reminders",
+                        subtitle = "Shows a notification to pause/resume DoorDash or Uber Driver manually (never taps inside other apps)",
+                        checked = settings.multiAppRemindersEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(multiAppRemindersEnabled = v) } }
+                    )
+                    SetupToggleRow(
                         title = "Offer & Auto-Accept sounds",
                         subtitle = "Cash register ka-ching on Auto Accept & positive chime for 80+ offers",
                         checked = settings.offerSoundsEnabled,

@@ -8,11 +8,15 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Android 11+ package visibility for DoorDash and Shipt -->
+    <!-- Android 11+ package visibility for DoorDash, Shipt, and launch-only Uber reminder button -->
     <queries>
         <package android:name="com.doordash.driverapp" />
         <package android:name="com.dd.driver" />
         <package android:name="com.shipt.shopper" />
+        <!-- Launch-only for multi-app pause/resume reminder notification button (no accessibility capture) -->
+        <package android:name="com.ubercab.driver" />
+        <package android:name="com.ubercab.driver.lite" />
+        <package android:name="com.ubercab.uberlite" />
     </queries>
 
     <application
@@ -73,6 +77,11 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Notification actions for multi-app pause/resume reminders (never interacts with other apps) -->
+        <receiver
+            android:name=".dashwise.services.MultiAppReminderReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

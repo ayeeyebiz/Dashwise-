@@ -115,6 +115,7 @@ fun OffersDashboardScreen(
     onCancelStop: (String) -> Unit,
     onResetStaleDelivery: () -> Unit,
     onMergeIntoActiveStack: (String) -> Unit = {},
+    onConfirmManualAccept: (String) -> Unit = {},
     onPauseCompanionPlatform: (DeliveryPlatform, String) -> Unit = { _, _ -> },
     onRestoreBackup: (() -> Unit)? = null,
     onOfferClick: (OfferEntity) -> Unit
@@ -289,6 +290,11 @@ fun OffersDashboardScreen(
                     latestOffer.platform == activeSession.platform &&
                     latestOffer.parentSessionId == null &&
                     latestOffer.status in setOf(OfferStatus.OFFER_RECEIVED, OfferStatus.OFFER_VERIFIED, OfferStatus.NEEDS_REVIEW)
+                val canConfirmManualAccept = latestOffer.platform != DeliveryPlatform.SHIPT &&
+                    latestOffer.id != activeSession?.id &&
+                    !latestOffer.status.isActiveDelivery() &&
+                    !latestOffer.status.isCompletedOrReconciled() &&
+                    latestOffer.status != OfferStatus.CANCELED
                 LatestOfferLargeCard(
                     offer = latestOffer,
                     breakdown = breakdown,
@@ -296,6 +302,8 @@ fun OffersDashboardScreen(
                     autoDeclineBelowScore = selectedProfile.autoDeclineBelowScore,
                     canMergeIntoActiveStack = canMergeIntoActive,
                     onMergeIntoActiveStack = { onMergeIntoActiveStack(latestOffer.id) },
+                    canConfirmManualAccept = canConfirmManualAccept,
+                    onConfirmManualAccept = { onConfirmManualAccept(latestOffer.id) },
                     onClick = { onOfferClick(latestOffer) }
                 )
             } else {
@@ -714,7 +722,11 @@ private fun ActiveDeliveryCard(
                 }
             }
 
-            val companionActionLabel: String? = null
+            val companionActionLabel: String? = when (session.platform) {
+                DeliveryPlatform.DOORDASH -> "Remind: Pause Uber Driver"
+                DeliveryPlatform.UBER_EATS -> "Remind: Pause DoorDash"
+                DeliveryPlatform.SHIPT -> null
+            }
             if (companionActionLabel != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
@@ -876,6 +888,8 @@ private fun LatestOfferLargeCard(
     autoDeclineBelowScore: Int,
     canMergeIntoActiveStack: Boolean = false,
     onMergeIntoActiveStack: () -> Unit = {},
+    canConfirmManualAccept: Boolean = false,
+    onConfirmManualAccept: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var expanded by remember(offer.id) { mutableStateOf(false) }
@@ -1008,6 +1022,28 @@ private fun LatestOfferLargeCard(
                     },
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (canConfirmManualAccept) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onConfirmManualAccept,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_i_accepted_this"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    border = BorderStroke(1.dp, DashGreen)
+                ) {
+                    Text(
+                        text = "I accepted this",
+                        color = DashGreen,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
+                }
             }
 
             if (canMergeIntoActiveStack) {

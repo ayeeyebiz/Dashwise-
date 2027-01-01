@@ -105,7 +105,8 @@ class LiveAutomationCoordinator(
     private val daiEngine: AdaptiveIntelligenceEngine,
     private val soundManager: OfferSoundAlertManager,
     private val floatingOverlay: FloatingOfferOverlayManager,
-    private val crossAppPauseCoordinator: CrossAppPauseCoordinator = CrossAppPauseCoordinator()
+    private val crossAppPauseCoordinator: CrossAppPauseCoordinator = CrossAppPauseCoordinator(),
+    private val multiAppReminderManager: MultiAppReminderManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val screenProcessMutex = Mutex()
@@ -723,13 +724,89 @@ class LiveAutomationCoordinator(
     }
 
     /**
-     * Manual cross-app pause trigger retained as a safe guard now that live Uber Driver support
-     * has been removed.
+     * Manual cross-app pause reminder trigger. Posts a notification with a launch-only button
+     * to open the companion app. Never taps, swipes, or presses anything in another app.
      */
-    @Suppress("UNUSED_PARAMETER")
     fun pauseCompanionPlatformNow(activePlatform: DeliveryPlatform, sessionId: String? = null) {
-        if (activePlatform == DeliveryPlatform.SHIPT) return
-        _statusEvent.value = "Live Uber Driver support has been removed"
+        val companion = MultiAppReminderManager.companionPlatformFor(activePlatform) ?: return
+        val manager = multiAppReminderManager ?: run {
+            _statusEvent.value = "Remember to pause ${MultiAppReminderManager.displayLabelFor(companion)} manually"
+            return
+        }
+        val effectiveSessionId = sessionId ?: "manual_${activePlatform.name}_${System.currentTimeMillis()}"
+        scope.launch {
+            val posted = manager.triggerManualPausePrompt(activePlatform, effectiveSessionId)
+            if (posted) {
+                _statusEvent.value = "Reminder posted: Pause ${MultiAppReminderManager.displayLabelFor(companion)}?"
+            }
+        }
+    }
+
+    /**
+     * Driver-triggered fallback ("I accepted this") when automatic acceptance detection misses
+     * an offer. Promotes the offer into the active delivery session (if not already active or
+     * completed) and fires the multi-app pause reminder once.
+     */
+    suspend fun confirmManualAccepted(offerId: String): OfferEntity? {
+        val offer = repository.getOfferById(offerId) ?: return null
+        if (offer.status.isCompletedOrReconciled() || offer.status == OfferStatus.CANCELED) return null
+        val now = System.currentTimeMillis()
+        val existingActive = repository.getActiveDeliverySession()
+        val accepted = if (existingActive != null && existingActive.id == offer.id) {
+            existingActive
+        } else {
+            if (existingActive != null &&
+                existingActive.id != offer.id &&
+                existingActive.platform == offer.platform &&
+                !offer.isAddOn
+            ) {
+                cancelActiveSession(
+                    session = existingActive,
+                    reason = "Replaced by manually accepted offer (${offer.merchantName})",
+                    eventType = "AUTO_CANCELED_REPLACED",
+                    now = now
+                )
+            }
+            val updated = offer.copy(
+                status = OfferStatus.ACCEPTED,
+                isAddOn = false,
+                parentSessionId = null,
+                decisionRequestedAt = offer.decisionRequestedAt ?: now,
+                outcomeVerifiedAt = now
+            )
+            repository.updateOffer(updated)
+            val existingStops = repository.getStopsForSession(updated.id)
+            if (existingStops.isEmpty()) {
+                val stops = stackedManager.createInitialStopsForSession(
+                    parent = updated,
+                    stopMerchants = listOf(updated.merchantName),
+                    customerLabels = (1..updated.dropoffCount.coerceAtLeast(1)).map { "Customer $it" },
+                    isMixedShoppingAndRestaurant = updated.isMixedStack
+                )
+                repository.upsertStops(stops)
+            }
+            repository.recordLifecycleEvent(
+                updated.id,
+                updated.anonymousOrderId,
+                "MANUAL_ACCEPTED",
+                "Driver tapped 'I accepted this' (${updated.platform.displayName})",
+                now
+            )
+            updated
+        }
+        multiAppReminderManager?.onDeliveryAccepted(
+            sessionId = accepted.id,
+            activePlatform = accepted.platform,
+            isAddOn = false
+        )
+        hideAllOverlays()
+        val companion = MultiAppReminderManager.companionPlatformFor(accepted.platform)
+        _statusEvent.value = if (companion != null) {
+            "Marked accepted • Pause ${MultiAppReminderManager.displayLabelFor(companion)}?"
+        } else {
+            "Marked ${accepted.merchantName} accepted"
+        }
+        return accepted
     }
 
     private suspend fun executeCrossAppPauseSequence(
@@ -1762,6 +1839,11 @@ class LiveAutomationCoordinator(
                 activePlatform = accepted.platform,
                 settings = currentSettings
             )
+            multiAppReminderManager?.onDeliveryAccepted(
+                sessionId = accepted.id,
+                activePlatform = accepted.platform,
+                isAddOn = false
+            )
         }
         hideAllOverlays()
     }
@@ -2074,6 +2156,7 @@ class LiveAutomationCoordinator(
 
         repository.recordLifecycleEvent(session.id, session.anonymousOrderId, eventType, reason, now)
         lastLifecycleSignature = null
+        multiAppReminderManager?.onDeliveryFinished(session.id, canceled = true)
         _statusEvent.value = "Cleared canceled order: ${session.merchantName}"
     }
 
@@ -2515,6 +2598,11 @@ class LiveAutomationCoordinator(
             activePlatform = promoted.platform,
             settings = settingsStore.settingsFlow.first()
         )
+        multiAppReminderManager?.onDeliveryAccepted(
+            sessionId = promoted.id,
+            activePlatform = promoted.platform,
+            isAddOn = promoted.isAddOn
+        )
         return promoted
     }
 
@@ -2627,6 +2715,7 @@ class LiveAutomationCoordinator(
             }
         }
         maybeTriggerAutoResumeAfterCompletion(reconciled.id, reconciled.platform)
+        multiAppReminderManager?.onDeliveryFinished(reconciled.id, canceled = false)
         _statusEvent.value = "Completed & reconciled ${reconciled.merchantName} ($${String.format(Locale.US, "%.2f", finalPayout)})"
     }
 
@@ -2978,6 +3067,7 @@ class LiveAutomationCoordinator(
                 }
             }
             maybeTriggerAutoResumeAfterCompletion(finalParent.id, finalParent.platform)
+            multiAppReminderManager?.onDeliveryFinished(finalParent.id, canceled = false)
         }
     }
 

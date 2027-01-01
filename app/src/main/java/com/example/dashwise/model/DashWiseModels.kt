@@ -197,6 +197,7 @@ data class DashWiseSettings(
     val autoPauseDoorDashOnUber: Boolean = false,
     val autoStopUberOnDoorDash: Boolean = false,
     val autoResumeOtherAppAfterDelivery: Boolean = false,
+    val multiAppRemindersEnabled: Boolean = true,
     val blockedMerchants: List<BlockedMerchant> = emptyList()
 ) {
     val effectiveAutomationMode: AutomationMode

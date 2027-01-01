@@ -18,9 +18,13 @@ import com.example.dashwise.ocr.MlKitOcrEngine
 import com.example.dashwise.parser.OfferParser
 import com.example.dashwise.rating.SmartRatingEngine
 import com.example.dashwise.rules.RuleEvaluator
+import com.example.dashwise.services.AndroidReminderNotificationPoster
+import com.example.dashwise.services.DataStoreMultiAppReminderStore
 import com.example.dashwise.services.FloatingOfferOverlayManager
 import com.example.dashwise.services.LiveAutomationCoordinator
+import com.example.dashwise.services.MultiAppReminderManager
 import com.example.dashwise.stacked.StackedOrderManager
+import kotlinx.coroutines.flow.first
 
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
@@ -50,6 +54,11 @@ class AppContainer(context: Context) {
     val adaptiveIntelligence: AdaptiveIntelligenceEngine = AdaptiveIntelligenceEngine()
     val soundAlertManager: OfferSoundAlertManager = OfferSoundAlertManager()
     val floatingOverlayManager: FloatingOfferOverlayManager = FloatingOfferOverlayManager(appContext)
+    val multiAppReminderManager: MultiAppReminderManager = MultiAppReminderManager(
+        store = DataStoreMultiAppReminderStore(appContext),
+        poster = AndroidReminderNotificationPoster(appContext),
+        isEnabled = { settingsDataStore.settingsFlow.first().multiAppRemindersEnabled }
+    )
 
     val liveCoordinator: LiveAutomationCoordinator = LiveAutomationCoordinator(
         context = appContext,
@@ -68,7 +77,8 @@ class AppContainer(context: Context) {
         performanceMonitor = performanceMonitor,
         daiEngine = adaptiveIntelligence,
         soundManager = soundAlertManager,
-        floatingOverlay = floatingOverlayManager
+        floatingOverlay = floatingOverlayManager,
+        multiAppReminderManager = multiAppReminderManager
     )
 }
 

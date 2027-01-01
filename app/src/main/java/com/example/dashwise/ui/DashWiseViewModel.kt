@@ -95,6 +95,7 @@ class DashWiseViewModel(
     private val soundManager = container.soundAlertManager
     private val liveCoordinator = container.liveCoordinator
     private val backupManager = container.backupManager
+    private val multiAppReminderManager = container.multiAppReminderManager
 
     val liveServiceStatus = liveCoordinator.serviceStatus
     val backupStatus = backupManager.backupStatus
@@ -838,6 +839,9 @@ class DashWiseViewModel(
                         repository.recordMerchantObservation(obs)
                     }
                 }
+                multiAppReminderManager.onDeliveryFinished(active.id, canceled = false)
+            } else if (update.updatedParent.status == OfferStatus.CANCELED) {
+                multiAppReminderManager.onDeliveryFinished(active.id, canceled = true)
             }
             _statusBannerMessage.value = update.details
         }
@@ -851,6 +855,11 @@ class DashWiseViewModel(
             repository.upsertStops(update.updatedStops)
             repository.updateOffer(update.updatedParent)
             repository.recordLifecycleEvent(active.id, active.anonymousOrderId, update.eventType, update.details)
+            if (update.updatedParent.status == OfferStatus.CANCELED) {
+                multiAppReminderManager.onDeliveryFinished(active.id, canceled = true)
+            } else if (update.progress.parentShouldComplete) {
+                multiAppReminderManager.onDeliveryFinished(active.id, canceled = false)
+            }
             _statusBannerMessage.value = update.details
         }
     }
@@ -861,7 +870,22 @@ class DashWiseViewModel(
             val result = lifecycleEngine.resetStaleActiveDelivery(active)
             repository.updateOffer(result.updatedOffer)
             repository.recordLifecycleEvent(active.id, active.anonymousOrderId, result.eventType, result.details)
+            multiAppReminderManager.onDeliveryFinished(active.id, canceled = true)
             _statusBannerMessage.value = "Active delivery safely reset to Needs Review (financials preserved)"
+        }
+    }
+
+    fun markOfferManuallyAccepted(offerId: String) {
+        viewModelScope.launch {
+            val accepted = liveCoordinator.confirmManualAccepted(offerId)
+            if (accepted != null) {
+                val companion = com.example.dashwise.services.MultiAppReminderManager.companionPlatformFor(accepted.platform)
+                _statusBannerMessage.value = if (companion != null) {
+                    "Accepted ${accepted.merchantName} • Reminder: Pause ${com.example.dashwise.services.MultiAppReminderManager.displayLabelFor(companion)}?"
+                } else {
+                    "Marked ${accepted.merchantName} accepted"
+                }
+            }
         }
     }
 
@@ -931,6 +955,9 @@ class DashWiseViewModel(
                         repository.recordMerchantObservation(obs)
                     }
                 }
+                multiAppReminderManager.onDeliveryFinished(existing.id, canceled = false)
+            } else if (newStatus == OfferStatus.CANCELED && existing.status != OfferStatus.CANCELED) {
+                multiAppReminderManager.onDeliveryFinished(existing.id, canceled = true)
             }
             _statusBannerMessage.value = "Saved changes for ${existing.merchantName}"
         }
@@ -980,6 +1007,9 @@ class DashWiseViewModel(
                         repository.recordMerchantObservation(obs)
                     }
                 }
+                multiAppReminderManager.onDeliveryFinished(offerId, canceled = false)
+            } else if (update.updatedParent.status == OfferStatus.CANCELED && parent.status != OfferStatus.CANCELED) {
+                multiAppReminderManager.onDeliveryFinished(offerId, canceled = true)
             }
             _statusBannerMessage.value = update.details
         }

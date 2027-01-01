@@ -3785,7 +3785,8 @@ class DashWiseRegressionTest {
         assertFalse("Uber live offer must not trigger DoorDash pause", ddPaused)
         assertEquals(0, launchedPlatformsA.size)
         coordinatorA.pauseCompanionPlatformNow(DeliveryPlatform.DOORDASH)
-        assertEquals("Live Uber Driver support has been removed", coordinatorA.statusEvent.value)
+        assertEquals("Remember to pause Uber Driver manually", coordinatorA.statusEvent.value)
+        assertEquals(0, launchedPlatformsA.size)
 
         // --- PART C: Safety guard — never pause DoorDash if DoorDash already has an active delivery ---
         val safetyLaunched = mutableListOf<DeliveryPlatform>()
@@ -5531,6 +5532,123 @@ class DashWiseRegressionTest {
             assertEquals(16.25, restoredUber.effectivePayout, 0.01)
         } finally {
             settingsStore.updateSettings { com.example.dashwise.model.DashWiseSettings() }
+        }
+    }
+
+    @Test
+    fun test_multiAppReminders_manualAcceptAndZeroTaps() = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.dashwise.data.db.DashWiseDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repository = com.example.dashwise.data.DashWiseRepository(db)
+        val settingsStore = com.example.dashwise.data.SettingsDataStore(context)
+
+        var persistedState: com.example.dashwise.services.MultiAppReminderState? = null
+        val store = object : com.example.dashwise.services.MultiAppReminderStore {
+            override suspend fun read() = persistedState
+            override suspend fun write(state: com.example.dashwise.services.MultiAppReminderState?) {
+                persistedState = state
+            }
+        }
+        val pausePrompts = mutableListOf<com.example.dashwise.services.MultiAppReminderState>()
+        val resumePrompts = mutableListOf<Pair<com.example.dashwise.services.MultiAppReminderState, Boolean>>()
+        val poster = object : com.example.dashwise.services.ReminderNotificationPoster {
+            override fun postPauseReminder(state: com.example.dashwise.services.MultiAppReminderState) {
+                pausePrompts.add(state)
+            }
+            override fun cancelPauseReminder() {}
+            override fun postResumeReminder(
+                state: com.example.dashwise.services.MultiAppReminderState,
+                wasCanceled: Boolean
+            ) {
+                resumePrompts.add(state to wasCanceled)
+            }
+        }
+        val reminderManager = com.example.dashwise.services.MultiAppReminderManager(store, poster)
+
+        val coordinator = com.example.dashwise.services.LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = settingsStore,
+            ocrEngine = com.example.dashwise.ocr.MlKitOcrEngine(),
+            offerParser = com.example.dashwise.parser.OfferParser(),
+            platformRegistry = com.example.dashwise.capture.PlatformAdapterRegistry(),
+            ratingEngine = SmartRatingEngine(),
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = DeliveryLifecycleEngine(),
+            stackedManager = StackedOrderManager(DeliveryLifecycleEngine()),
+            addonManager = AddonOrderManager(SmartRatingEngine(), StackedOrderManager(DeliveryLifecycleEngine())),
+            earningsEngine = EarningsReconciliationEngine(),
+            performanceMonitor = com.example.dashwise.diagnostics.PerformanceMonitor(repository, context),
+            daiEngine = AdaptiveIntelligenceEngine(),
+            soundManager = com.example.dashwise.capture.OfferSoundAlertManager(),
+            floatingOverlay = com.example.dashwise.services.FloatingOfferOverlayManager(context),
+            multiAppReminderManager = reminderManager
+        )
+
+        var tapsDispatched = 0
+        var appsLaunched = 0
+        coordinator.onAccessibilityServiceConnected(object : com.example.dashwise.services.LivePlatformHardwareAccess {
+            override suspend fun readCurrentSnapshot() = CapturedScreenSnapshot(packageName = "", screenText = "", controls = emptyList())
+            override suspend fun dispatchTap(control: CapturedControlNode): Boolean {
+                tapsDispatched++
+                return true
+            }
+            override suspend fun captureAuthorizedScreenshot(expectedPackage: String): Bitmap? = null
+            override fun isPlatformAppInstalled(platform: DeliveryPlatform) = true
+            override suspend fun launchPlatformApp(platform: DeliveryPlatform): Boolean {
+                appsLaunched++
+                return true
+            }
+        })
+
+        try {
+            val offer = OfferEntity(
+                id = "manual_dd_1",
+                anonymousOrderId = "DW-MAN1",
+                fingerprint = "fp_manual_dd_1",
+                platform = DeliveryPlatform.DOORDASH,
+                merchantName = "Chipotle",
+                merchantLocationId = "loc_chipotle_1",
+                offeredPayout = 11.50,
+                listedMileage = 4.0,
+                estimatedMinutes = 18,
+                smartRating = 85,
+                ratingCategory = RatingCategory.fromScore(85),
+                dollarsPerMile = 2.875,
+                estimatedHourly = 38.33,
+                estimatedExpense = 2.68,
+                estimatedProfit = 8.82,
+                status = OfferStatus.OFFER_VERIFIED,
+                createdAt = System.currentTimeMillis()
+            )
+            repository.upsertOffer(offer)
+
+            val accepted = coordinator.confirmManualAccepted(offer.id)
+            assertNotNull("confirmManualAccepted must promote offer to active session", accepted)
+            assertEquals(OfferStatus.ACCEPTED, accepted!!.status)
+            assertEquals(1, pausePrompts.size)
+            assertEquals(DeliveryPlatform.UBER_EATS, pausePrompts[0].companionPlatform)
+
+            // Calling again for the same offer must NOT duplicate the reminder
+            coordinator.confirmManualAccepted(offer.id)
+            assertEquals(1, pausePrompts.size)
+
+            // Zero taps or app launches permitted inside other apps
+            assertEquals(0, tapsDispatched)
+            assertEquals(0, appsLaunched)
+
+            // Driver confirms paused, then delivery finishes -> resume reminder fires once
+            assertTrue(reminderManager.confirmPaused(offer.id))
+            assertTrue(reminderManager.onDeliveryFinished(offer.id, canceled = false))
+            assertEquals(1, resumePrompts.size)
+            assertEquals(DeliveryPlatform.UBER_EATS, resumePrompts[0].first.companionPlatform)
+            assertFalse(resumePrompts[0].second)
+        } finally {
+            db.close()
         }
     }
 }

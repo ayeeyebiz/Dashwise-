@@ -41,6 +41,7 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_PAUSE_DOORDASH_ON_UBER = booleanPreferencesKey("auto_pause_doordash_on_uber")
         val AUTO_STOP_UBER_ON_DOORDASH = booleanPreferencesKey("auto_stop_uber_on_doordash")
         val AUTO_RESUME_OTHER_APP = booleanPreferencesKey("auto_resume_other_app")
+        val MULTI_APP_REMINDERS_ENABLED = booleanPreferencesKey("multi_app_reminders_enabled")
         val BLOCKED_MERCHANTS_JSON = stringPreferencesKey("blocked_merchants_json")
     }
 
@@ -96,6 +97,7 @@ class SettingsDataStore(private val context: Context) {
             autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
             autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
             autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false,
+            multiAppRemindersEnabled = prefs[Keys.MULTI_APP_REMINDERS_ENABLED] ?: true,
             blockedMerchants = decodeBlockedMerchants(prefs[Keys.BLOCKED_MERCHANTS_JSON])
         )
     }
@@ -124,6 +126,7 @@ class SettingsDataStore(private val context: Context) {
                 autoPauseDoorDashOnUber = prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] ?: false,
                 autoStopUberOnDoorDash = prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] ?: false,
                 autoResumeOtherAppAfterDelivery = prefs[Keys.AUTO_RESUME_OTHER_APP] ?: false,
+                multiAppRemindersEnabled = prefs[Keys.MULTI_APP_REMINDERS_ENABLED] ?: true,
                 blockedMerchants = decodeBlockedMerchants(prefs[Keys.BLOCKED_MERCHANTS_JSON])
             )
             val updated = transform(current)
@@ -145,6 +148,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.AUTO_PAUSE_DOORDASH_ON_UBER] = updated.autoPauseDoorDashOnUber
             prefs[Keys.AUTO_STOP_UBER_ON_DOORDASH] = updated.autoStopUberOnDoorDash
             prefs[Keys.AUTO_RESUME_OTHER_APP] = updated.autoResumeOtherAppAfterDelivery
+            prefs[Keys.MULTI_APP_REMINDERS_ENABLED] = updated.multiAppRemindersEnabled
             prefs[Keys.BLOCKED_MERCHANTS_JSON] = encodeBlockedMerchants(updated.blockedMerchants)
         }
     }
