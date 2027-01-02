@@ -237,6 +237,7 @@ class OfferParser {
 
         private val LEADING_ICON_TAG_REGEX = Regex("""^\s*\[icon\]\s*""", RegexOption.IGNORE_CASE)
         private val DELIVER_BY_LINE_REGEX = Regex("""^deliver\s+by\b""", RegexOption.IGNORE_CASE)
+        private val PICK_UP_BY_LINE_REGEX = Regex("""^pick\s*up\s+by\b""", RegexOption.IGNORE_CASE)
 
         fun stripLeadingIconTag(raw: String): String =
             raw.replace(LEADING_ICON_TAG_REGEX, "").trim()
@@ -408,15 +409,26 @@ class OfferParser {
                 }
             }
 
-            // 3. Active delivery navigation card ("Deliver by 5:30 PM" -> "Whitley C" -> "Call" / "Message")
+            // 3. Active delivery / pickup contact card (e.g. "Deliver by 5:30 PM" or "Pick up by 9:22 PM" -> "Jordan M" -> "Call" / "Message")
             val hasDropoffContactBar = (lowerAll.contains("call") && lowerAll.contains("message")) &&
                 (lowerAll.contains("deliver by") ||
+                    lowerAll.contains("pick up by") ||
+                    lowerAll.contains("pickup by") ||
+                    lowerAll.contains("pick up order") ||
+                    lowerAll.contains("verify items") ||
+                    lowerAll.contains("scan receipt") ||
+                    lowerAll.contains("confirm pickup") ||
+                    lowerAll.contains("waiting for order") ||
                     lowerAll.contains("arrived") ||
                     lowerAll.contains("leave at door") ||
                     lowerAll.contains("hand it to me") ||
                     lowerAll.contains("meet at door") ||
                     lowerAll.contains("complete delivery"))
-            if (lowerAll.contains("deliver by") || hasDropoffContactBar) {
+            if (lowerAll.contains("deliver by") ||
+                lowerAll.contains("pick up by") ||
+                lowerAll.contains("pickup by") ||
+                hasDropoffContactBar
+            ) {
                 for (i in lines.indices) {
                     if (DELIVER_BY_LINE_REGEX.containsMatchIn(lines[i])) {
                         for (offset in 1..2) {
@@ -425,6 +437,24 @@ class OfferParser {
                             val nextLower = next.lowercase(Locale.US)
                             if (nextLower == "call" || nextLower == "message") break
                             if (isSafeCustomerNameCandidate(next)) {
+                                names.add(next)
+                                break
+                            }
+                        }
+                    } else if (PICK_UP_BY_LINE_REGEX.containsMatchIn(lines[i])) {
+                        for (offset in 1..2) {
+                            val next = lines.getOrNull(i + offset)?.trim().orEmpty()
+                            if (next.isEmpty()) continue
+                            val nextLower = next.lowercase(Locale.US)
+                            if (nextLower == "call" || nextLower == "message" || nextLower == "pick up order" || nextLower == "verify items" || nextLower == "scan receipt") {
+                                break
+                            }
+                            val followedByContact = lines.getOrNull(i + offset + 1)?.trim()?.lowercase(Locale.US) in setOf(
+                                "call", "call customer", "message"
+                            )
+                            if (isSafeCustomerNameCandidate(next) &&
+                                (CUSTOMER_INITIAL_NAME_REGEX.matches(next) || followedByContact)
+                            ) {
                                 names.add(next)
                                 break
                             }

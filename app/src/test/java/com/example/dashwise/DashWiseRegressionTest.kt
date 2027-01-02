@@ -6591,6 +6591,101 @@ class DashWiseRegressionTest {
         assertEquals(17.90, reconciled?.effectivePayout ?: 0.0, 0.01)
         assertTrue(repository.getStopsForSession("stack_partial_1").all { it.status == StopStatus.DELIVERED })
     }
+
+    @Test
+    fun testSingleDeliveryCustomerNameExtractedFromPickupScreen() = runTest {
+        val pickupScreen = """
+            Pick up by 9:22 PM
+            Jordan M
+            Call
+            Message
+            Pick up order
+            5 items
+            1 x Breakfast Syrup
+            1 x Waffle Combo
+            Verify items
+            Scan receipt
+            Merchant delay protection active
+        """.trimIndent()
+        val extracted = OfferParser.extractDoorDashCustomerNames(pickupScreen)
+        assertEquals(listOf("Jordan M"), extracted)
+
+        // Must NOT mistake a merchant name under "Pick up by" followed by "Navigate" for a customer
+        val storePickupScreen = """
+            Pick up by 9:22 PM
+            IHOP
+            Navigate
+            123 Example Blvd
+            Arrived at store
+        """.trimIndent()
+        assertTrue(OfferParser.extractDoorDashCustomerNames(storePickupScreen).isEmpty())
+
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+        val singleOrder = OfferEntity(
+            id = "single_cust_1",
+            anonymousOrderId = "ORD-SC1",
+            fingerprint = "fp_sc1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "IHOP",
+            merchantLocationId = "loc_ihop_sc1",
+            offeredPayout = 10.70,
+            listedMileage = 5.1,
+            estimatedMinutes = 22,
+            pickupCount = 1,
+            dropoffCount = 1,
+            smartRating = 88,
+            ratingCategory = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 2.10,
+            estimatedHourly = 29.18,
+            estimatedExpense = 3.42,
+            estimatedProfit = 7.28,
+            status = OfferStatus.ARRIVED_AT_MERCHANT,
+            createdAt = now,
+            outcomeVerifiedAt = now
+        )
+        repository.upsertOffer(singleOrder)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = singleOrder,
+                stopMerchants = listOf("IHOP"),
+                customerLabels = listOf("Customer 1"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = pickupScreen,
+                controls = emptyList(),
+                capturedAt = now + 60_000L
+            )
+        )
+        val stops = repository.getStopsForSession("single_cust_1")
+        assertEquals(1, stops.size)
+        assertEquals("Jordan M", stops.first().customerLabel)
+        assertEquals("IHOP", repository.getOfferById("single_cust_1")?.merchantName)
+    }
 }
 
 

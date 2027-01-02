@@ -2201,6 +2201,8 @@ class LiveAutomationCoordinator(
             lower.contains("pick up at") ||
             lower.contains("pickup at") ||
             lower.contains("verify order") ||
+            lower.contains("verify items") ||
+            lower.contains("scan receipt") ||
             lower.contains("arrived at store") ||
             lower.contains("arrived at pickup") ||
             lower.contains("arrived at restaurant") ||
@@ -2538,13 +2540,19 @@ class LiveAutomationCoordinator(
         val stops = repository.getStopsForSession(active.id)
         if (stops.isEmpty()) return
 
+        val merchantNamesLower = (listOf(active.merchantName) + stops.map { it.merchantName })
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
         val alreadyUsedLower = stops
             .filterNot { OfferParser.isGenericCustomerPlaceholder(it.customerLabel) }
             .map { it.customerLabel.lowercase(Locale.US) }
             .toMutableSet()
 
         val remainingNames = extractedNames.filter { name ->
-            name.lowercase(Locale.US) !in alreadyUsedLower
+            val lowerName = name.lowercase(Locale.US)
+            lowerName !in alreadyUsedLower && lowerName !in merchantNamesLower
         }.toMutableList()
         if (remainingNames.isEmpty()) return
 
@@ -2556,7 +2564,10 @@ class LiveAutomationCoordinator(
                 stop
             } else {
                 val chosenName = if (positionalMatch) {
-                    extractedNames.getOrNull(idx)?.takeIf { it.lowercase(Locale.US) !in alreadyUsedLower }
+                    extractedNames.getOrNull(idx)?.takeIf {
+                        val lowerName = it.lowercase(Locale.US)
+                        lowerName !in alreadyUsedLower && lowerName !in merchantNamesLower
+                    }
                 } else {
                     remainingNames.firstOrNull()
                 }
