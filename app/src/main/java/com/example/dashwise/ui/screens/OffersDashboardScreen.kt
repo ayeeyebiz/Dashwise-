@@ -916,8 +916,15 @@ private fun LatestOfferLargeCard(
                     color = accent,
                     fontWeight = FontWeight.Bold
                 )
-                StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
-                StatusPill(text = offer.status.label, color = statusColor)
+                if (offer.status.isCompletedOrReconciled()) {
+                    StatusPill(text = "Completed", color = DashGreen)
+                    if (offer.status == OfferStatus.EARNINGS_RECONCILED) {
+                        StatusPill(text = offer.status.label, color = statusColor)
+                    }
+                } else {
+                    StatusPill(text = decisionLabel, color = decisionBadgeColor(decisionLabel))
+                    StatusPill(text = offer.status.label, color = statusColor)
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
