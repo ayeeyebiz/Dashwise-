@@ -259,11 +259,30 @@ class DoorDashAdapter : PlatformAdapter {
             (lower.contains("base pay") && lower.contains("customer tips"))
         val hasThisOfferTotal = lower.contains("this offer") && (hasContinueDashing || hasThisDashSoFar || hasPayBreakdown || hasOffersAccepted)
 
-        return hasContinueDashing ||
+        val hasFinalSummaryMarker = hasContinueDashing ||
             hasThisDashSoFar ||
-            hasThisOfferTotal ||
-            hasPayBreakdown ||
             (hasOffersAccepted && hasTotalOnlineTime)
+        val hasActiveDeliveryCue = lower.contains("your route") ||
+            lower.contains("stops remaining") ||
+            lower.contains("next stop") ||
+            lower.contains("current task") ||
+            lower.contains("deliver by") ||
+            lower.contains("deliver to") ||
+            lower.contains("pick up by") ||
+            lower.contains("pickup by") ||
+            lower.contains("start delivery") ||
+            lower.contains("arrived at") ||
+            lower.contains("leave at door") ||
+            lower.contains("hand it to me") ||
+            lower.contains("call customer") ||
+            lower.contains("text customer")
+        if (!hasFinalSummaryMarker && hasActiveDeliveryCue) {
+            return false
+        }
+
+        return hasFinalSummaryMarker ||
+            hasThisOfferTotal ||
+            hasPayBreakdown
     }
 
     override fun extractCompletedOfferPayout(snapshot: CapturedScreenSnapshot): Double? {

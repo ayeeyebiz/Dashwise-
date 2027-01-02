@@ -1186,21 +1186,8 @@ class LiveAutomationCoordinator(
                 )
                 val automationInFlight = activeAutomationJob?.isActive == true
                 if (isStillActionable && !automationInFlight && upgradedRating != null && !upgradedRating.isRatingWithheld) {
-                    val ruleEval = ruleEvaluator.evaluate(
-                        parsed = parsed,
-                        rating = upgradedRating,
-                        profile = profile,
-                        effectiveMode = currentSettings.effectiveAutomationMode,
-                        isReliablyLinkedAddOn = isAddOnContext,
-                        blockedMerchants = currentSettings.blockedMerchants
-                    )
-                    val adapterForAuto = platformRegistry.resolveByPlatform(upgradedOffer.platform)
-                    val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) && (
-                        (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT && adapterForAuto.supportsAutoAccept) ||
-                            (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE && adapterForAuto.supportsAutoDecline)
-                        )
-                    val upgradedSummary = if (isAddOnContext && activeSession != null) {
-                        val addOnEval = addonManager.evaluateIncrementalAddOn(
+                    val upgradedAddOnEval = if (isAddOnContext && activeSession != null) {
+                        addonManager.evaluateIncrementalAddOn(
                             activeParent = activeSession,
                             parsedAddOn = parsed.copy(
                                 offeredPayout = upgradedPayout,
@@ -1211,6 +1198,24 @@ class LiveAutomationCoordinator(
                             applyAdaptiveDelta = canApplyDai,
                             daiDeltaMinutes = daiDelta
                         )
+                    } else {
+                        null
+                    }
+                    val ruleEval = ruleEvaluator.evaluate(
+                        parsed = parsed,
+                        rating = upgradedRating,
+                        profile = profile,
+                        effectiveMode = currentSettings.effectiveAutomationMode,
+                        isReliablyLinkedAddOn = isAddOnContext,
+                        blockedMerchants = currentSettings.blockedMerchants,
+                        projectedCombinedRating = upgradedAddOnEval?.combinedRating
+                    )
+                    val adapterForAuto = platformRegistry.resolveByPlatform(upgradedOffer.platform)
+                    val shouldRunAuto = (improvedEconomics || improvedItems || correctedPayout) && (
+                        (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_ACCEPT && adapterForAuto.supportsAutoAccept) ||
+                            (ruleEval.recommendedAction == AutomationDecisionAction.AUTO_DECLINE && adapterForAuto.supportsAutoDecline)
+                        )
+                    val upgradedSummary = upgradedAddOnEval?.let { addOnEval ->
                         String.format(
                             Locale.US,
                             "Combined: $%.2f • %.1f mi • %d stops",
@@ -1218,8 +1223,6 @@ class LiveAutomationCoordinator(
                             addOnEval.projectedCombinedMileage,
                             addOnEval.projectedCombinedDropoffs
                         )
-                    } else {
-                        null
                     }
                     val refreshedOverlay = LiveOfferOverlayState(
                         offer = upgradedOffer,
@@ -1334,6 +1337,7 @@ class LiveAutomationCoordinator(
         if (parsed.mileageHoldReason != null) performanceMonitor.increment(DiagnosticCounter.MILEAGE_HOLD)
 
         var projectedCombinedSummary: String? = null
+        var projectedCombinedRating: com.example.dashwise.rating.SmartRatingResult? = null
 
         val rating = if (parsed.isEconomicsValid) {
             if (isAddOnContext) {
@@ -1344,6 +1348,7 @@ class LiveAutomationCoordinator(
                     applyAdaptiveDelta = canApplyDai,
                     daiDeltaMinutes = daiDelta
                 )
+                projectedCombinedRating = addOnEval.combinedRating
                 projectedCombinedSummary = String.format(
                     Locale.US,
                     "Combined: $%.2f • %.1f mi • %d stops",
@@ -1393,7 +1398,8 @@ class LiveAutomationCoordinator(
             profile = profile,
             effectiveMode = currentSettings.effectiveAutomationMode,
             isReliablyLinkedAddOn = isAddOnContext,
-            blockedMerchants = currentSettings.blockedMerchants
+            blockedMerchants = currentSettings.blockedMerchants,
+            projectedCombinedRating = projectedCombinedRating
         )
         if (rating.isRatingWithheld) {
             OfferPipelineLogger.shared.logFailure(
@@ -2024,22 +2030,37 @@ class LiveAutomationCoordinator(
                     now = now
                 )
                 if (target != null && !target.status.isCompletedOrReconciled()) {
-                    val summarySig = "summary|${target.id}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
-                    if (summarySig != lastLifecycleSignature) {
-                        lastLifecycleSignature = summarySig
-                        lastReconciledSummaryKey = summaryPayoutKey
-                        lastReconciledSummaryAtMs = now
-                        activeDashBaselineBySessionId.remove(target.id)
-                        if (lastIdleCanceledSessionId == target.id) {
-                            lastIdleCanceledSessionId = null
-                            lastIdleCanceledBaseline = null
-                        }
-                        completeAndReconcileWholeSessionFromSummary(
-                            target = target,
-                            verifiedPayout = verifiedOfferPayout,
-                            capturedAt = now,
-                            reopenCanceledStops = target.status == OfferStatus.CANCELED
+                    val openStopCount = repository.getStopsForSession(target.id).count { !it.status.isTerminal() }
+                    val isStackedTarget = target.isStacked || openStopCount > 1
+                    val hasFinalSummaryMarker = lower.contains("continue dashing") ||
+                        lower.contains("this dash so far") ||
+                        (lower.contains("offers accepted") && lower.contains("total online time"))
+                    // Never close an entire stacked session from an intermediate single-stop receipt
+                    // or a summary screen that lacks a verified payout matching the combined stack.
+                    val isPrematurePartialStackSummary = isStackedTarget && (
+                        !hasFinalSummaryMarker ||
+                            verifiedOfferPayout == null ||
+                            verifiedOfferPayout < (target.offeredPayout - 0.05)
                         )
+                    if (!isPrematurePartialStackSummary) {
+                        val summarySig = "summary|${target.id}|${verifiedOfferPayout?.let { String.format(Locale.US, "%.2f", it) } ?: "none"}"
+                        if (summarySig != lastLifecycleSignature) {
+                            lastLifecycleSignature = summarySig
+                            lastReconciledSummaryKey = summaryPayoutKey
+                            lastReconciledSummaryAtMs = now
+                            activeDashBaselineBySessionId.remove(target.id)
+                            firstIdleSeenAtBySessionId.remove(target.id)
+                            if (lastIdleCanceledSessionId == target.id) {
+                                lastIdleCanceledSessionId = null
+                                lastIdleCanceledBaseline = null
+                            }
+                            completeAndReconcileWholeSessionFromSummary(
+                                target = target,
+                                verifiedPayout = verifiedOfferPayout,
+                                capturedAt = now,
+                                reopenCanceledStops = target.status == OfferStatus.CANCELED
+                            )
+                        }
                     }
                 }
             }

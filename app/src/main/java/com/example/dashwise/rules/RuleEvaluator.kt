@@ -44,7 +44,8 @@ class RuleEvaluator {
         profile: RuleProfileEntity,
         effectiveMode: AutomationMode,
         isReliablyLinkedAddOn: Boolean = false,
-        blockedMerchants: List<BlockedMerchant> = emptyList()
+        blockedMerchants: List<BlockedMerchant> = emptyList(),
+        projectedCombinedRating: SmartRatingResult? = null
     ): RuleEvaluationResult {
         val reasons = mutableListOf<String>()
 
@@ -157,6 +158,19 @@ class RuleEvaluator {
             hardPass = false
             acceptPass = false
             declineTriggered = true
+        }
+
+        // 3b. Protect active order's acceptance rating from add-ons that drag combined score below threshold
+        if (isReliablyLinkedAddOn &&
+            projectedCombinedRating != null &&
+            !projectedCombinedRating.isRatingWithheld &&
+            projectedCombinedRating.score < autoAcceptThreshold
+        ) {
+            acceptPass = false
+            declineTriggered = true
+            reasons.add(
+                "Combined stack score ${projectedCombinedRating.score} drops below Auto Accept threshold ($autoAcceptThreshold) — declining add-on to protect rating"
+            )
         }
 
         // 0. Blocked merchant always overrides Smart Rating & acceptance

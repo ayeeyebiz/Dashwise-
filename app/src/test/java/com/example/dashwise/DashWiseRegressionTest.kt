@@ -6424,6 +6424,173 @@ class DashWiseRegressionTest {
         assertEquals(beforeRating.category, afterRating.category)
         assertEquals(beforeRating.estimatedHourly, afterRating.estimatedHourly, 0.001)
     }
+
+    @Test
+    fun testAddOnDeclinedWhenCombinedStackScoreDropsBelowAcceptThreshold() {
+        val evaluator = RuleEvaluator()
+        val profile = RuleProfileEntity(
+            id = "p_addon_guard",
+            name = "Strict 85",
+            autoAcceptEnabled = true,
+            autoDeclineEnabled = true,
+            autoAcceptMinScore = 85,
+            autoDeclineBelowScore = 70
+        )
+        val parsedAddOn = parser.parse("DoorDash\nFood Lion\n+$5.55\n+1.2 mi\n+8 min\nAdd to your route\nAccept\nDecline")
+        val strongIncremental = com.example.dashwise.rating.SmartRatingResult(
+            score = 88,
+            category = RatingCategory.VERY_GOOD,
+            dollarsPerMile = 2.31,
+            estimatedHourly = 30.0,
+            effectiveMileage = 2.4,
+            effectiveMinutes = 11.0,
+            estimatedExpense = 0.80,
+            estimatedProfit = 4.75,
+            passesSmartRules = true
+        )
+        val draggedCombined = strongIncremental.copy(
+            score = 79,
+            category = RatingCategory.GOOD,
+            dollarsPerMile = 1.79,
+            estimatedHourly = 24.98
+        )
+
+        val rejectedEval = evaluator.evaluate(
+            parsed = parsedAddOn,
+            rating = strongIncremental,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            isReliablyLinkedAddOn = true,
+            projectedCombinedRating = draggedCombined
+        )
+        assertEquals(AutomationDecisionAction.AUTO_DECLINE, rejectedEval.recommendedAction)
+        assertTrue(rejectedEval.triggeredDeclineRule)
+        assertFalse(rejectedEval.passedAcceptRules)
+        assertTrue(rejectedEval.reasons.any { it.contains("79") && it.contains("85") })
+
+        val keptCombined = draggedCombined.copy(
+            score = 91,
+            category = RatingCategory.EXCELLENT
+        )
+        val acceptedEval = evaluator.evaluate(
+            parsed = parsedAddOn,
+            rating = strongIncremental,
+            profile = profile,
+            effectiveMode = AutomationMode.FULL_AUTOMATION,
+            isReliablyLinkedAddOn = true,
+            projectedCombinedRating = keptCombined
+        )
+        assertEquals(AutomationDecisionAction.AUTO_ACCEPT, acceptedEval.recommendedAction)
+        assertTrue(acceptedEval.passedAcceptRules)
+        assertFalse(acceptedEval.triggeredDeclineRule)
+    }
+
+    @Test
+    fun testStackedOrderNeverReconcilesOnPartialOrIntermediateSummaryScreen() = runTest {
+        repository.ensureDefaultProfilesSeeded()
+        val now = System.currentTimeMillis()
+        val adapter = DoorDashAdapter()
+        val coordinator = LiveAutomationCoordinator(
+            context = context,
+            repository = repository,
+            settingsStore = SettingsDataStore(context),
+            ocrEngine = MlKitOcrEngine(),
+            offerParser = parser,
+            platformRegistry = PlatformAdapterRegistry(),
+            ratingEngine = ratingEngine,
+            ruleEvaluator = RuleEvaluator(),
+            automationMachine = AutomationStateMachine(),
+            lifecycleEngine = lifecycleEngine,
+            stackedManager = stackedManager,
+            addonManager = addonManager,
+            earningsEngine = earningsEngine,
+            performanceMonitor = PerformanceMonitor(repository),
+            daiEngine = daiEngine,
+            soundManager = OfferSoundAlertManager(),
+            floatingOverlay = FloatingOfferOverlayManager(context)
+        )
+
+        // 1. Mid-stack screen mentioning Base pay / Customer tips with active delivery cue is NOT a final summary
+        assertFalse(
+            adapter.isEarningsSummaryScreen(
+                CapturedScreenSnapshot(
+                    packageName = DeliveryPlatform.DOORDASH.packageName,
+                    screenText = "Base pay $4.00\nCustomer tips $8.35\nStops remaining: 1\nDeliver to Customer 2",
+                    capturedAt = now
+                )
+            )
+        )
+
+        val stackParent = OfferEntity(
+            id = "stack_partial_1",
+            anonymousOrderId = "ORD-SP1",
+            fingerprint = "fp_sp1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Food Lion",
+            merchantLocationId = "loc_fl_sp1",
+            offeredPayout = 17.90,
+            listedMileage = 5.0,
+            estimatedMinutes = 31,
+            pickupCount = 1,
+            dropoffCount = 2,
+            isStacked = true,
+            isShopping = true,
+            shoppingItemCount = 12,
+            smartRating = 86,
+            ratingCategory = RatingCategory.GOOD,
+            dollarsPerMile = 1.79,
+            estimatedHourly = 24.98,
+            estimatedExpense = 3.35,
+            estimatedProfit = 14.55,
+            status = OfferStatus.PICKUP_COMPLETED,
+            createdAt = now,
+            outcomeVerifiedAt = now
+        )
+        repository.upsertOffer(stackParent)
+        repository.upsertStops(
+            stackedManager.createInitialStopsForSession(
+                parent = stackParent,
+                stopMerchants = listOf("Food Lion", "Food Lion"),
+                customerLabels = listOf("Customer A", "Customer B"),
+                isMixedShoppingAndRestaurant = false
+            )
+        )
+
+        // 2. Partial summary screen with only Stop 1 payout ($12.35 < $17.90) must NOT close the 2x stack
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "This offer\n$12.35\nBase pay $4.00\nCustomer tips $8.35\nContinue dashing",
+                capturedAt = now + 15 * 60_000L
+            )
+        )
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById("stack_partial_1")?.status)
+        assertNotNull(repository.getActiveDeliverySession())
+
+        // 3. Summary screen missing verified payout must NOT assume $17.90 and close the 2x stack
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "This dash so far\nContinue dashing",
+                capturedAt = now + 16 * 60_000L
+            )
+        )
+        assertEquals(OfferStatus.PICKUP_COMPLETED, repository.getOfferById("stack_partial_1")?.status)
+        assertNotNull(repository.getActiveDeliverySession())
+
+        // 4. Final combined summary with full $17.90 payout + Continue dashing DOES reconcile both stops cleanly
+        coordinator.processLiveScreenSnapshot(
+            CapturedScreenSnapshot(
+                packageName = DeliveryPlatform.DOORDASH.packageName,
+                screenText = "This dash so far\n$45.00\nThis offer\n$17.90\nContinue dashing",
+                capturedAt = now + 30 * 60_000L
+            )
+        )
+        val reconciled = repository.getOfferById("stack_partial_1")
+        assertEquals(OfferStatus.EARNINGS_RECONCILED, reconciled?.status)
+        assertEquals(17.90, reconciled?.effectivePayout ?: 0.0, 0.01)
+        assertTrue(repository.getStopsForSession("stack_partial_1").all { it.status == StopStatus.DELIVERED })
+    }
 }
 
 

@@ -505,6 +505,7 @@ class DashWiseViewModel(
             activeSession.platform == platformHint &&
             (parsed.isAddOn || currentSettings.addOnRecognition)
         var projectedCombinedSummary: String? = null
+        var projectedCombinedRating: com.example.dashwise.rating.SmartRatingResult? = null
 
         val rating = if (parsed.isEconomicsValid) {
             if (isAddOnContext) {
@@ -515,6 +516,7 @@ class DashWiseViewModel(
                     applyAdaptiveDelta = canApplyDai,
                     daiDeltaMinutes = daiDelta
                 )
+                projectedCombinedRating = addOnEval.combinedRating
                 projectedCombinedSummary = "Combined: $${"%.2f".format(addOnEval.projectedCombinedPayout)} • " +
                     "${"%.1f".format(addOnEval.projectedCombinedMileage)} mi • ${addOnEval.projectedCombinedDropoffs} stops"
                 addOnEval.incrementalRating
@@ -559,7 +561,8 @@ class DashWiseViewModel(
             profile = profile,
             effectiveMode = currentSettings.effectiveAutomationMode,
             isReliablyLinkedAddOn = isAddOnContext,
-            blockedMerchants = currentSettings.blockedMerchants
+            blockedMerchants = currentSettings.blockedMerchants,
+            projectedCombinedRating = projectedCombinedRating
         )
 
         val commitStart = System.currentTimeMillis()
