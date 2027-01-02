@@ -6377,6 +6377,53 @@ class DashWiseRegressionTest {
         assertEquals(OfferStatus.ACCEPTED, repository.getOfferById("pretap_acc_1")?.status)
         assertTrue(repository.getEventsForOffer("pretap_acc_1").any { it.eventType == "ACCEPTED_ASSUMED" })
     }
+
+    @Test
+    fun testOfferBreakdownRatingDoesNotDriftAfterCompletion() {
+        val profile = RuleProfileEntity(
+            id = "p_drift",
+            name = "Default"
+        )
+        val beforeCompletion = OfferEntity(
+            id = "drift_1",
+            anonymousOrderId = "ORD-DR1",
+            fingerprint = "fp_dr1",
+            platform = DeliveryPlatform.DOORDASH,
+            merchantName = "Applebee's + Hibachi",
+            merchantLocationId = "loc_dr1",
+            offeredPayout = 12.90,
+            listedMileage = 5.3,
+            estimatedMinutes = 30,
+            pickupCount = 2,
+            dropoffCount = 2,
+            smartRating = 0,
+            ratingCategory = RatingCategory.GOOD,
+            dollarsPerMile = 1.22,
+            estimatedHourly = 18.0,
+            estimatedExpense = 0.0,
+            estimatedProfit = 0.0,
+            status = OfferStatus.ACCEPTED,
+            actualMinutes = null,
+            createdAt = System.currentTimeMillis()
+        )
+        val afterCompletion = beforeCompletion.copy(
+            status = OfferStatus.COMPLETED,
+            actualMinutes = 46
+        )
+
+        val beforeRating = ratingEngine.evaluate(
+            com.example.dashwise.ui.DashWiseViewModel.offerRatingInputForBreakdown(beforeCompletion),
+            profile
+        )
+        val afterRating = ratingEngine.evaluate(
+            com.example.dashwise.ui.DashWiseViewModel.offerRatingInputForBreakdown(afterCompletion),
+            profile
+        )
+
+        assertEquals(beforeRating.score, afterRating.score)
+        assertEquals(beforeRating.category, afterRating.category)
+        assertEquals(beforeRating.estimatedHourly, afterRating.estimatedHourly, 0.001)
+    }
 }
 
 

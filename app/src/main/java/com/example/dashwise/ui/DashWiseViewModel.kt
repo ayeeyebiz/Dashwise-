@@ -635,20 +635,24 @@ class DashWiseViewModel(
     /** Re-evaluates any stored offer deterministically against the active profile for the expandable math breakdown (Step 21). */
     fun evaluateOfferBreakdown(offer: OfferEntity, profile: RuleProfileEntity): SmartRatingResult {
         return ratingEngine.evaluate(
-            input = SmartRatingInput(
-                offeredPayout = offer.effectivePayout,
-                listedMileage = offer.effectiveMileage,
-                estimatedMinutes = offer.actualMinutes ?: offer.estimatedMinutes,
-                pickupCount = offer.pickupCount,
-                dropoffCount = offer.dropoffCount,
-                isShopping = offer.isShopping,
-                shoppingItemCount = offer.shoppingItemCount,
-                shoppingUnitCount = offer.shoppingUnitCount,
-                isAddOn = offer.isAddOn,
-                isHeavyItem = offer.isHeavyItem,
-                platformDurationIncludesShopping = true
-            ),
+            input = offerRatingInputForBreakdown(offer),
             profile = profile
+        )
+    }
+
+    companion object {
+        internal fun offerRatingInputForBreakdown(offer: OfferEntity): SmartRatingInput = SmartRatingInput(
+            offeredPayout = offer.effectivePayout,
+            listedMileage = offer.effectiveMileage,
+            estimatedMinutes = offer.estimatedMinutes,
+            pickupCount = offer.pickupCount,
+            dropoffCount = offer.dropoffCount,
+            isShopping = offer.isShopping,
+            shoppingItemCount = offer.shoppingItemCount,
+            shoppingUnitCount = offer.shoppingUnitCount,
+            isAddOn = offer.isAddOn,
+            isHeavyItem = offer.isHeavyItem,
+            platformDurationIncludesShopping = true
         )
     }
 
